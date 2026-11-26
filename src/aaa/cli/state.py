@@ -90,6 +90,8 @@ class AppState:
     skill_packs: Dict[str, str] = field(default_factory=dict)
     skill_pack_info: List = field(default_factory=list)
     plugin_extensions: List = field(default_factory=list)
+    # 启动时每个 MCP 插件的连接结果（已加载 / 连接失败 / 已停用）；/mcp 列表展示用。
+    mcp_status: Dict[str, str] = field(default_factory=dict)
     extension_registry: ExtensionRegistry = field(default_factory=ExtensionRegistry)
     extra_tools: List = field(default_factory=list)
     delegation: DelegationRegistry = field(default_factory=lambda: DelegationRegistry(DELEGATIONS_DIR))
@@ -144,6 +146,10 @@ class AppState:
             project_note += f"加载失败 {len(failed)} 个：{'、'.join(failed)}（详见 ~/.aaa/logs/aaa.log）。"
         extra_tools = [*mcp_functions]
         extra_tools.extend(plugins.make_create_tools())
+        mcp_status = {
+            ext.name: ("已停用" if not ext.enabled else "连接失败" if ext.name in mcp_failed else "已加载")
+            for ext in extensions
+        }
 
         session_id = new_session_id(settings)
         delegation = DelegationRegistry(DELEGATIONS_DIR)
@@ -182,6 +188,7 @@ class AppState:
             skill_packs=skill_packs,
             skill_pack_info=discovery.pack_info,
             plugin_extensions=extensions,
+            mcp_status=mcp_status,
             extension_registry=registry,
             extra_tools=extra_tools,
             delegation=delegation,

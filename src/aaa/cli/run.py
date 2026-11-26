@@ -17,9 +17,9 @@ from agno.run import agent as agent_events
 
 from ..boundary.danger import danger_reason
 from ..boundary.policy import (
+    ALWAYS_ASK_TOOLS,
     APPROVAL_ALWAYS,
     REVIEW_FILE_TOOLS,
-    is_external_tool,
     needs_approval,
     signature,
 )
@@ -227,10 +227,11 @@ def approve_requirements(
     """逐个处理 HITL 要求。
 
     已批准过的同签名直接放行；用户选过「本会话总是允许」的工具按工具名直接放行；
+    安装类工具（create_plugin/create_skill）改用户配置，任何模式与策略下必问；
     文件改动工具走内容审阅（diff 预览），且不受 `dangerous` 策略自动放行影响——
     每次改动都要过目，也不提供「总是允许」；外置记忆工具由引擎声明确认，声明
-    需要确认的同样不自动放行；命令类工具按策略处理，`dangerous` 下未命中危险
-    规则的一次调用直接放行（记日志）；其余交给渲染器。
+    需要确认的同样不自动放行；其余确认标记置上的调用（含 MCP、编程扩展）按
+    当前策略处理，`dangerous` 下未命中危险规则的一次调用直接放行（记日志）。
     """
 
     def ask(name, args, diff=None, *, allow_always: bool = True) -> bool:
@@ -278,9 +279,9 @@ def approve_requirements(
             approved.add(key)
             settle(True)
             continue
-        if is_external_tool(name):
-            # 外部信任面（MCP、编程扩展）：默认每次询问，审批策略不自动放行；
-            # 用户可选「本会话总是允许」按工具名放行。
+        if name in ALWAYS_ASK_TOOLS:
+            # 安装类工具（改用户配置、装的是后续会话执行的代码）：
+            # 任何模式与策略下必问；用户可选「本会话总是允许」按工具名放行。
             if ask(name, args):
                 approved.add(key)
                 settle(True)

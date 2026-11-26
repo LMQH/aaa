@@ -26,7 +26,8 @@ EVENTS = (
     "compaction.done",
 )
 
-ConfirmRule = Literal["always", "dangerous", "mode"]
+# "always" 恒进入审批循环（最终是否询问由当前审批策略判定）；"mode" 跟随当前模式的确认名单。
+ConfirmRule = Literal["always", "mode"]
 
 
 @dataclass(frozen=True)
@@ -146,8 +147,9 @@ class ExtensionContext:
         - `capability`：boundary 能力名（`read`/`write`/`shell`…）时跟随该能力
           在各权限模式的存在性；自定义名（建议 `ext/<扩展名>/<工具>`）默认
           `workspace-write` 以上可得，`read_safe=True` 才全模式可得。
-        - `confirm`：`always` 每次询问；`mode` 跟随当前模式的确认名单（read-only 与
-          danger-full-access 不问，workspace-write 询问）；`dangerous` v1 等同 `always`。
+        - `confirm`：`always` 恒进入审批循环，最终是否询问由当前审批策略判定；
+          `mode` 跟随当前模式的确认名单（read-only 与 danger-full-access 不问，
+          workspace-write 询问）。
         """
         spec = ToolSpec(
             owner=self.name, fn=fn, name=f"ext_{self.name}_{name}",

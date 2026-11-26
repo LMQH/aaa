@@ -16,8 +16,8 @@
 MCP 桥接：agno 的 MCPTools 只支持异步上下文，而 aaa 的 agent 是同步运行。
 这里用一个常驻后台事件循环连接 server，把每个异步 Function 的入口换成
 `run_coroutine_threadsafe(...).result(timeout)` 的同步桥。第三方 MCP 工具
-是外部信任面的代码：名字统一加 `mcp_` 前缀，`boundary.is_external_tool`
-据此判定「每次询问、审批策略不自动放行」。
+名字统一加 `mcp_` 前缀，确认标记由 runtime 装配点按当前权限模式名单落
+（read-only 与 danger-full-access 不问，workspace-write 按审批策略）。
 """
 
 import asyncio
@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import threading
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,7 @@ from agno.skills import Skills
 from agno.skills.loaders.local import LocalSkills
 from agno.tools.function import Function
 
+from .config.settings import _toml_value
 from .extensions.loader import PythonExtension, discover_python_extensions
 
 logger = logging.getLogger(__name__)
@@ -534,6 +536,47 @@ def _windows_stdio_params(command: str, env: Dict[str, str]):
     )
 
 
+def _session_kwargs(spec: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+    """按 [mcp] 声明构造 MCPTools 连接参数：url 优先，Windows 走结构化 stdio。"""
+    env = (
+        {str(k): str(v) for k, v in spec["env"].items()}
+        if isinstance(spec.get("env"), dict)
+        else {}
+    )
+    kwargs: Dict[str, Any] = {"timeout_seconds": int(timeout)}
+    if spec.get("url"):
+        kwargs["url"] = spec["url"]
+        if spec.get("transport"):
+            kwargs["transport"] = spec["transport"]
+    elif os.name == "nt":
+        kwargs["server_params"] = _windows_stdio_params(str(spec["command"]), env)
+    else:
+        kwargs["command"] = str(spec["command"])
+        if env:
+            kwargs["env"] = env
+    return kwargs
+
+
+def probe_mcp(ext: McpExtension, timeout: float) -> Tuple[bool, str]:
+    """连接一次并立即关闭：返回（成功, 描述）。只测连通性，不注册工具。"""
+    from agno.tools.mcp import MCPTools
+
+    spec = ext.spec
+    if not isinstance(spec, dict) or not (spec.get("command") or spec.get("url")):
+        return False, "声明缺少 command 或 url"
+
+    async def _probe() -> int:
+        async with MCPTools(**_session_kwargs(spec, timeout)) as mcp_tools:
+            return len(mcp_tools.functions)
+
+    try:
+        count = asyncio.run_coroutine_threadsafe(_probe(), _mcp_loop()).result(timeout=timeout + 10)
+    except Exception as exc:
+        reason = str(exc) or exc.__class__.__name__
+        return False, f"连接失败：{reason}"
+    return True, f"连接成功，发现 {count} 个工具"
+
+
 def open_mcp_tools(exts: List[McpExtension], timeout: float) -> Tuple[List[Function], List[str]]:
     """连接启用的 MCP 插件，返回（同步桥接后的 Function 列表, 失败名单）。
 
@@ -546,30 +589,9 @@ def open_mcp_tools(exts: List[McpExtension], timeout: float) -> Tuple[List[Funct
     for ext in exts:
         if not ext.enabled:
             continue
-        spec = ext.spec
-        env = (
-            {str(k): str(v) for k, v in spec["env"].items()}
-            if isinstance(spec.get("env"), dict)
-            else {}
-        )
         try:
-            async def _open():
-                kwargs: Dict[str, Any] = {"timeout_seconds": int(timeout)}
-                if spec.get("url"):
-                    kwargs["url"] = spec["url"]
-                    if spec.get("transport"):
-                        kwargs["transport"] = spec["transport"]
-                elif os.name == "nt":
-                    kwargs["server_params"] = _windows_stdio_params(str(spec["command"]), env)
-                else:
-                    kwargs["command"] = str(spec["command"])
-                    if env:
-                        kwargs["env"] = env
-                mcp_tools = MCPTools(**kwargs)
-                await mcp_tools.__aenter__()
-                return mcp_tools
-
-            mcp_tools = asyncio.run_coroutine_threadsafe(_open(), _mcp_loop()).result(timeout=timeout + 10)
+            kwargs = _session_kwargs(ext.spec, timeout)
+            mcp_tools = asyncio.run_coroutine_threadsafe(_open_mcp(kwargs, MCPTools), _mcp_loop()).result(timeout=timeout + 10)
         except Exception:
             failed.append(ext.name)
             continue
@@ -581,8 +603,47 @@ def open_mcp_tools(exts: List[McpExtension], timeout: float) -> Tuple[List[Funct
     return functions, failed
 
 
+async def _open_mcp(kwargs: Dict[str, Any], mcp_tools_cls):
+    """打开 MCP 会话并保持：工具的桥接入口在会话存续期间调用。"""
+    mcp_tools = mcp_tools_cls(**kwargs)
+    await mcp_tools.__aenter__()
+    return mcp_tools
+
+
 COMMANDS_DIR_DEFAULT = Path.home() / ".aaa" / "commands"
 EXTENSIONS_DIR_DEFAULT = Path.home() / ".aaa" / "extensions"
+
+MCP_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def add_mcp_server(name: str, *, command: str = "", url: str = "") -> Path:
+    """在用户扩展目录新建 `<name>/extension.toml`（[mcp] 段）；返回声明文件路径。
+
+    名称非法或目录已存在时抛 ValueError；`url` 与 `command` 至少给一个，url 优先。
+    """
+    if not MCP_NAME_PATTERN.fullmatch(name or ""):
+        raise ValueError("名称只能用字母、数字与 . _ -，且以字母或数字开头")
+    if not url and not command:
+        raise ValueError("需要启动命令或 url")
+    base = EXTENSIONS_DIR_DEFAULT / name
+    if base.exists():
+        raise ValueError(f"{base} 已存在")
+    lines = ["[mcp]"]
+    if url:
+        lines.append(f"url = {_toml_value(url)}")
+    else:
+        lines.append(f"command = {_toml_value(command)}")
+    manifest = base / "extension.toml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return manifest
+
+
+def remove_mcp_server(path: Path) -> None:
+    """删除用户级 MCP 插件目录（声明与 .disabled 标记一并移除）。"""
+    shutil.rmtree(path)
+
+
 SKILLS_ROOT_DEFAULT = Path.home() / ".agents" / "skills"
 BUILTIN_SKILLS_DIR = Path(__file__).parent / "builtin_skills"
 COMMAND_NAME_RE = COMMAND_NAME

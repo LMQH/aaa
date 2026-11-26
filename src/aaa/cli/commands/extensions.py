@@ -1,11 +1,12 @@
-"""`/plugin` 与 `/skills`：MCP 插件、技能包与技能清单。"""
+"""`/plugin`、`/skills` 与 `/mcp`：MCP 插件、技能包与技能清单。"""
 
+from ... import plugins as plugin_mod
 from ...plugins import SkillPack, toggle_extension
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
 from ..ui import GLYPH, emit
-from .shared import _menu
+from .shared import _ask_value, _confirm, _menu
 
 
 def _set_pack_enabled(pack: SkillPack) -> None:
@@ -123,3 +124,133 @@ def _panel_command(state: AppState, argument: str) -> None:
         emit(state, f"面板 {argument} 已打开。")
     else:
         emit(state, f"没有名为 {argument} 的面板。用 /panel 查看列表。")
+
+
+def _mcp_summary(ext) -> str:
+    """声明的一行摘要：url 或启动命令。"""
+    return str(ext.spec.get("url") or ext.spec.get("command") or "?")
+
+
+def _pick_mcp(state: AppState, exts, title: str):
+    """菜单选一个 MCP 插件；Esc/Ctrl-C 返回 None。"""
+    picked = _menu(
+        state, title,
+        [picker.Item(e, f"{'●' if e.enabled else '○'} {e.name} {_source_tag(e)} · {_mcp_summary(e)}") for e in exts],
+        subtitle="Esc 取消",
+    )
+    return None if picked in (picker.BACK, picker.ABORT) else picked
+
+
+def _find_mcp(exts, name: str):
+    ext = next((e for e in exts if e.name == name), None)
+    if ext is None:
+        print(f"没有名为 {name} 的 MCP 插件。用 /mcp 查看列表。")
+    return ext
+
+
+def _mcp_list(state: AppState) -> None:
+    """列出发现的 MCP 插件与本次会话的连接结果。"""
+    exts = state.plugin_extensions
+    if not exts:
+        print("没有发现 MCP 插件。用 /mcp add <名> <启动命令> 添加，"
+              "或把声明放到 ~/.aaa/extensions/<名>/extension.toml。")
+        return
+    status = getattr(state, "mcp_status", None) or {}
+    print(f"共 {len(exts)} 个 MCP 插件：")
+    for ext in exts:
+        mark = "●" if ext.enabled else "○"
+        print(f"  {mark} {ext.name} {_source_tag(ext)} {status.get(ext.name, '')} — {_mcp_summary(ext)}")
+
+
+def _mcp_add(state: AppState, rest: str) -> None:
+    """添加用户级 MCP 插件：写 ~/.aaa/extensions/<名>/extension.toml，重启生效。"""
+    parts = rest.split(None, 1)
+    if not parts:
+        name = _ask_value(state, "插件名称（字母、数字与 . _ -）")
+        if not name or name in (picker.BACK, picker.ABORT):
+            return
+        line = _ask_value(state, "启动命令（或 --url <地址>）")
+        if not line or line in (picker.BACK, picker.ABORT):
+            return
+        parts = [name.strip(), line.strip()]
+    name = parts[0]
+    tail = parts[1].strip() if len(parts) > 1 else ""
+    url, command = "", ""
+    if tail == "--url" or tail.startswith("--url "):
+        url = tail[len("--url"):].strip()
+        if not url:
+            print("用法：/mcp add <名> --url <地址> 或 /mcp add <名> <启动命令>")
+            return
+    else:
+        command = tail
+    try:
+        manifest = plugin_mod.add_mcp_server(name, command=command, url=url)
+    except ValueError as exc:
+        print(f"未创建：{sanitize(str(exc))}")
+        return
+    print(f"{GLYPH['ok']} 已写入 {manifest}（重启生效）。可用 /mcp test {name} 先试连通性。")
+
+
+def _mcp_remove(state: AppState, rest: str) -> None:
+    """删除用户级 MCP 插件目录；项目级插件不在命令里删。"""
+    exts = state.plugin_extensions
+    if not exts:
+        print("没有发现 MCP 插件。")
+        return
+    if rest:
+        ext = _find_mcp(exts, rest)
+        if ext is None:
+            return
+    else:
+        ext = _pick_mcp(state, exts, "选择要删除的 MCP 插件")
+        if ext is None:
+            return
+    if ext.source != "user":
+        print(f"{ext.name} 是项目级插件（{ext.path}），请在仓库中删除。")
+        return
+    if _confirm(state, f"删除 MCP 插件 {ext.name}？目录 {ext.path} 将被移除") is not True:
+        print("已取消。")
+        return
+    try:
+        plugin_mod.remove_mcp_server(ext.path)
+    except OSError as exc:
+        print(f"删除失败：{sanitize(str(exc))}")
+        return
+    print(f"{GLYPH['ok']} 已删除 {ext.name}（重启生效）")
+
+
+def _mcp_test(state: AppState, rest: str) -> None:
+    """当场连接一次并立即关闭，报告连通性与工具数。"""
+    exts = state.plugin_extensions
+    if not exts:
+        print("没有可测试的 MCP 插件。先 /mcp add <名> <启动命令>。")
+        return
+    if rest:
+        ext = _find_mcp(exts, rest)
+        if ext is None:
+            return
+    else:
+        ext = _pick_mcp(state, exts, "选择要测试的 MCP 插件")
+        if ext is None:
+            return
+    note = "（已停用，仅测连通性）" if not ext.enabled else ""
+    print(f"正在连接 {ext.name} …")
+    ok, message = plugin_mod.probe_mcp(ext, plugin_mod.mcp_timeout(state.settings))
+    mark = GLYPH["ok"] if ok else GLYPH["fail"]
+    print(f"{mark} {ext.name}{note}：{sanitize(message)}")
+
+
+def _mcp_command(state: AppState, argument: str) -> None:
+    """管理 MCP 插件：`/mcp` 列表；add / remove / test 裸命令走菜单或输入，带参数直达。"""
+    action, _, rest = argument.partition(" ")
+    rest = rest.strip()
+    if action in ("", "list"):
+        _mcp_list(state)
+    elif action == "add":
+        _mcp_add(state, rest)
+    elif action == "remove":
+        _mcp_remove(state, rest)
+    elif action == "test":
+        _mcp_test(state, rest)
+    else:
+        print(f"未知子命令：{action}。用法：/mcp [list] | add <名> <命令|--url <地址>> | remove <名> | test [名]")

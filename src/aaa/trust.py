@@ -2,7 +2,7 @@
 
 只对「会执行代码或拉起外部进程」的项目级内容生效：
 - animations、memory_engines：进程内代码；
-- extensions：MCP 声明，会 spawn 外部命令（加载后每次工具调用仍逐次审批）。
+- extensions：MCP 声明，会 spawn 外部命令（工具调用的确认跟随权限模式，加载仍需仓库信任）。
 纯文本（commands、AGENTS.md）与用户目录技能不经过本模块；项目级技能纳入 `skills`
 类别——其正文与 `scripts/` 执行面（owner 已接受该信任面，见 `docs/extending/skills.md`）
 都随仓库信任一起确认，未信任时整个项目技能目录不加载。

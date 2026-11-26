@@ -30,6 +30,7 @@ from prompt_toolkit.document import Document
 from aaa import plugins
 from aaa.boundary.danger import danger_reason
 from aaa.boundary.policy import (
+    ALWAYS_ASK_TOOLS,
     APPROVAL_ALWAYS,
     APPROVAL_DANGEROUS,
     MODE_FULL,
@@ -37,7 +38,6 @@ from aaa.boundary.policy import (
     MODE_WRITE,
     Isolation,
     ModePolicy,
-    is_external_tool,
     needs_approval,
     resolve_policy,
     signature,
@@ -951,11 +951,11 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual([s.name for s in skills.get_all_skills()], ["alpha"])
         self.assertEqual(sources, {"alpha": "user"})
 
-    def test_is_external_tool(self) -> None:
-        self.assertTrue(is_external_tool("mcp_echo"))
-        self.assertTrue(is_external_tool("create_plugin"))
-        self.assertFalse(is_external_tool("echo"))
-        self.assertFalse(is_external_tool("run_shell_command"))
+    def test_always_ask_tools(self) -> None:
+        # 安装类工具必问；其余工具不因名字进这道门，走统一审批策略。
+        self.assertEqual(ALWAYS_ASK_TOOLS, frozenset({"create_plugin", "create_skill"}))
+        self.assertNotIn("run_shell_command", ALWAYS_ASK_TOOLS)
+        self.assertNotIn("mcp_echo", ALWAYS_ASK_TOOLS)
 
     def test_create_tools_validate_and_write(self) -> None:
 

@@ -117,6 +117,13 @@ class BuildAgentTest(unittest.TestCase):
         self.assertIn("你是运行在用户终端里的 aaa 助手", system)
         self.assertNotIn("mcp_echo", system)
 
+    def test_mcp_tool_confirmation_follows_mode(self) -> None:
+        # MCP 工具的确认标记由装配点按模式名单落：read-only 与
+        # danger-full-access 不问，workspace-write 进入审批循环按策略判定。
+        for mode, expected in (("read-only", False), ("workspace-write", True), ("danger-full-access", False)):
+            fn = agent_mod._extension_tools([_plugin_tool()], mode)[0]
+            self.assertIs(fn.requires_confirmation, expected, mode)
+
     def test_user_prompt_keeps_native_context_and_uses_skill_references_on_demand(self) -> None:
         (self.tmp / "SYSTEM.md").write_text("自定义基础指令", encoding="utf-8")
         (self.tmp / "APPEND_SYSTEM.md").write_text("用户追加指令", encoding="utf-8")

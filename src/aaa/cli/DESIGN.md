@@ -118,7 +118,7 @@
 
 ### 命令交互形态
 
-- **有界选择集的命令必须同时提供两种等价路径**：裸命令弹多级菜单（引导路径），带参数直达同一动作（快捷路径），两者效果一致。现状符合：`/config`、`/memory`、`/model`、`/session`、`/plugin`、`/fork`；`/export` 裸命令确认预填路径。
+- **有界选择集的命令必须同时提供两种等价路径**：裸命令弹多级菜单（引导路径），带参数直达同一动作（快捷路径），两者效果一致。现状符合：`/config`、`/memory`、`/model`、`/session`、`/plugin`、`/fork`、`/mcp`（add 走输入、remove/test 走菜单）；`/export` 裸命令确认预填路径。
 - **空闲命令菜单统一由 `cli/picker.py` 渲染**：`❯` 前缀 + 主题强调色、无背景色块，`↑↓` 移动、输入即筛选、`Enter` 确认；`Esc` 返回上一级，根层 `Esc` 取消，`Ctrl-C` 放弃整个命令。选择器在独立循环运行，不嵌套主 REPL 事件循环。首次启动与 `/provide` 的渠道向导继续用 questionary 承载密码、多选等表单，只有其中的选择列表可逐步迁移。
 
 - **主题用语义 token 表达（已定）**：`cli/ui.py` 的 `THEME_TOKENS` 为每个主题定义 19 个 token（`fg`/`bright`/`muted`/`meta`/`dim`/`border`/`surface`/`accent`/`prompt`/`activity`/`success`/`warning`/`error` 与 `c1`–`c6`），`CLASS_TEMPLATES` 把界面类名映射到样式模板（`{token}` 占位），个别主题的取舍差异集中在 `THEME_CLASS_OVERRIDES`。改配色只动 token，新增界面元素只加一行模板；最终样式串由 `PT_STYLES` 生成，`error` 为失败态预留、尚无界面元素使用。

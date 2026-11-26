@@ -52,8 +52,16 @@ def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = res
     )
 
 
-def _extension_tools(extra_tools: Optional[List]) -> list:
-    return list(extra_tools or ())
+def _extension_tools(extra_tools: Optional[List], mode: str) -> list:
+    """合并外部工具：MCP 声明的确认跟随当前模式名单（read-only 与
+    danger-full-access 不问，workspace-write 按审批策略）；安装类工具保持
+    装配时置上的必问标记，不在此改写。"""
+    out = list(extra_tools or ())
+    follow_mode = bool(resolve_policy(mode).confirm_tools)
+    for fn in out:
+        if getattr(fn, "name", "").startswith("mcp_"):
+            fn.requires_confirmation = follow_mode
+    return out
 
 
 def skills_for_mode(skills: Optional[Skills], mode: str) -> Optional[Skills]:
@@ -229,7 +237,7 @@ def build_agent(
         on_context_overflow=True,
         enforce_min_fold_ratio=True,
     )
-    all_tools = tools_for_mode(mode, settings) + _extension_tools(extra_tools)
+    all_tools = tools_for_mode(mode, settings) + _extension_tools(extra_tools, mode)
     if extensions is not None:
         all_tools += extensions.tools_for(resolve_policy(mode).capabilities, mode)
     if delegation is not None:

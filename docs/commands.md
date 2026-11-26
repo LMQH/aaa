@@ -85,6 +85,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/fork [轮次] [新消息]` | 回到某一轮之前：当前会话分叉成新会话并切过去，原句预填进草稿；带新消息则直接发送 |
 | `/image <路径>` | 发送本地图片；支持的终端（iTerm2/WezTerm/kitty/Ghostty）里同时内联预览，其余终端打一行占位 |
 | `/plugin [名称]` | 查看或启停 MCP 插件与技能包（重启生效）；名称同时是插件名和包名时先匹配插件 |
+| `/mcp` | 管理 MCP 插件：裸命令或 `list` 列表；`add <名> <命令>`（或 `add <名> --url <地址>`）写用户级声明、`remove <名>` 删除（仅用户级，需确认）、`test [名]` 当场测连通性；add/remove/test 裸命令走菜单或输入。add/remove 重启生效 |
 | `/skills` | 列出发现的技能，带来源与所属技能包 |
 | `/new` | 新建会话（旧会话仍可从 `/session` 找回） |
 | `/exit` | 退出；空输入处 Ctrl-D 等价 |

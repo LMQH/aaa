@@ -12,7 +12,7 @@ from unittest import mock
 from fixtures import FakeModel, text, tool_call
 
 from aaa import plugins as plugins_mod
-from aaa.boundary.policy import is_external_tool
+from aaa.boundary.policy import APPROVAL_DANGEROUS
 from aaa.config.settings import Settings
 from aaa.extensions import (
     ExtensionRegistry,
@@ -160,13 +160,6 @@ class ModeGatingTest(unittest.TestCase):
         confirmed = {fn.name: fn.requires_confirmation for fn in self.registry.tools_for(caps, "danger-full-access")}
         self.assertFalse(confirmed["ext_toy_shell_helper"])
         self.assertTrue(confirmed["ext_toy_read_note"])
-
-
-class ExternalTrustTest(unittest.TestCase):
-    def test_ext_prefix_is_external(self) -> None:
-        self.assertTrue(is_external_tool("ext_toy_read_note"))
-        self.assertTrue(is_external_tool("mcp_echo"))
-        self.assertFalse(is_external_tool("read_file"))
 
 
 class PanelTest(unittest.TestCase):
@@ -395,6 +388,18 @@ class SessionToolAllowTest(unittest.TestCase):
         )
         self.assertEqual(len(confirmed), 1)
         self.assertEqual(allows, set())
+
+    def test_mcp_tool_follows_dangerous_strategy(self) -> None:
+        # MCP 工具不再设独立外部门：dangerous 策略下未命中危险规则直接放行。
+        from aaa.cli.run import approve_requirements
+
+        confirmed, asked = [], []
+        approve_requirements(
+            [self._requirement("mcp_echo", {"x": 1}, confirmed)],
+            set(), self._emitter(asked), strategy=APPROVAL_DANGEROUS,
+        )
+        self.assertEqual(asked, [])
+        self.assertEqual(confirmed, [("mcp_echo", {"x": 1})])
 
 
 class ToolGuardTest(unittest.TestCase):

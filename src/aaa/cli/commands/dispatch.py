@@ -7,7 +7,7 @@ from ..state import AppState
 from ..ui import GLYPH, print_help
 from .channel import configure
 from .export import _export_command
-from .extensions import _panel_command, _plugin_command, _skills_command
+from .extensions import _mcp_command, _panel_command, _plugin_command, _skills_command
 from .insight import _insight_command
 from .memory import _memory_command
 from .session import _session_command, _session_menu
@@ -60,6 +60,10 @@ def handle_command(state: AppState, text: str) -> bool:
 
     if text == "/plugin" or text.startswith("/plugin "):
         _plugin_command(state, text[len("/plugin"):].strip())
+        return True
+
+    if text == "/mcp" or text.startswith("/mcp "):
+        _mcp_command(state, text[len("/mcp"):].strip())
         return True
 
     if text == "/skills":

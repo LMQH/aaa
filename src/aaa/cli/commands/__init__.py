@@ -2,7 +2,7 @@
 
 分派在 `dispatch.py`，各族实现：
 channel（/provide 渠道编辑）、session、memory、trust、insight、todos、
-export、extensions（/plugin /skills /panel）、usage、settings（/config）。
+export、extensions（/plugin /skills /panel /mcp）、usage、settings（/config）。
 """
 
 from .channel import API_LABELS, CHANNEL_ID_PATTERN, NEW_CHANNEL, configure

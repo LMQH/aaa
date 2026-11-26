@@ -91,6 +91,26 @@
 
 按工作线分组，只保留最新证据；历史批次在版本控制记录中。
 
+### /mcp 命令（2026-11-26）
+
+- 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；工作区未提交改动。
+- 变更：新增 `/mcp` 斜杠命令管理 MCP 插件——裸命令或 `list` 列表（名称、来源、启停与本次会话连接结果，状态来自 `AppState.mcp_status`）、`add <名> <命令|--url <地址>>`（写 `~/.aaa/extensions/<名>/extension.toml`，非法名与重名拒绝，裸命令走两步输入）、`remove <名>`（仅用户级，确认后删目录，项目级拒绝）、`test [名]`（`plugins.probe_mcp` 当场连接并立即关闭，报告工具数或失败原因）。`plugins` 抽出 `_session_kwargs` 供 `open_mcp_tools` 与 `probe_mcp` 共用；帮助、补全、命令手册与 `docs/extending/mcp-extensions.md` 同步。
+- 命令与步骤：`uvx ruff==0.17.6 check src tests`；`./tests/run.sh`。
+- 预期依据：`docs/commands.md` 命令一览 `/mcp` 行，`src/aaa/cli/DESIGN.md`「命令交互形态」两条路径约定。
+- 结果：ruff 全过；离线回归 506 项 OK（skip 1）。新增 `tests/test_mcp_command.py` 19 项：add（写声明、拒绝重名与路径穿越名、url 模式、裸命令输入路径）、remove（确认后删目录、取消保留、项目级拒绝、未知名提示）、list（状态与摘要、空态提示）、test（成功报工具数、失败报原因、停用标注、未知名）、分派（未知子命令用法、裸命令即列表）；`add_mcp_server` 写出的声明可被 `discover_mcp` 原样发现，引号与反斜杠转义往返一致。
+- 证据位置：本节与 `tests/run.sh` 输出；`tests/test_mcp_command.py`。
+- 未覆盖：`test` 子命令对真实 MCP server 的连接走查（`probe_mcp` 与 `open_mcp_tools` 共用连接参数构造，toy MCP 单测覆盖桥接路径）；remove/test 的菜单选择路径只有分派层覆盖，选择器交互归 `cli/picker` 既有测试。
+
+### 外部工具审批统一走策略路径（2026-11-26）
+
+- 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；工作区未提交改动。
+- 变更：删除 `boundary.EXTERNAL_TOOL_PREFIXES` 与 `is_external_tool`；`cli/run.py` 审批循环的外部早问分支收敛为 `ALWAYS_ASK_TOOLS`（`create_plugin`/`create_skill` 安装类必问），MCP 与编程扩展工具改走统一 `needs_approval(strategy)` 路径；`runtime/agent.py` 装配点把 `mcp_*` 的确认标记按当前模式名单落（read-only 与 danger-full-access 不问，workspace-write 按审批策略）；`ConfirmRule` 从 `always/dangerous/mode` 收敛为 `always/mode`（`dangerous` 此前即等同 `always`，纯文档级收敛）。信任门（trust once/always/deny）与安装确认不受影响。
+- 命令与步骤：`uvx ruff==0.17.6 check src tests`；`./tests/run.sh`。
+- 预期依据：`src/aaa/extensions/DESIGN.md`「工具命名与信任面」「确认规则」两条，`docs/extending/mcp-extensions.md`「运行期行为」，`src/aaa/boundary/policy.py` 策略声明。
+- 结果：ruff 全过；离线回归 487 项 OK（skip 1，12 秒）。新增断言：`test_mcp_tool_confirmation_follows_mode`（三档模式下 MCP 标记 False/True/False）、`test_mcp_tool_follows_dangerous_strategy`（dangerous 下未命中危险规则自动放行）；`SessionToolAllowTest` 原「本会话总是允许」路径在 `always` 策略下行为不变；记忆引擎声明确认的路径不受影响。
+- 证据位置：本节与 `tests/run.sh` 输出；`tests/test_agent_build.py`、`tests/test_extensions.py`、`tests/test_units.py`。
+- 未覆盖：真实 MCP server 的交互式审批走查（用例与既有 toy MCP 单测同路径，未单独立 PTY 用例）；Windows。
+
 ### 技能包（目录即包，2026-11-25）
 
 - 环境：macOS arm64，`.venv` Python 3.13。单测用临时目录；界面走查用 PTY（默认 80 列）、临时 HOME、合成技能（平铺 1 个 + `lark-cli` 包内 2 个，附 `PACK.md`）与指向 `127.0.0.1:9` 的假渠道。
