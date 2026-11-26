@@ -79,7 +79,8 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.controller.done.is_set())
         release.set()
         await asyncio.wait_for(self.controller.done.wait(), 2)
-        self.assertEqual(seen, [{"run_id": None, "cancel_requested": True}])
+        self.assertIsNone(seen[0]["run_id"])
+        self.assertTrue(seen[0]["cancel_requested"])
 
     async def test_approval_is_answered_on_ui_loop_and_cancel_rejects(self):
         answers = []

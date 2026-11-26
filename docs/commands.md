@@ -17,12 +17,13 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 | 操作 | 行为 |
 |---|---|
-| `Enter` | 空闲提交；运行中加入 FIFO 后续队列；已请求停止后提交的消息在运行确认取消后立即发送；补全菜单中先用 ↑↓ 选中才接受并执行命令名，参数与 `@` 文件只插入 |
+| `Enter` | 空闲提交；运行中提交 = 温和插话（当前工具结束后打断并发送，带打断前现场，见 `cli/DESIGN.md`「插话与打断」）；补全菜单中先用 ↑↓ 选中才接受并执行命令名，参数与 `@` 文件只插入 |
 | `↑` / `↓` | 补全菜单打开时移动选择，不碰历史；否则浏览历史 |
 | `Tab` | 接受补全但不提交 |
-| `Shift+Enter` | 插入换行，不发送；iTerm2/WezTerm/ghostty/VS Code 由 CLI 自动开启修饰键上报，无需配置。tmux 内默认会把 Shift+Enter 压成回车，需在 `~/.tmux.conf` 加 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"`（未配置时启动会提示）；kitty 与 macOS Terminal 不支持，需自行映射为 `Esc`+`Enter`。经 ssh 直连远端时终端类型不会传过去，Shift+Enter 不可用：改用 `Ctrl-J` 或 `Alt+Enter` 换行，或在远端套一层 tmux |
-| `Ctrl-J` / `Alt+Enter` | 兼容换行 |
-| `Esc` | 补全菜单打开时关闭；审批待决时拒绝；否则收起工具详情；运行中请求取消，草稿非空时改为打断并发送草稿 |
+| `Shift+Enter` | 插入换行，不发送；iTerm2/WezTerm/ghostty/VS Code 由 CLI 自动开启修饰键上报，无需配置。tmux 内默认会把 Shift+Enter 压成回车，需在 `~/.tmux.conf` 加 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"`（未配置时启动会提示）；kitty 与 macOS Terminal 不支持，需自行映射或改用 `Ctrl-J`。经 ssh 直连远端时终端类型不会传过去，Shift+Enter 不可用：改用 `Ctrl-J` 换行，或在远端套一层 tmux |
+| `Ctrl-J` | 兼容换行 |
+| `Alt+Enter` | 运行中把草稿排队，等当前轮结束后自动执行（与 Up 取回历史、Alt+Up 取回队列并列的业内惯例键位） |
+| `Esc` | 补全菜单打开时关闭；审批待决时拒绝；否则收起工具详情；运行中立即打断（温和插话挂起时升级为立即打断） |
 | `Ctrl-C` | 清空草稿（Up 取回）；窗口期内再次按下退出；审批时草稿为空则拒绝 |
 | `Ctrl-D` | 空草稿空闲时退出 |
 | `Ctrl-G` | `$VISUAL`/`$EDITOR` 编辑草稿，失败保留原稿 |

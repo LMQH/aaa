@@ -98,7 +98,7 @@ class Controller:
     def start(self, worker, text=None):
         self.token += 1
         token = self.token
-        handle = {"run_id": None, "cancel_requested": False}
+        handle = {"run_id": None, "cancel_requested": False, "cancel_gentle": False, "cancel_native": False}
         self.after_stop = None
         self.current_text = text
         self.tool_calls = []
@@ -233,20 +233,35 @@ class Controller:
             self.redraw()
 
     def cancel(self):
-        if not self.busy or self.handle["cancel_requested"]:
+        """立即打断：直接请求原生取消；温和插话挂起时升级为立即打断。"""
+        if not self.busy:
+            return
+        if self.handle["cancel_requested"]:
+            if self.handle.get("cancel_gentle"):
+                # 温和插话等不到工具结束（或用户改了主意）：升级为立即打断。
+                self.handle["cancel_gentle"] = False
+                self._request_native_cancel()
+                print(f"{GLYPH['dot']} 已升级为立即打断，等待运行结束…")
+                self.redraw()
             return
         self.handle["cancel_requested"] = True
         self.phase = "stopping"
         self.answer(False)
-        run_id = self.handle["run_id"]
-        if run_id:
-            try:
-                self.state.runnable.cancel_run(run_id=run_id)
-            except Exception as exc:
-                logger.exception("native cancellation request failed")
-                print(f"{GLYPH['fail']} 取消请求失败：{exc}；仍在等待运行结束。")
+        self._request_native_cancel()
         print(f"{GLYPH['dot']} 已请求停止，等待运行结束…")
         self.redraw()
+
+    def _request_native_cancel(self):
+        """请求原生取消；run id 未捕获时不标记，由 worker 在捕获点补发。"""
+        run_id = self.handle["run_id"]
+        if run_id is None:
+            return
+        self.handle["cancel_native"] = True
+        try:
+            self.state.runnable.cancel_run(run_id=run_id)
+        except Exception as exc:
+            logger.exception("native cancellation request failed")
+            print(f"{GLYPH['fail']} 取消请求失败：{exc}；仍在等待运行结束。")
 
     def request_exit(self):
         self.shutdown = True
@@ -280,20 +295,32 @@ class Controller:
         self.redraw()
 
     def stop_and_send(self, text):
-        """登记「停止后发送」并请求取消；退出流程或空闲时返回 False。"""
+        """温和插话：登记「停止后发送」，等当前工具结束后打断，随即带着现场发出。
+
+        已有插话挂起时转为排队；空闲或退出流程返回 False。
+        """
         if not self.busy or self.shutdown:
             return False
+        if self.handle["cancel_requested"] and self.handle.get("cancel_gentle"):
+            # 已有插话挂起：后续消息排队，插话轮结束后自动执行。
+            self.enqueue(text)
+            return True
+        already_stopping = self.handle["cancel_requested"]
         self.after_stop = (text, self.state.session_id)
-        if self.handle["cancel_requested"]:
+        self.handle["cancel_requested"] = True
+        self.handle["cancel_gentle"] = not already_stopping
+        self.phase = "stopping"
+        self.answer(False)
+        if already_stopping:
             print(f"{GLYPH['dot']} 运行确认取消后立即发送。")
         else:
-            self.cancel()
-            print(f"{GLYPH['dot']} 已请求打断，运行确认取消后立即发送。")
+            print(f"{GLYPH['dot']} 已请求插话，当前工具结束后打断并发送；Esc 可立即打断。")
         self.redraw()
         return True
 
     def enqueue(self, text):
-        if self.busy and self.phase == "stopping" and not self.shutdown:
+        if (self.busy and self.phase == "stopping" and not self.shutdown
+                and not self.handle.get("cancel_gentle")):
             self.stop_and_send(text)
             return
         if not self.queue:

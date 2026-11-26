@@ -117,6 +117,51 @@ class StopThenSendTests(unittest.IsolatedAsyncioTestCase):
         [(text, queued)] = self.dispatched
         self.assertTrue(text.endswith("新指示：\n取消后提交的"))
 
+    async def test_gentle_interrupt_defers_native_cancel(self):
+        cancels = []
+        self.state.runnable = SimpleNamespace(cancel_run=lambda **kwargs: cancels.append(kwargs))
+        release = threading.Event()
+        self.controller.start(self.blocking_worker(release, {"cancelled": True}), "旧请求")
+        await self.wait_until(lambda: bool(self.controller.tool_calls) and self.controller.tool_calls[-1]["status"] == "未完成")
+        self.assertTrue(self.controller.stop_and_send("换个方向"))
+        self.assertEqual(cancels, [])
+        self.assertTrue(self.controller.handle["cancel_gentle"])
+        self.assertEqual(self.controller.after_stop, ("换个方向", "s1"))
+        release.set()
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        [(text, queued)] = self.dispatched
+        self.assertTrue(queued)
+        self.assertIn("打断前的请求：\n旧请求", text)
+        self.assertTrue(text.endswith("新指示：\n换个方向"))
+
+    async def test_second_interrupt_while_gentle_queues_instead_of_overwriting(self):
+        release = threading.Event()
+        self.controller.start(self.blocking_worker(release, {"cancelled": True}), "旧请求")
+        await self.wait_until(lambda: bool(self.controller.tool_calls) and self.controller.tool_calls[-1]["status"] == "未完成")
+        self.assertTrue(self.controller.stop_and_send("第一条插话"))
+        self.assertTrue(self.controller.stop_and_send("第二条插话"))
+        self.assertEqual(self.controller.after_stop, ("第一条插话", "s1"))
+        self.assertEqual(list(self.controller.queue), [("第二条插话", "s1")])
+        release.set()
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        [(text, _queued)] = self.dispatched
+        self.assertTrue(text.endswith("新指示：\n第一条插话"))
+
+    async def test_cancel_escalates_gentle_to_immediate(self):
+        cancels = []
+        self.state.runnable = SimpleNamespace(cancel_run=lambda **kwargs: cancels.append(kwargs))
+        release = threading.Event()
+        self.controller.start(self.blocking_worker(release, {"cancelled": True}), "旧请求")
+        await self.wait_until(lambda: bool(self.controller.tool_calls) and self.controller.tool_calls[-1]["status"] == "未完成")
+        self.assertTrue(self.controller.stop_and_send("插话"))
+        self.controller.handle["run_id"] = "r9"
+        self.controller.cancel()
+        self.assertFalse(self.controller.handle["cancel_gentle"])
+        self.assertEqual(cancels, [{"run_id": "r9"}])
+        release.set()
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        self.assertTrue(self.dispatched)
+
     async def test_plain_cancel_and_idle_do_not_send(self):
         self.assertFalse(self.controller.stop_and_send("空闲时"))
         release = threading.Event()

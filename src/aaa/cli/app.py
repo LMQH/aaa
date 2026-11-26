@@ -585,7 +585,7 @@ def _run_application(
             if controller.approval is not None:
                 text = "↑↓ 选择 · Enter 确认 · Esc 拒绝"
             elif controller.busy:
-                text = "Esc 打断并发送 · Enter 排队" if session.default_buffer.text.strip() else "Esc 打断"
+                text = "Enter 插话 · Alt+Enter 排队 · Esc 打断" if session.default_buffer.text.strip() else "Esc 打断"
             else:
                 text = "Shift+Tab 切换权限"
             return FormattedText([("class:status.hint", " " + text)])
@@ -728,6 +728,21 @@ def _run_application(
                     print(f"{GLYPH['dot']} 队列属于会话 {owners}；切回所属会话后按 Alt+Up 取回。")
                 else:
                     event.current_buffer.insert_text(text)
+
+        @kb.add("escape", "enter", filter=~approval_filter)
+        def _(event) -> None:
+            """运行中把草稿排队（等待中的轮次结束后自动执行）。"""
+            text = event.current_buffer.text.strip()
+            if not controller.busy and not controller.queue:
+                print(f"{GLYPH['dot']} 空闲时无需排队，Enter 直接执行。")
+                return
+            if not text:
+                print(f"{GLYPH['dot']} 草稿为空，没有可排队的消息。")
+                return
+            if event.current_buffer.complete_state:
+                event.current_buffer.cancel_completion()
+            dispatch(text, queue_only=True)
+            event.current_buffer.reset()
 
         @kb.add("c-d", filter=~approval_filter)
         def _(event) -> None:
@@ -1023,7 +1038,7 @@ def _run_application(
             else:
                 prefill.append(turn.text)
 
-        def dispatch(text: str, from_queue: bool = False) -> None:
+        def dispatch(text: str, from_queue: bool = False, queue_only: bool = False) -> None:
             text = text.strip()
             if not text:
                 return
@@ -1041,7 +1056,11 @@ def _run_application(
                 elif text == "/memory":
                     show_memory_status(state)
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
-                    controller.enqueue(text)
+                    if queue_only:
+                        controller.enqueue(text)
+                    else:
+                        # 运行中提交消息 = 温和插话：等当前工具结束后打断并发送。
+                        controller.stop_and_send(text)
                 else:
                     print(f"{GLYPH['dot']} 运行中不能执行 {text}，请空闲后重试。")
                 return

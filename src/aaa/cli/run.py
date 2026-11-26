@@ -464,10 +464,12 @@ def _drain(
                         # Agno 分叉的工具上下文可能还带原 run id；事件给出实际执行的 id。
                         memory_run_token = memory.continued_run_id.set(run_id)
                     if run_id is not None and handle is not None:
-                        # 供 REPL 的 Esc 打断直调 cancel_run。
+                        # 供 REPL 的打断直调 cancel_run；温和插话等工具边界。
                         handle["run_id"] = run_id
-                        if handle.get("cancel_requested"):
+                        if (handle.get("cancel_requested") and not handle.get("cancel_gentle")
+                                and not handle.get("cancel_native")):
                             agent.cancel_run(run_id=run_id)
+                            handle["cancel_native"] = True
                 if isinstance(event, agent_events.ModelRequestStartedEvent):
                     render.event("model_start")
                 elif isinstance(event, agent_events.RunContentEvent) and event.content:
@@ -476,6 +478,10 @@ def _drain(
                 elif isinstance(event, (
                     agent_events.ToolCallStartedEvent, agent_events.ToolCallCompletedEvent, agent_events.ToolCallErrorEvent,
                 )) and event.tool:
+                    if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
+                        # 温和插话的打断点：当前工具结束、或模型要发起新工具时，才请求原生取消。
+                        handle["cancel_native"] = True
+                        agent.cancel_run(run_id=run_id)
                     tool = event.tool
                     name = getattr(tool, "tool_name", None) or "tool"
                     call_id = getattr(tool, "tool_call_id", None)
@@ -529,6 +535,10 @@ def _drain(
             if paused is None:
                 break
 
+            if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
+                # 审批暂停点没有正在执行的工具，温和插话在此直接升级为原生取消。
+                handle["cancel_native"] = True
+                agent.cancel_run(run_id=run_id)
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True
                 render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成")

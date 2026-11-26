@@ -11,7 +11,6 @@ from prompt_toolkit.keys import Keys
 
 from aaa.cli.app import approval_enter, enter_action
 from aaa.cli.key_input import (
-    ALT_ENTER_SEQUENCES,
     SHIFT_ENTER_SEQUENCES,
     ModifiedEnter,
     extended_keys,
@@ -58,14 +57,18 @@ class ModifiedEnterTest(unittest.TestCase):
                 self.assertEqual([event.key for event in events], [Keys.BracketedPaste, Keys.ControlM])
                 self.assertEqual(events[0].data, payload)
 
-    def test_alt_enter_in_one_read_becomes_the_marker_and_split_reads_do_not(self):
-        for sequence in ALT_ENTER_SEQUENCES:
-            events = parse([sequence])
-            self.assertEqual([event.key for event in events], [Keys.ControlM], repr(sequence))
-            self.assertEqual(events[0].data, SHIFT_ENTER_SEQUENCES[0])
-            split_events = parse([sequence[:1], sequence[1:]])
-            self.assertEqual([event.key for event in split_events[:1]], [Keys.Escape], repr(sequence))
-            self.assertEqual(len(split_events), 2, repr(sequence))
+    def test_alt_enter_passes_through_as_escape_and_enter(self):
+        for sequence in ("\x1b\r", "\x1b\n"):
+            with self.subTest(sequence=sequence):
+                events = parse([sequence])
+                self.assertEqual([event.key for event in events],
+                                 [Keys.Escape, Keys.ControlM if sequence == "\x1b\r" else Keys.ControlJ],
+                                 repr(sequence))
+                self.assertNotEqual(events[-1].data, SHIFT_ENTER_SEQUENCES[0])
+                split_events = parse([sequence[:1], sequence[1:]])
+                self.assertEqual([event.key for event in split_events],
+                                 [Keys.Escape, Keys.ControlM if sequence == "\x1b\r" else Keys.ControlJ],
+                                 repr(sequence))
 
     def test_lone_escape_still_flushes_and_plain_enter_stays_enter(self):
         self.assertEqual([event.key for event in parse(['\x1b'])], [Keys.Escape])
@@ -96,9 +99,11 @@ class ExtendedKeysTest(unittest.TestCase):
             self.assert_keys(wire, [key])
 
     def test_modified_enter_becomes_the_newline_marker(self):
-        for wire in ('\x1b[27;2;13~', '\x1b[13;2u', '\x1b[27;3;13~', '\x1b[27;5;13~'):
+        for wire in ('\x1b[27;2;13~', '\x1b[13;2u', '\x1b[27;5;13~'):
             self.assert_keys(wire, [Keys.ControlM])
-            self.assertTrue(all(event.data == SHIFT_ENTER_SEQUENCES[0] for event in parse([wire])))
+
+    def test_alt_enter_wire_becomes_escape_enter_not_newline(self):
+        self.assert_keys('\x1b[27;3;13~', [Keys.Escape, Keys.ControlM])
 
     def test_shift_letter_types_uppercase_without_escape_garbage(self):
         for wire in ('\x1b[27;2;65~', '\x1b[97;2u'):

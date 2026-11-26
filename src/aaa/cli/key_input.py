@@ -30,11 +30,12 @@ SHIFT_ENTER_SEQUENCES = (
     "\x1b[13;2:1u",
     "\x1b[13;2:2u",
 )
-# 终端把 Shift+Enter 映射成 Esc+Enter 时也按换行处理；Esc 单独按下仍是取消。
-ALT_ENTER_SEQUENCES = ("\x1b\r", "\x1b\n")
+# Alt+Enter 不做字节层改写：`ESC`+CR 原样交给 prompt_toolkit，一次读取内解析成
+# `escape`+`enter` 组合键（绑定排队），跨读取保持「先取消、再提交」两键；扩展键
+# 终端上报的 `ESC[27;3;13~` 由 _key 还原成同样的 `ESC`+CR。
 _SHIFT_RELEASE = "\x1b[13;2:3u"
 _PASTE_START, _PASTE_END = "\x1b[200~", "\x1b[201~"
-_ENTER_TOKENS = (*SHIFT_ENTER_SEQUENCES, *ALT_ENTER_SEQUENCES, _SHIFT_RELEASE)
+_ENTER_TOKENS = (*SHIFT_ENTER_SEQUENCES, _SHIFT_RELEASE)
 _TOKENS = (*_ENTER_TOKENS, _PASTE_START, _PASTE_END)
 _CSI = "\x1b["
 _PARAM_CHARS = frozenset("0123456789;:")
@@ -125,6 +126,8 @@ def _key(codepoint: int, modifier: int) -> Optional[str]:
     if codepoint in (8, 127):  # Backspace：Alt 前缀走 backward-kill-word
         return prefix + "\x7f"
     if codepoint == 13:
+        if alt:
+            return "\x1b\r"
         return MARKER if bits else "\r"
     if codepoint == 9:
         return "\x1b[Z" if shift and not (ctrl or alt) else "\t"
@@ -222,11 +225,8 @@ class ModifiedEnter:
         return end + 1, "" if decoded is DROPPED else decoded
 
     def feed(self, data: str) -> str:
-        held = self.pending
-        # 跨读取的裸 ESC 不参与 Alt+Enter 融合：Esc 后紧接着回车应保持「先取消、再提交」。
-        cross = held == "\x1b" and data[:1] in ("\r", "\n")
-        text, self.pending = ("" if cross else held) + data, ""
-        out = ["\x1b"] if cross else []
+        text, self.pending = self.pending + data, ""
+        out = []
         index = 0
         while index < len(text):
             escape = text.find("\x1b", index)

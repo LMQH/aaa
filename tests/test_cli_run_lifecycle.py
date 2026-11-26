@@ -127,6 +127,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(result["error"])
         self.assertFalse(result.get("cancelled", False))
 
+    def test_gentle_cancel_defers_native_cancel_to_tool_boundary(self):
+        handle = {"run_id": None, "cancel_requested": True, "cancel_gentle": True, "cancel_native": False}
+        tool = ToolExecution(tool_call_id="one", tool_name="read", tool_args={"path": "a"})
+        events = [RunStartedEvent(run_id="r"), RunContentEvent(run_id="r", content="…"),
+                  ToolCallStartedEvent(run_id="r", tool=tool), RunCancelledEvent(run_id="r")]
+        agent = Agent(events)
+        emitter = Emitter()
+        result = stream_run(agent, "hello", "s", emitter=emitter, handle=handle)
+        # 捕获点未发原生取消，工具边界才发：run_id 已知但取消只在工具事件时请求。
+        self.assertEqual(agent.cancelled, ["r"])
+        self.assertTrue(handle["cancel_native"])
+        self.assertTrue(result["cancelled"])
+
+    def test_gentle_cancel_without_tool_events_completes_normally(self):
+        handle = {"run_id": None, "cancel_requested": True, "cancel_gentle": True, "cancel_native": False}
+        agent = Agent([RunStartedEvent(run_id="r"), RunCompletedEvent(run_id="r")])
+        emitter = Emitter()
+        result = stream_run(agent, "hello", "s", emitter=emitter, handle=handle)
+        self.assertEqual(agent.cancelled, [])
+        self.assertFalse(result.get("error", False))
+        self.assertFalse(result.get("cancelled", False))
+
     def test_cancel_during_approval_does_not_resume(self):
         handle = {"run_id": None, "cancel_requested": False}
         agent = Agent([])
