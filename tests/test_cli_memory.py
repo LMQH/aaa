@@ -61,12 +61,12 @@ class MemoryFixture(unittest.TestCase):
             if text == "/memory":
                 # 第一层返回 action_choice；若引擎选择被取消，回到动作菜单再按 Esc 退出。
                 answers = iter([
-                    commands_mod.picker.BACK if action_choice is None else action_choice,
-                    commands_mod.picker.BACK,
+                    memory_mod.picker.BACK if action_choice is None else action_choice,
+                    memory_mod.picker.BACK,
                 ])
-                with mock.patch.object(commands_mod, "_menu",
+                with mock.patch.object(memory_mod, "_menu",
                                        side_effect=lambda *a, **k: next(answers)), \
-                        mock.patch.object(commands_mod, "_ask_engine_choice",
+                        mock.patch.object(memory_mod, "_ask_engine_choice",
                                           return_value=engine_choice):
                     handled = handle_command(state, text)
             else:
@@ -133,7 +133,7 @@ class CommandBoundaryTest(MemoryFixture):
 
     def test_read_error_caught_at_boundary(self) -> None:
         state = self.state()
-        with mock.patch.object(commands_mod, "read_builtin", side_effect=RuntimeError("db boom")):
+        with mock.patch.object(memory_mod, "read_builtin", side_effect=RuntimeError("db boom")):
             handled, out = self.run_command(state, "/memory")
             self.assertTrue(handled)
             self.assertIn("记忆命令失败", out)
@@ -186,9 +186,9 @@ class EngineSelectorTest(MemoryFixture):
         self.assertEqual(state.settings.get("memory.source"), "off")
         self.assertFalse(self.config.exists())
         # 中断（Ctrl-C/EOF）在选择器内归一为 ABORT，同样不改配置。
-        answers = iter(["engine", commands_mod.picker.ABORT, commands_mod.picker.BACK])
+        answers = iter(["engine", memory_mod.picker.ABORT, memory_mod.picker.BACK])
         buf = io.StringIO()
-        with mock.patch.object(commands_mod, "_menu", side_effect=lambda *a, **k: next(answers)), \
+        with mock.patch.object(memory_mod, "_menu", side_effect=lambda *a, **k: next(answers)), \
                 contextlib.redirect_stdout(buf):
             handled, out = handle_command(state, "/memory"), buf.getvalue()
         self.assertTrue(handled)
@@ -197,7 +197,7 @@ class EngineSelectorTest(MemoryFixture):
 
     def test_save_failure_reports_and_keeps_previous_value(self) -> None:
         state = self.state(user_id="u1")
-        with mock.patch.object(commands_mod, "save_settings", side_effect=OSError("disk full")):
+        with mock.patch.object(memory_mod, "save_settings", side_effect=OSError("disk full")):
             handled, out = self.run_command(state, "/memory", action_choice="engine", engine_choice="builtin")
         self.assertTrue(handled)
         self.assertIn("保存失败", out)
@@ -296,9 +296,9 @@ class EngineConfigTest(MemoryFixture):
         state = self.state_with_specs(apply_mock)
         picks = iter(["config", "limits", "limits.search_limit"])
         buf = io.StringIO()
-        with mock.patch.object(commands_mod, "_menu",
+        with mock.patch.object(memory_mod, "_menu",
                                side_effect=lambda *a, **k: next(picks)), \
-                mock.patch.object(commands_mod, "_ask_value", return_value="80"), \
+                mock.patch.object(memory_mod, "_ask_value", return_value="80"), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/memory"))
         self.assertIn("已保存：limits.search_limit = 80", buf.getvalue())
@@ -357,8 +357,8 @@ class MemoryStartupTest(unittest.TestCase):
         self.assertIn("以记忆关闭状态启动", err.getvalue())
         self.assertEqual(settings.get("memory.source"), "external:broken")
         with contextlib.redirect_stdout(io.StringIO()) as out, \
-                mock.patch.object(commands_mod, "_menu",
-                                  return_value=commands_mod.picker.BACK):
+                mock.patch.object(memory_mod, "_menu",
+                                  return_value=memory_mod.picker.BACK):
             handle_command(state, "/memory")
         self.assertIn("记忆已关闭。", out.getvalue())
         self.assertEqual(state.runnable.run("问题").content, "回答")

@@ -143,7 +143,7 @@ class CommandTest(unittest.TestCase):
                                   side_effect=lambda payloads, model_id: tokens_mod.CountResult(0, False)), \
                 mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
                 mock.patch.object(collect_mod, "tools_for_mode", return_value=[]), \
-                mock.patch.object(commands_mod.insight_mod, "collect",
+                mock.patch.object(collect_mod, "collect",
                                   side_effect=lambda s: _patched_collect(s)), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/insight"))

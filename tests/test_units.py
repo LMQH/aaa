@@ -42,9 +42,11 @@ from aaa.boundary.policy import (
     resolve_policy,
     signature,
 )
-from aaa.cli import commands as commands_mod
 from aaa.cli import usage_stats
-from aaa.cli.commands import _print_usage, handle_command
+from aaa.cli.commands import export as export_mod
+from aaa.cli.commands import handle_command
+from aaa.cli.commands import session as session_mod
+from aaa.cli.commands.usage import _print_usage
 from aaa.cli.completer import SlashCompleter
 from aaa.cli.diff import change_diff
 from aaa.cli.run import approve_requirements, stream_continue, stream_run
@@ -790,8 +792,8 @@ class ExportCommandTest(unittest.TestCase):
         agent.run("问题", session_id="s-m")
         state = self._state(agent, "s-m")
         buf = io.StringIO()
-        with mock.patch.object(commands_mod, "_menu", return_value="rename"), \
-                mock.patch.object(commands_mod, "_ask_value", return_value="改过的标题"), \
+        with mock.patch.object(session_mod, "_menu", return_value="rename"), \
+                mock.patch.object(session_mod, "_ask_value", return_value="改过的标题"), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/session"))
         self.assertIn("已改名", buf.getvalue())
@@ -803,8 +805,8 @@ class ExportCommandTest(unittest.TestCase):
         agent.run("问题", session_id="s-c")
         state = self._state(agent, "s-c")
         buf = io.StringIO()
-        with mock.patch.object(commands_mod, "_menu",
-                               return_value=commands_mod.picker.BACK), \
+        with mock.patch.object(session_mod, "_menu",
+                               return_value=session_mod.picker.BACK), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/session"))
         # 菜单取消静默返回：不打印、不改动。
@@ -817,14 +819,14 @@ class ExportCommandTest(unittest.TestCase):
         state = self._state(agent, "s-e2")
         target = out_dir / "chosen.md"
         buf = io.StringIO()
-        with mock.patch.object(commands_mod, "_ask_value", return_value=str(target)), \
+        with mock.patch.object(export_mod, "_ask_value", return_value=str(target)), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/export"))
         self.assertTrue(target.is_file())
         self.assertIn("已导出", buf.getvalue())
         (out_dir / "chosen.md").unlink()
-        with mock.patch.object(commands_mod, "_ask_value",
-                               return_value=commands_mod.picker.BACK), \
+        with mock.patch.object(export_mod, "_ask_value",
+                               return_value=session_mod.picker.BACK), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/export"))
         self.assertIn("已取消", buf.getvalue())
