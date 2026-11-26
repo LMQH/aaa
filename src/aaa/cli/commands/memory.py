@@ -4,6 +4,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from ... import trust as trust_mod
 from ...config.settings import save as save_settings
 from ...memory import engine_ids
 from ...memory.agno import read_builtin

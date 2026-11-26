@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from ... import trust as trust_mod
+from ...plugins import project_dirs
 from ..render import sanitize
 from ..state import AppState
 from ..ui import GLYPH, emit

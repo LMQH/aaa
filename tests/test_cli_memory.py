@@ -16,9 +16,9 @@ from agno.db.sqlite import SqliteDb
 from fixtures import FakeModel, text
 from prompt_toolkit.document import Document
 
-from aaa.cli import commands as commands_mod
 from aaa.cli import state as state_mod
 from aaa.cli.commands import handle_command
+from aaa.cli.commands import memory as memory_mod
 from aaa.cli.completer import SlashCompleter
 from aaa.cli.ui import print_help
 from aaa.config import settings as settings_mod
