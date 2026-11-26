@@ -59,6 +59,8 @@
 - 调研放 `docs/research/<主题>.md`，开头写结论与置信度；结束后删除、转为一行否决理由或保留为现行依据。调研本身不构成实现基线，结论须先转述进设计或代码；设计文档不引用调研路径。
 - 扩展与自定义指导放 `docs/extending/<类型>.md`，一类型一文件，总览在 `README.md`；新增扩展类型时同步更新总览表、对应文档与 `create-extension` 技能。
 - 测量脚本放 `test/bench/`，当前结果与复现命令覆盖更新在 `docs/benchmarks.md`，不留趋势归档。除并行交接导航外，不建索引、模板或归档目录；新增目录须说清用途与结束方式。
+- `docs/` 顶层只放跨模块与全局文档：`architecture.md`（结构与跨模块理由）、`<主题>-design.md`（跨模块设计，如 `delegation-design.md`）、`commands.md`、`release.md`、`memo.md`、`benchmarks.md`（用法与运维约定）。单模块的机制、边界与方案一律写进 `src/<module>/DESIGN.md`，不在 `docs/` 留副本。
+- 单模块方案篇幅较大时，可在模块目录下开独立计划 `src/<module>/<主题>-design.md`，并在该模块 `DESIGN.md` 留一行「计划」指向它；验收后把机制与不变量浓缩进模块 `DESIGN.md`，删除这份独立计划。
 
 ## 验证与交付
 

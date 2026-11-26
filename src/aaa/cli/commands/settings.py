@@ -1,0 +1,106 @@
+"""`/config` 设置面板与启动动画选择；设置写入的唯一命令入口。"""
+
+from typing import List, Optional
+
+from ... import trust as trust_mod
+from ...config.paths import ANIMATIONS_DIR
+from ...config.settings import APPLY_RESTART, APPLY_RUNTIME, BY_PATH
+from ...config.settings import save as save_settings
+from .. import animations, picker, settings_view
+from ..state import AppState
+from ..ui import GLYPH
+from .shared import _format_value, _menu
+
+
+def _show_setting(state: AppState, path: str) -> None:
+    key = BY_PATH.get(path)
+    if key is None:
+        print(f"未知配置键：{path}")
+        return
+    print(f"{path} = {_format_value(state.settings.get(path))}")
+    print(f"  {state.settings.describe(path)}")
+
+
+def _apply_setting(state: AppState, path: str) -> str:
+    """落盘并按生效方式处理：runtime 重建 Agent；返回一句结果提示。"""
+    key = BY_PATH[path]
+    value = _format_value(state.settings.get(path))
+    if key.apply == APPLY_RUNTIME:
+        state.apply_settings()
+        return f"{path} = {value}（已生效）"
+    save_settings(state.settings)
+    return f"{path} = {value}" + ("（重启生效）" if key.apply == APPLY_RESTART else "")
+
+
+def set_setting(state: AppState, path: str, raw: str) -> tuple:
+    """校验并写入一项设置；返回 (成功, 提示)。"""
+    if path == "memory.source":
+        return False, "记忆引擎请通过 /memory（或 /memory engine <引擎>）修改。"
+    if path == "ui.banner_animation":
+        available = set(animations.discover(_animation_dirs(state)))
+        if raw not in available:
+            return False, f"未知动画：{raw}（可用：{'、'.join(sorted(available))}）"
+    try:
+        state.settings.set(path, raw)
+    except ValueError as exc:
+        return False, str(exc)
+    return True, _apply_setting(state, path)
+
+
+def _set_setting(state: AppState, path: str, raw: str) -> None:
+    ok, message = set_setting(state, path, raw)
+    print(f"{GLYPH['ok'] if ok else GLYPH['fail']} {message}")
+
+
+def _animation_dirs(state: Optional[AppState] = None) -> tuple:
+    """与启动解析同一组目录：受信任项目的动画、用户目录，包内由 discover 兜底。"""
+    settings = getattr(state, "settings", None)
+    dirs = []
+    if settings is not None:
+        project_dir = trust_mod.trusted_project_dir(settings, "animations")
+        if project_dir is not None:
+            dirs.append(project_dir)
+    dirs.append(ANIMATIONS_DIR)
+    return tuple(dirs)
+
+
+def _animation_items(state: Optional[AppState] = None) -> List[picker.Item]:
+    names = sorted(animations.discover(_animation_dirs(state)))
+    return [
+        picker.Item(name, name, "默认" if name == animations.DEFAULT else "启动动画")
+        for name in names
+    ]
+
+
+def _choose_animation(state: AppState, *, subtitle: str = "Esc 返回"):
+    return _menu(
+        state,
+        "启动动画（下次启动生效）",
+        _animation_items(state),
+        default=str(state.settings.get("ui.banner_animation")),
+        subtitle=subtitle,
+    )
+
+
+def _config_menu(state: AppState) -> None:
+    """打开设置面板：页签 / 分组 / 键值三级，就地改值。"""
+    settings_view.run(state, set_setting, theme=state.settings.get("ui.theme"))
+
+
+def _config_command(state: AppState, argument: str) -> None:
+    if not argument:
+        _config_menu(state)
+        return
+    parts = argument.split(None, 1)
+    start = parts[0] == "start"
+    path = "ui.banner_animation" if start else parts[0]
+    if len(parts) == 1:
+        if start:
+            picked = _choose_animation(state, subtitle="Esc 取消")
+            if picked in (picker.BACK, picker.ABORT):
+                return
+            _set_setting(state, path, picked)
+            return
+        _show_setting(state, path)
+        return
+    _set_setting(state, path, parts[1].strip())

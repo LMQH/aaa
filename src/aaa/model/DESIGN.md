@@ -7,7 +7,7 @@
 ## 拥有者与不变量
 
 - 模型身份是 `ModelRef(provider, model_id)` 一对，不拼字符串；显示与输入都是 `provider/model_id`。
-- `Channel` / `ChannelModel` 是冻结值对象；`api` 是协议名（`deepseek`、`openai-completions`），不是 Agno 类名。
+- `Channel` / `ChannelModel` 是冻结值对象；`api` 是协议名（`deepseek`、`openai-completions`、`moonshot`、`dashscope`、`minimax`、`openrouter`、`siliconflow`、`glm`），不是 Agno 类名。
 - `API_CLASSES` 是协议名到 Agno 模型类的唯一映射，新增协议只改这张表。
 - `build_model` / `build_title_model` 是唯一构造点。主模型的 `timeout` / `retries` / `retry_delay` 来自配置（`model.timeout`、`model.retries`、`model.retry_delay`），不写在渠道字段里；标题模型不带重试。
 - `Catalog` 复制入参渠道表，渠道只从它枚举。
@@ -23,4 +23,7 @@
 - `scope(patterns)`：模式用 `fnmatch` 同时匹配 `provider/model_id` 与裸 `model_id`，结果去重；模式为空表示全部。
 - `resolve(text, pool)` 的池子默认全量，`/model` 传入可切换范围。
 
+## 渠道预置（计划，待实施；2026-11-25）
 
+- 第一批：国内四家 + 两家聚合商，一个站点一个渠道、展示名 `品牌 (China)`；五家走 Agno 专用类，GLM 由 aaa 补最小适配类（Agno 无 zhipu/glm）。
+- 方案、预置表、GLM 官方参数依据与验收标准见 `src/aaa/model/channels-presets-design.md`；验收后机制并入本节并删除该文件。
