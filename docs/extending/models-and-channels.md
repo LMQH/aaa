@@ -7,6 +7,28 @@
 `/provide` 打开渠道编辑：填地址、密钥，探测可用模型，选择默认。它会替你处理字段、权限与回写。
 手改文件也能生效，但下面这些约束必须自己守住。
 
+## 预置平台
+
+新建渠道先选平台：六家预置一键落协议与地址，只需补 API Key 与模型；选「自定义」走手动流程（协议 + 地址）。
+
+| 平台（展示名，写入渠道 `name`） | 渠道 id（预填） | 协议（`api`） | Base URL |
+|---|---|---|---|
+| OpenAI | `openai` | `openai` | `https://api.openai.com/v1` |
+| Anthropic | `anthropic` | `anthropic` | `https://api.anthropic.com` |
+| Gemini | `gemini` | `gemini` | `https://generativelanguage.googleapis.com` |
+| Kimi | `kimi` | `moonshot` | `https://api.moonshot.cn/v1` |
+| Zhipu | `glm` | `glm` | `https://open.bigmodel.cn/api/paas/v4` |
+| Zhipu Coding Plan | `zhipu-coding-plan` | `glm` | `https://open.bigmodel.cn/api/coding/paas/v4` |
+| Qwen | `dashscope` | `dashscope` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| MiniMax | `minimax` | `minimax` | `https://api.minimax.chat/v1` |
+| OpenRouter | `openrouter` | `openrouter` | `https://openrouter.ai/api/v1` |
+| SiliconFlow | `siliconflow` | `siliconflow` | `https://api.siliconflow.cn/v1` |
+| Ollama | `ollama` | `openai-completions` | `http://localhost:11434/v1` |
+| LM Studio | `lmstudio` | `openai-completions` | `http://localhost:1234/v1` |
+| Unsloth | `unsloth` | `openai-completions` | `http://localhost:8888/v1` |
+
+预置只填协议与地址，不猜参数；平台菜单按「厂商直连 / 聚合平台 / 本地服务」三节分组展示，末节为 `Custom（OpenAILike）`——OpenAI 兼容自定义端点，手动选协议与填地址。展示名一律品牌/产品名，不加地区括号（智谱国内品牌 zhipu、国际 z.ai），确需区分国内/国际时用渠道 id 后缀，当前都不加。`glm` 走 aaa 的最小适配类（智谱 OpenAI 兼容端点，不覆盖采样与 thinking 参数）；官方三家（`openai`/`anthropic`/`gemini`）与其余国内渠道用 Agno 对应模型类，官方 SDK（`anthropic`、`google-genai`）随包附带。Anthropic 与 Gemini 是原生协议，模型探查不适用——探查失败照旧回落手填。智谱的按量 API 与 Coding Plan 订阅是两个渠道（`glm` 与 `zhipu-coding-plan`）——官方 Key 互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效。本地三家（Ollama、LM Studio、Unsloth）是本机 OpenAI 兼容服务：Base URL 以默认端口预填、向导中可改；Ollama 与 LM Studio 无鉴权，Key 回车用占位 `local` 即可，Unsloth 填其 Studio（Settings → API）生成的 `sk-unsloth-…`。
+
 ## 结构（v2）
 
 ```yaml

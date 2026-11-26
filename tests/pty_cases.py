@@ -115,7 +115,7 @@ def hitl_case(record) -> None:
 
 
 def wizard_case(record, api_key: str) -> None:
-    """P2.12：首次启动的 /provide 向导走真实探查并落盘。"""
+    """P2.12：首次启动的 /provide 向导走自定义路径并真实探查落盘。"""
     name = "P2.12 /provide 真实向导（PTY）"
     home = _home(False)
     secret = home / ".aaa" / "secret.yaml"
@@ -124,6 +124,13 @@ def wizard_case(record, api_key: str) -> None:
         if not repl.wait_for("首次启动"):
             record(name, "FAIL", f"未进入向导；尾部：{repl.buffer[-200:]}")
             return
+        if not repl.wait_for("平台"):
+            record(name, "FAIL", f"未询问平台；尾部：{repl.buffer[-200:]}")
+            return
+        sys.path.insert(0, str(SRC))
+        from aaa.model.provider import PRESETS  # noqa: E402  e2e 单跑时由上一行补 src 路径
+
+        repl.send("\x1b[B" * len(PRESETS) + "\r")  # 逐项下移到「自定义」
         if not repl.wait_for("渠道 id"):
             record(name, "FAIL", f"未询问渠道 id；尾部：{repl.buffer[-200:]}")
             return
@@ -171,5 +178,72 @@ def wizard_case(record, api_key: str) -> None:
             "PASS",
             f"渠道 {channel['api']} · {len(channel['models'])} 个模型 · 默认 {data['default']}",
         )
+    finally:
+        repl.close()
+
+
+def preset_case(record) -> None:
+    """P2.13：预置路径一键建渠道——跳过协议与地址，探查失败回落手填。"""
+    name = "P2.13 /provide 预置向导（PTY）"
+    home = _home(False)
+    secret = home / ".aaa" / "secret.yaml"
+    repl = PtyRepl(home, Path(tempfile.mkdtemp(prefix="aaa-ws-")))
+    try:
+        if not repl.wait_for("首次启动"):
+            record(name, "FAIL", f"未进入向导；尾部：{repl.buffer[-200:]}")
+            return
+        if not repl.wait_for("平台"):
+            record(name, "FAIL", f"未询问平台；尾部：{repl.buffer[-200:]}")
+            return
+        sys.path.insert(0, str(SRC))
+        from aaa.model.provider import PRESETS  # noqa: E402  e2e 单跑时由上一行补 src 路径
+
+        kimi_at = next(i for i, preset in enumerate(PRESETS) if preset.id == "kimi")
+        repl.send("\x1b[B" * kimi_at + "\r")  # 下移到 Kimi
+        if not repl.wait_for("渠道 id"):
+            record(name, "FAIL", f"未询问渠道 id；尾部：{repl.buffer[-200:]}")
+            return
+        repl.send("\r")  # 接受预填 kimi
+        if not repl.wait_for("API Key"):
+            record(name, "FAIL", f"未跳到 API Key（协议/地址应跳过）；尾部：{repl.buffer[-200:]}")
+            return
+        repl.send("sk-preset-fake\r")
+        if not repl.wait_for("手动输入", timeout=PROMPT_TIMEOUT):
+            record(name, "FAIL", f"探查失败后未回落手填；尾部：{repl.buffer[-400:]}")
+            return
+        repl.send("moonshot-v1-8k\r")
+        if not repl.wait_for("上下文窗口"):
+            record(name, "FAIL", f"未询问上下文窗口；尾部：{repl.buffer[-300:]}")
+            return
+        repl.send("\r")  # 接受默认值（settings 默认 1_000_000）
+        if not repl.wait_for("默认模型"):
+            record(name, "FAIL", f"未询问默认模型；尾部：{repl.buffer[-300:]}")
+            return
+        repl.send("\r")
+        if not repl.wait_for("已保存"):
+            record(name, "FAIL", f"未落盘；尾部：{repl.buffer[-300:]}")
+            return
+
+        import yaml
+
+        data = yaml.safe_load(secret.read_text(encoding="utf-8"))
+        channel = data["providers"]["kimi"]
+        mode = secret.stat().st_mode & 0o777
+        if mode != 0o600:
+            record(name, "FAIL", f"落盘权限 {oct(mode)}，期望 0o600")
+            return
+        if (
+            channel["api"] != "moonshot"
+            or channel["base_url"] != "https://api.moonshot.cn/v1"
+            or channel["name"] != "Kimi"
+            or channel["models"][0]["id"] != "moonshot-v1-8k"
+            or channel["models"][0]["context_window"] != 1_000_000
+        ):
+            record(name, "FAIL", f"落盘字段不符预置：{channel}")
+            return
+        if data["default"] != {"provider": "kimi", "model": "moonshot-v1-8k"}:
+            record(name, "FAIL", f"默认模型不符：{data['default']}")
+            return
+        record(name, "PASS", f"预置渠道 {channel['name']} · api={channel['api']} · 权限 0600")
     finally:
         repl.close()

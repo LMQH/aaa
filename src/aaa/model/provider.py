@@ -9,19 +9,127 @@ extra_body.thinking，自定义 OpenAI 兼容端点必须走 OpenAILike 才不�
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol, Tuple, Type
+from functools import lru_cache
+from importlib import import_module
+from inspect import Parameter, signature
+from typing import Any, Callable, Dict, Optional, Protocol, Tuple, Type
 
 from agno.models.base import Model
-from agno.models.deepseek import DeepSeek
-from agno.models.openai.like import OpenAILike
 
 DEFAULT_API = "deepseek"
 
-# 协议名 -> Agno 模型类；新增协议只改这张表。
-API_CLASSES: Dict[str, Type[Model]] = {
-    "deepseek": DeepSeek,
-    "openai-completions": OpenAILike,
+
+def _api_class(module_path: str, class_name: str, extra: str) -> Callable[[], Type[Model]]:
+    """协议类的惰性加载器：官方 SDK 不进基础依赖，缺了给出可操作的安装提示。"""
+
+    def load() -> Type[Model]:
+        try:
+            module = import_module(module_path)
+        except ImportError as exc:
+            raise RuntimeError(
+                f"协议 {class_name} 需要额外依赖 `{extra}`，先安装：uv add {extra}"
+            ) from exc
+        return getattr(module, class_name)
+
+    return load
+
+
+# 协议名 -> Agno 模型类加载器（惰性）；新增协议只改这张表。
+API_CLASSES: Dict[str, Callable[[], Type[Model]]] = {
+    "deepseek": _api_class("agno.models.deepseek", "DeepSeek", "agno"),
+    "openai-completions": _api_class("agno.models.openai.like", "OpenAILike", "agno"),
+    "moonshot": _api_class("agno.models.moonshot", "MoonShot", "agno"),
+    "dashscope": _api_class("agno.models.dashscope", "DashScope", "agno"),
+    "minimax": _api_class("agno.models.minimax", "MiniMax", "agno"),
+    "openrouter": _api_class("agno.models.openrouter", "OpenRouter", "agno"),
+    "siliconflow": _api_class("agno.models.siliconflow", "Siliconflow", "agno"),
+    "glm": _api_class("aaa.model.glm", "GLM", "agno"),
+    "openai": _api_class("agno.models.openai", "OpenAIChat", "openai"),
+    "anthropic": _api_class("agno.models.anthropic", "Claude", "anthropic"),
+    "gemini": _api_class("agno.models.google", "Gemini", "google-genai"),
 }
+
+
+# 菜单分组：按「谁运营」划分——自卖自家模型/订阅为直连，代卖别家为聚合，跑在本机为本地。
+GROUP_DIRECT = "厂商直连"
+GROUP_AGGREGATOR = "聚合平台"
+GROUP_LOCAL = "本地服务"
+
+
+@dataclass(frozen=True)
+class ProviderPreset:
+    """`/provide` 向导的一键渠道预置：只填配置，构造仍走 `build_model`。"""
+
+    id: str
+    label: str  # 展示名；新建渠道时写入 name
+    api: str  # 协议名，必须在 API_CLASSES 里
+    base_url: str  # https（本地服务为 http://localhost），无尾斜杠
+    local: bool = False  # 本地服务：Base URL 预填可改，Key 默认占位
+    group: str = GROUP_DIRECT  # 菜单分组（纯展示，不影响选择与落盘）
+
+
+# 官方三家 + 国内六家 + 全球聚合商 OpenRouter + 本地三家。展示名不加地区后缀；
+# 确需区分国内/国际时用 id 后缀区分（国内品牌 zhipu，国际 z.ai）。
+# 本地服务（local=True）端点为本机默认端口，向导中预填可改。
+PRESETS: Tuple[ProviderPreset, ...] = (
+    ProviderPreset(
+        id="openai", label="OpenAI", api="openai",
+        base_url="https://api.openai.com/v1",
+    ),
+    ProviderPreset(
+        id="anthropic", label="Anthropic", api="anthropic",
+        base_url="https://api.anthropic.com",
+    ),
+    ProviderPreset(
+        id="gemini", label="Gemini", api="gemini",
+        base_url="https://generativelanguage.googleapis.com",
+    ),
+    ProviderPreset(
+        id="kimi", label="Kimi", api="moonshot",
+        base_url="https://api.moonshot.cn/v1",
+    ),
+    ProviderPreset(
+        id="glm", label="Zhipu", api="glm",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+    ),
+    ProviderPreset(
+        id="zhipu-coding-plan", label="Zhipu Coding Plan", api="glm",
+        base_url="https://open.bigmodel.cn/api/coding/paas/v4",
+    ),
+    ProviderPreset(
+        id="dashscope", label="Qwen", api="dashscope",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    ),
+    ProviderPreset(
+        id="minimax", label="MiniMax", api="minimax",
+        base_url="https://api.minimax.chat/v1",
+    ),
+    ProviderPreset(
+        id="openrouter", label="OpenRouter", api="openrouter",
+        base_url="https://openrouter.ai/api/v1", group=GROUP_AGGREGATOR,
+    ),
+    ProviderPreset(
+        id="siliconflow", label="SiliconFlow", api="siliconflow",
+        base_url="https://api.siliconflow.cn/v1", group=GROUP_AGGREGATOR,
+    ),
+    ProviderPreset(
+        id="ollama", label="Ollama", api="openai-completions",
+        base_url="http://localhost:11434/v1", local=True, group=GROUP_LOCAL,
+    ),
+    ProviderPreset(
+        id="lmstudio", label="LM Studio", api="openai-completions",
+        base_url="http://localhost:1234/v1", local=True, group=GROUP_LOCAL,
+    ),
+    ProviderPreset(
+        id="unsloth", label="Unsloth", api="openai-completions",
+        base_url="http://localhost:8888/v1", local=True, group=GROUP_LOCAL,
+    ),
+)
+
+
+def preset_for(preset_id: str) -> Optional[ProviderPreset]:
+    """按 id 查渠道预置；未知返回 None。"""
+    return next((preset for preset in PRESETS if preset.id == preset_id), None)
 
 
 class SettingsLike(Protocol):
@@ -141,6 +249,24 @@ class Channel:
         return None
 
 
+@lru_cache(maxsize=None)
+def _accepted_params(cls: Type[Model]) -> Optional[frozenset]:
+    """构造器显式声明的参数名；带 **kwargs 的类返回 None（全收）。"""
+    params = signature(cls.__init__).parameters
+    if any(item.kind is Parameter.VAR_KEYWORD for item in params.values()):
+        return None
+    return frozenset(params)
+
+
+def _resolve_kwargs(cls: Type[Model], kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """按构造器签名裁掉类不接受的参数——Claude/Gemini 不收 `base_url`，Gemini 不收 `max_tokens`。"""
+    accepted = _accepted_params(cls)
+    if accepted is not None:
+        for key in [key for key in kwargs if key not in accepted]:
+            kwargs.pop(key)
+    return kwargs
+
+
 def build_model(channel: Channel, model: ChannelModel, settings: SettingsLike) -> Model:
     """渠道 + 模型的唯一构造点：协议查表，超时与重试来自配置。"""
     kwargs = dict(
@@ -154,11 +280,12 @@ def build_model(channel: Channel, model: ChannelModel, settings: SettingsLike) -
     )
     if model.max_tokens:
         kwargs["max_tokens"] = model.max_tokens
-    return API_CLASSES[channel.api_for(model)](**kwargs)
+    api_cls = API_CLASSES[channel.api_for(model)]()
+    return api_cls(**_resolve_kwargs(api_cls, kwargs))
 
 
 def build_title_model(channel: Channel, model: ChannelModel) -> Model:
     """生成会话标题用的模型：不参与会话，不套重试策略。"""
-    return API_CLASSES[channel.api_for(model)](
-        id=model.id, base_url=channel.base_url, api_key=channel.api_key
-    )
+    api_cls = API_CLASSES[channel.api_for(model)]()
+    kwargs = dict(id=model.id, base_url=channel.base_url, api_key=channel.api_key)
+    return api_cls(**_resolve_kwargs(api_cls, kwargs))

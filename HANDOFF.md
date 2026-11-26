@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-11-25
+- 更新日期：2026-11-26
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动；内置委派工具在线程中运行独立 Agent、Team 或 Workflow。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`（源码直跑）；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
@@ -47,7 +47,7 @@
 - **取消与续跑**：取消事件不等于完成，不伪造 `cancelled` 终态；非交互 JSON 不新增字段、退出码 130；取消失败要可见且不算取消；`continue_run` 保留 run id、事件 id 与 channel；审批前或审批中被取消都不续跑。
 - **历史**：Agno 原生历史是唯一回放来源；不提供清空上下文的命令，不伪造运行成功或自建回放层。
 - **会话分叉**：`/fork` 回到某一轮之前——当前会话整份复制成新会话，副本只保留目标轮次之前的轮次，原会话不动；同一会话内不做树状导航。
-- **打断并发出**：运行中草稿非空按 Esc，或取消后再提交消息，都登记为「停止后发送」；只在收到原生取消终态后发出，消息带打断前的请求、已发生的工具调用与新指示。
+- **插话与打断**：运行中 Enter = 温和插话——登记「停止后发送」后等工具边界（当前工具结束或新工具发起时）才请求原生取消，取消终态确认后带现场发出；Esc = 立即打断，温和插话挂起时 Esc 升级为立即；Alt+Enter = 排队（FIFO，轮间自动派发；`ESC`+CR 由 prompt_toolkit 原生解析为 `escape`+`enter`，扩展键终端的 `ESC[27;3;13~` 还原为同键序）。Agno 3.1.12 无轮内消息注入挂点，真 steer 待上游装配点。
 - **非交互**：默认拒绝需确认的工具；`--allow-shell` 只放行 `run_shell_command`。
 - **`@文件`**：消息里的 `@路径` 在发送时附加内容——图片走图片通道，文本以 `<file>` 块拼进消息（10 万字符截断）；目录与读不了的路径保留原文并提示，补全逻辑不变。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
@@ -82,7 +82,7 @@
 
 四项大方向，均未拆解；每项动工前先出方案（边界、契约、验收），不直接实施：
 
-1. 补齐算力模型渠道协议：`model/provider.py` 现只映射 `deepseek` 与 `openai-completions` 两种协议；缺哪些协议、渠道字段与模型探测面补到什么程度，待拆。
+1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
 2. 增强工具能力：在现有能力集合（文件、检索、shell、PowerShell、后台任务、任务清单、委派、MCP、技能）之外按真实需求补工具，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个，按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品语义先行，架构与模块 `DESIGN.md` 按产品语义逐条复核对齐，范围待拆。
@@ -90,6 +90,28 @@
 ## 当前验证证据
 
 按工作线分组，只保留最新证据；历史批次在版本控制记录中。
+
+### 渠道预置第一批与 GLM 适配（2026-11-26）
+
+- 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；PTY 用临时 HOME，P2.13 以假 key 打真实 moonshot 端点（401 回落手填），P2.12 用本机 deepseek 渠道真实探查。
+- 变更：`/provide` 新建渠道先问「平台」——十三家预置（OpenAI/Anthropic/Gemini/Kimi/Zhipu/Zhipu Coding Plan/Qwen/MiniMax/OpenRouter/SiliconFlow/Ollama/LM Studio/Unsloth）一键落协议与地址，渠道 id 预填、`name` 写预置展示名；「自定义」走原流程。`model/provider.py` 新增 `ProviderPreset`/`PRESETS`/`preset_for`，`API_CLASSES` 增 `moonshot`/`dashscope`/`minimax`/`openrouter`/`siliconflow`/`glm`/`openai`/`anthropic`/`gemini` 九条，表值为惰性加载器（避免启动即导入全部官方 SDK）；官方 SDK `anthropic` 2.14.0 与 `google-genai` 3.6.1 进基础依赖（`uv add`，同 Pi `pi-ai` 的硬依赖做法，owner 2026-11-26 指示），`pyproject.toml` 与 `uv.lock` 同步；`build_model`/`build_title_model` 先解析加载器、再按类签名裁剪构造参数（`Claude`/`Gemini` 不收 `base_url`——端点锁官方，`Gemini` 不收 `max_tokens`）。`glm` 指向新增的 `model/glm.py`（`GLM(OpenAILike)` 最小适配，不覆盖采样与 thinking 参数，`max_tokens` 不设）。智谱按量与订阅分列 `glm` 与 `zhipu-coding-plan` 两条预置——官方 Key 互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效。展示名一律品牌/产品名、不加地区括号（owner 规则：国内品牌 zhipu、国际 z.ai；确需区分时用 id 后缀，当前都不加）；菜单条目只展示「展示名 + 地址」，并按 `group`（厂商直连/聚合平台/本地服务）三节灰条分组展示，导航跳过分隔条、选择与落盘行为不变。本地三家（`ollama`/`lmstudio`/`unsloth`，`local=True`）为本机 OpenAI 兼容服务：Base URL 以默认端口预填可改，Key 默认占位 `local`（Unsloth 需其 Studio 生成的 `sk-unsloth-…`）；`anthropic`/`gemini` 为原生协议，模型探查不适用，照旧回落手填。落盘形状不变。机制并入 `src/aaa/model/DESIGN.md`，用法表进 `docs/extending/models-and-channels.md`；计划文件 `channels-presets-design.md` 按其验收条款删除。
+- 命令与步骤：`uvx ruff==0.17.6 check <改动文件>`；`./tests/run.sh`；`tests/e2e.py --pty --only P2.13` 与 `--only P2.12`。
+- 预期依据：`src/aaa/model/DESIGN.md`「渠道预置」节；`tests/test_channels_presets.py`。
+- 结果：ruff 全过；离线回归 531 项 OK（skip 1）。新增 `tests/test_channels_presets.py` 18 项：表不变量（十三家、id 唯一合法、`api` 已注册、`base_url` 形状按 `local` 区分、展示名无地区括号）、官方三家端点、本地三家端点与协议、缺 SDK 时得到含包名与「安装」提示的 RuntimeError、`preset_for` 命中与未知、`zhipu-coding-plan` 命名（旧 id `glm-coding-plan` 不保留）、`glm` 映射到 aaa 适配类、`glm` 与 `zhipu-coding-plan` 端点分立且协议同类、每个预置 `build_model` 构造出对应类（十三家全部真构造，含 Claude/Gemini 签名裁剪）、GLM 是 OpenAILike 且不带附加默认、预置路径协议菜单未出现且产出字段等于预置、本地预置 Base URL 与 Key 以默认值预填、自定义路径仍问协议与地址、平台菜单按三组灰条分节（直连/聚合/本地/自定义四节、组序与成员断言）、渠道 id 预填默认值。PTY：P2.13 预置路径 PASS（按表内下标动态定位 Kimi → 假 key → 401 回落手填 → 落盘 `api=moonshot`、`base_url` 正确、`name=Kimi`、默认 `kimi/moonshot-v1-8k`、权限 0600）；P2.12 自定义路径在平台菜单（十三项）之后照常 PASS（真实探查 deepseek）。
+- 证据位置：本节与 `tests/run.sh`、`tests/e2e.py` 输出；`tests/pty_cases.py` 的 `preset_case`（P2.13）。
+- 未覆盖：云端预置均未用真实 key 实连（OpenAI 真实探查、Anthropic/Gemini 真实对话未验；GLM 适配类只验构造与类型）；`zhipu-coding-plan` 未用订阅 Key 实连；本地三家未对运行中的真实 Ollama/LM Studio/Unsloth 服务实连；国际站预置与云 IAM 仍在非范围。
+- 代码未提交，提交需 owner 指令。
+
+### 运行中温和插话与排队键位（2026-11-26）
+
+- 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；工作区含并行线未提交改动。
+- 变更：运行中 Enter 从排队改为温和插话——`controller.stop_and_send` 登记「停止后发送」并置 `cancel_gentle`，不立即请求原生取消；`run.py` worker 在工具边界（`ToolCallStarted/Completed/Error`）与审批暂停点才发 `cancel_run`，温和挂起时 Esc 升级为立即打断；排队在 Alt+Enter（`dispatch` 加 `queue_only` 路由），插话挂起时后续消息转排队不再覆盖 `after_stop`。handle 增加 `cancel_gentle`/`cancel_native`；`cli/DESIGN.md` 键位表、「插话与打断」节与 `HANDOFF` 关键约定同步。Agno 3.1.12 无轮内消息注入挂点（`tool_hooks` 浅拷贝防写，已查实），真 steer 待上游装配点。
+- 命令与步骤：`uvx ruff==0.17.6 check <改动文件>`；`./tests/run.sh`；pty 端到端——临时 HOME + 指向本机挂住端口的假渠道起真实 REPL，运行态下依次敲「文本+Enter」「文本+Alt+Enter」「Esc」。
+- 预期依据：`src/aaa/cli/DESIGN.md`「插话与打断」节与键位表 Enter/Esc/Alt+Enter 三行。
+- 结果：ruff 全过；离线回归 512 项 OK（skip 1）。新增 5 项：温和插话不立即请求原生取消且消息带现场发出、第二条插话转排队不覆盖、Esc 升级立即打断（`cancel_run` 恰好一次）、worker 侧工具边界才发原生取消、无工具事件时温和取消随正常完成作废；`test_cancel_before_run_id` 的 handle 断言改字段级（原断言钉死整只 dict）。pty 端到端 4 项全 PASS（启动、插话文案、排队文案、升级文案）。
+- 键位复验（2026-11-26，owner 否决 Alt+Down 后）：排队键改 Alt+Enter——`key_input` 撤销 `ESC`+CR 的换行融合（`ALT_ENTER_SEQUENCES` 删除），`ESC`+CR 原样交给 prompt_toolkit 解析为 `escape`+`enter`（一次读取成组合键，跨读取保持「先取消、再提交」），扩展键终端的 `ESC[27;3;13~` 由 `_key` 还原为同键序；app.py 排队绑定 `escape, enter`，hint/键位表/「插话与打断」/`commands.md` 同步（`Alt+Enter` 不再是换行替代，换行兼容只剩 `Ctrl-J`）。单测 84 项过（键输入 3 条改断言：`ESC`+CR 同块与跨块均解析为 escape+enter、`27;3;13~` 不再是换行标记）；pty 端到端 4 项 PASS（`ESC`+CR 排队文案在内）；离线回归 513 项 OK（skip 1）。
+- 证据位置：本节与 `tests/run.sh` 输出；`tests/test_cli_interrupt.py`、`tests/test_cli_run_lifecycle.py`。
+- 未覆盖：假渠道下取消终态到 `after_stop` 发送的完整轮转（controller 层由既有 `StopThenSendTests` 覆盖，pty 只验到升级文案）；Windows 与 tmux 内 Alt+Enter 的转发实测（字节形态 `ESC`+CR 已由物理终端实测记录覆盖，见「物理终端」节）。
 
 ### /mcp 命令（2026-11-26）
 

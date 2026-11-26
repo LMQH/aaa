@@ -17,6 +17,7 @@ UI_STYLE = questionary.Style([
     ("pointer", "bold"),
     ("highlighted", "bg:default bold"),
     ("selected", "bg:default bold"),
+    ("separator", "bold fg:ansibrightblack"),
 ])
 
 COMMANDS = [

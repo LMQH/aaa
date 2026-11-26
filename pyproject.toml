@@ -34,6 +34,8 @@ dependencies = [
   "rich==15.0.0",
   # 让 httpx 支持 socks5/socks5h 代理（用户以 ALL_PROXY 形式配置时不再报缺包）
   "socksio>=1.0.0",
+  "anthropic>=2.14.0",
+  "google-genai>=3.6.1",
 ]
 
 [project.entry-points."aaa.memory_engines"]

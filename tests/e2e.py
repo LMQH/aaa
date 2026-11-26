@@ -499,7 +499,7 @@ def main() -> int:
                 print(f"--- {fn.case_name}")
                 fn()
         if args.pty:
-            from pty_cases import hitl_case, wizard_case
+            from pty_cases import hitl_case, preset_case, wizard_case
 
             selected = args.only or ""
             if not selected or "P2.11" in selected:
@@ -512,6 +512,9 @@ def main() -> int:
                     record("P2.12 /provide 真实向导（PTY）", "SKIP", "本机没有 deepseek 协议渠道")
                 else:
                     wizard_case(record, channel["api_key"])
+            if not selected or "P2.13" in selected:
+                print("--- P2.13 /provide 预置向导（PTY）")
+                preset_case(record)
 
         failed = [r for r in RESULTS if r[1] == "FAIL"]
         print("\n=== 汇总 ===")
