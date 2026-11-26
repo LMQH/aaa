@@ -25,4 +25,8 @@
 - `setup_logging(settings)`：为 `agno` 与 `aaa` 配置同一个文件 handler，移除终端 handler 并关闭传播，保证非交互 JSON 输出为纯 JSONL；重复调用不重复挂载；级别取 `log.level`，`AAA_LOG_LEVEL` 可临时覆盖。
 - 日志轮转与库告警阈值来自 `log.max_bytes` / `log.db_warn_bytes`；`sessions.db` 超限只告警，不清理。
 
+## 计划
+
+- **委派批内授权**（owner 已批，2026-11-26）：`workspace-write` 档 `delegate_task` 经 host HITL 一次授权，批内子代理工作区内动作放行、越界直接拒绝，批毕恢复拦截；`_rejection` 钩子改查 ContextVar 配额（复用 `save_approvals` 模式）。权威口径见 `docs/permissions-design.md`。
+
 

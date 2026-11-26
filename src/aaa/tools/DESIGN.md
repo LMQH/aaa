@@ -4,7 +4,7 @@
 
 模型可调用的工具本体，按两个域组织：`builtin/`（文件、检索、进程、任务清单）与 `extensions/`（天气）。`assemble.build_tools` 只接受「能力名清单 + 文件根 + 需确认工具名 + 数值上限」，**不 import `boundary`**——权限模式与能力清单的合并由 `runtime.tools_for_mode` 完成。工具失败必须变成可读结果回填给模型，不能把异常抛穿进程。
 
-能力名是本模块与调用方唯一的共享词汇：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `shell` / `powershell`。新增能力就在这里加一个键，不在 `boundary` 里写分支。
+能力名是本模块与调用方唯一的共享词汇：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `find` / `shell` / `powershell`。新增能力就在这里加一个键，不在 `boundary` 里写分支。
 
 ## 目录
 
@@ -20,19 +20,20 @@ tools/
     └── weather.py       # 天气
 ```
 
-## 工具清单（模型可见 15 个）
+## 工具清单（模型可见 16 个）
 
-### 文件与检索（`builtin/files.py`）
+### 文件与检索（`builtin/files.py` + Agno `CodingTools`）
 
 | 工具 | 作用 | 约束 |
 |---|---|---|
 | `read_file` | 读文件，带行号 | 单文件上限 `tools.file_max_lines` 行 / `tools.file_max_length` 字节（默认 2000 / 200KB） |
-| `list_files` | 列目录，可按 `pattern` 递归 | 同时承担 `find` 职责；剪枝 `.git`、`node_modules` 等 |
+| `list_files` | 列目录，可按 `pattern` 递归 | 剪枝 `.git`、`node_modules` 等 |
+| `grep` | 正则检索，带行号 | 与文件工具是同一个 `WorkspaceTools`：共用排除规则，默认从启动目录搜起；Python 正则，不起子进程 |
+| `find` | 按 glob 模式找文件，如 `**/*.json` | 来自 Agno `CodingTools`（只摘 find 装配，自带指引关闭）；边界是其自带的 `base_dir` 限定，不走 Workspace 排除规则 |
 | `write_file` | 新建或整体覆盖 | 父目录自动创建 |
 | `edit_file` | 精确文本替换 | 只允许唯一匹配，多处匹配报错 |
 | `move_file` | 移动或重命名 | 限定工作区根 |
 | `delete_file` | 删除 | 仅 `danger-full-access` 可见 |
-| `grep` | 正则检索，带行号 | 与文件工具是同一个 `WorkspaceTools`：共用排除规则，默认从启动目录搜起；Python 正则，不起子进程 |
 
 ### 受管进程（`builtin/processes.py`）
 
@@ -69,11 +70,16 @@ tools/
 
 | 模式 | 可见工具 |
 |---|---|
-| `read-only` | 天气、任务清单 4 个、`read_file`、`list_files`、`grep`（8 个） |
-| `workspace-write` | 上一档 + `write_file`、`edit_file`、`move_file`、`run_shell_command`、`job_output`、`job_kill`（14 个） |
-| `danger-full-access` | 上一档 + `delete_file`（15 个） |
+| `read-only` | 天气、任务清单 4 个、`read_file`、`list_files`、`grep`、`find`（9 个） |
+| `workspace-write` | 上一档 + `write_file`、`edit_file`、`move_file`、`run_shell_command`、`job_output`、`job_kill`（15 个） |
+| `danger-full-access` | 上一档 + `delete_file`（16 个） |
 
-`job_output` / `job_kill` 与 `run_shell_command` 同属 `shell` 能力，开关联动；天气与任务清单不随模式变化。
+`job_output` / `job_kill` 与 `run_shell_command` 同属 `shell` 能力，开关联动；`find` 随三档全部装配；天气与任务清单不随模式变化。
+
+## 计划
+
+- **图片读取**：`read_file` 支持图片（jpg/png 等）作为附件送入多模态模型。已立项择期实现；实现前 `read_file` 保持纯文本。
+- **workspace-write 越界转审批与 per-file 变更队列**：文件工具越界由硬拒转 HITL 审批；写路径挂按 realpath 键的 per-file 串行队列（参考 Pi `file-mutation-queue`），治理委派批内的并行交错写。权威口径见 `docs/permissions-design.md`。
 
 ## 拥有者与不变量
 

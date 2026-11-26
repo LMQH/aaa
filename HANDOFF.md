@@ -113,6 +113,16 @@
 - 证据位置：本节与 `tests/run.sh` 输出；`tests/test_cli_interrupt.py`、`tests/test_cli_run_lifecycle.py`。
 - 未覆盖：假渠道下取消终态到 `after_stop` 发送的完整轮转（controller 层由既有 `StopThenSendTests` 覆盖，pty 只验到升级文案）；Windows 与 tmux 内 Alt+Enter 的转发实测（字节形态 `ESC`+CR 已由物理终端实测记录覆盖，见「物理终端」节）。
 
+### find 工具接入（2026-11-26）
+
+- 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；工作区含并行线未提交改动。
+- 变更：内置工具新增 `find`——按 glob 模式找文件，直接挂 Agno `CodingTools`（只摘 find，其余工具与自带指引全部关闭，`add_instructions=False`），边界用其自带的 `base_dir` 限定（`restrict_to_base_dir=True`），不接入 Workspace 排除规则。`boundary/policy.py` 新增能力名 `find` 并加入三档预设（只读，不进任何确认名单）；`runtime/prompt.py` files 段触发器与 `prompts/files.md` 指引同步（`list_files` 回归纯列目录，`find` 接管按名找文件，并说明其不做排除过滤）。
+- 命令与步骤：`uvx ruff==0.17.6 check <改动文件>`；`./tests/run.sh`。
+- 预期依据：`src/aaa/tools/DESIGN.md`「文件与检索」表与可见性表；`tests/test_units.py::PolicyTest`。
+- 结果：ruff 全过；离线回归 507 项 OK（skip 1）。新增 `tests/test_tools_scope.py::test_find_matches_by_glob_in_every_mode`：三档均装配、`*.py` 顶层匹配、`**/*.py` + `path` 子目录匹配、不进确认名单；`test_units.py` read-only 能力集断言同步为含 `find`。
+- 证据位置：本节与 `tests/run.sh` 输出。
+- 未覆盖：`find` 的交互式端到端走查（未起真实会话调用）；`CodingTools.find` 对符号链接与越界 glob 的行为直接复用 Agno 实现，未在 aaa 侧加测。
+
 ### /mcp 命令（2026-11-26）
 
 - 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；工作区未提交改动。

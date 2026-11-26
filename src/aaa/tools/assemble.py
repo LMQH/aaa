@@ -1,7 +1,7 @@
 """工具装配：按「能力名清单」把工具装成一个列表。
 
 契约（两个面之间唯一共享的词汇）：
-- 能力名：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `shell` / `powershell`。
+- 能力名：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `find` / `shell` / `powershell`。
 - 调用方给出：允许的能力集合、文件根、启动目录、需要人工确认的工具名。
 本模块不 import `boundary`：它不知道权限模式，也不知道谁决定这些参数。
 合并策略与能力的职责在 `runtime`。
@@ -9,6 +9,8 @@
 
 from pathlib import Path
 from typing import Collection, Dict, List, Optional
+
+from agno.tools.coding import CodingTools
 
 from .builtin.files import workspace_tool
 from .builtin.powershell import PowerShellTools, find_powershell
@@ -48,6 +50,20 @@ def build_tools(
         confirm=[alias for name, alias in FILE_CONFIRM if name in confirms],
         base=cwd,
     ))
+
+    if "find" in capabilities:
+        # Agno CodingTools 只摘 find；边界用其自带的 base_dir 限定，不接入 Workspace 排除规则。
+        tools.append(CodingTools(
+            base_dir=cwd if cwd is not None else root,
+            enable_find=True,
+            enable_read_file=False,
+            enable_edit_file=False,
+            enable_write_file=False,
+            enable_run_shell=False,
+            enable_grep=False,
+            enable_ls=False,
+            add_instructions=False,
+        ))
 
     if "shell" in capabilities:
         tools.append(

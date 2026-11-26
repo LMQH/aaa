@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 # 工具指引段：文件名 → 任一在场即追加的工具名。指引只描述实际装配的工具。
 SECTIONS = (
-    ("files", ("read_file", "list_files", "grep", "write_file", "edit_file", "move_file", "delete_file")),
+    ("files", ("read_file", "list_files", "grep", "find", "write_file", "edit_file", "move_file", "delete_file")),
     ("jobs", ("job_output",)),
     ("todos", ("todo_add",)),
     ("delegation", ("delegate_task",)),

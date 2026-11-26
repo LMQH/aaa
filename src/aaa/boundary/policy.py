@@ -30,7 +30,7 @@ APPROVAL_DANGEROUS = "dangerous"
 APPROVAL_STRATEGIES = [APPROVAL_ALWAYS, APPROVAL_DANGEROUS]
 
 # 能力名是两个面之间唯一的共享词汇，与 `tools.assemble` 的装配键一致。
-CAP_READ, CAP_LIST, CAP_GREP = "read", "list", "grep"
+CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND = "read", "list", "grep", "find"
 CAP_WRITE, CAP_EDIT, CAP_MOVE, CAP_DELETE = "write", "edit", "move", "delete"
 CAP_SHELL, CAP_POWERSHELL = "shell", "powershell"
 
@@ -61,14 +61,14 @@ def resolve_policy(mode: str, base: Optional[Path] = None) -> ModePolicy:
     base = Path(base) if base is not None else Path.cwd()
     if mode == MODE_READ:
         return ModePolicy(
-            capabilities=frozenset({CAP_READ, CAP_LIST, CAP_GREP}),
+            capabilities=frozenset({CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND}),
             confirm_tools=frozenset(),
             isolation=Isolation(file_root=base, command_cwd=base),
         )
     if mode == MODE_WRITE:
         return ModePolicy(
             capabilities=frozenset(
-                {CAP_READ, CAP_LIST, CAP_GREP, CAP_WRITE, CAP_EDIT, CAP_MOVE,
+                {CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WRITE, CAP_EDIT, CAP_MOVE,
                  CAP_SHELL, CAP_POWERSHELL}
             ),
             confirm_tools=frozenset(
@@ -79,7 +79,7 @@ def resolve_policy(mode: str, base: Optional[Path] = None) -> ModePolicy:
     if mode == MODE_FULL:
         return ModePolicy(
             capabilities=frozenset(
-                {CAP_READ, CAP_LIST, CAP_GREP, CAP_WRITE, CAP_EDIT, CAP_MOVE,
+                {CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WRITE, CAP_EDIT, CAP_MOVE,
                  CAP_DELETE, CAP_SHELL, CAP_POWERSHELL}
             ),
             confirm_tools=frozenset(),

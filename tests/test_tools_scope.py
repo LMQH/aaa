@@ -111,6 +111,19 @@ class ToolScopeTests(unittest.TestCase):
         self.assertLessEqual(len(visited), 1)
         self.assertIn("[Search stopped", out)
 
+    def test_find_matches_by_glob_in_every_mode(self):
+        for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
+            tools = self.tools(mode)
+            self.assertIn("find", tools)
+            out = tools["find"]("*.py")
+            self.assertEqual(out.splitlines(), ["app.py"])
+        deep = tools["find"]("**/*.py", path="sub")
+        self.assertEqual(deep.splitlines(), ["sub/deep.py"])
+        # 只读：find 不在任何确认名单里。
+        from aaa.boundary.policy import confirm_tools
+        for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
+            self.assertNotIn("find", confirm_tools(mode))
+
     def test_listed_paths_read_back_in_full_access(self):
         tools = self.tools(MODE_FULL)
         files = json.loads(tools["list_files"](recursive=True))["files"]
