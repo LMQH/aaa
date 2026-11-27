@@ -86,8 +86,9 @@ class DelegationTest(unittest.TestCase):
             (Resolved(ref) for ref in pool if name in (ref.model_id, ref.display)), None))
         return Agent(model=FakeModel([*script, text("parent done")]), db=self.db, telemetry=False,
                      tools=make_delegation_tools(registry or self.registry, catalog, refs, refs[0],
-                                                 lambda changed=None: tools_for_mode(mode, self.settings,
-                                                                        lambda m: resolve_policy(m, self.root), changed=changed),
+                                                 lambda changed=None, vision=None: tools_for_mode(mode, self.settings,
+                                                                        lambda m: resolve_policy(m, self.root),
+                                                                        changed=changed, vision=vision),
                                                  self.settings,
                                                  mode=mode, base=self.root))
 
@@ -392,9 +393,9 @@ class DelegationTest(unittest.TestCase):
             build=lambda *_: FakeModel([tool_call("ping", {"host": "example.com"}), text("done")]),
             resolve=lambda *_: Resolved(ref))
 
-        def build(changed=None):
+        def build(changed=None, vision=None):
             return [*tools_for_mode("workspace-write", self.settings, lambda m: resolve_policy(m, self.root),
-                                    changed=changed), guarded]
+                                    changed=changed, vision=vision), guarded]
 
         main = Agent(model=FakeModel([register(spec), delegate("pinger"), text("parent done")]), db=self.db,
                      telemetry=False,
@@ -507,7 +508,7 @@ class DelegationTest(unittest.TestCase):
         catalog = SimpleNamespace(build=lambda *_: FakeModel([tool_call("probe"), text("child")]),
                                   resolve=lambda *_: Resolved(ref))
         main = Agent(model=FakeModel([register(spec), delegate("held", "held", "held"), text("parent")]), telemetry=False,
-                     tools=make_delegation_tools(self.registry, catalog, [ref], ref, lambda changed=None: [probe], self.settings))
+                     tools=make_delegation_tools(self.registry, catalog, [ref], ref, lambda changed=None, vision=None: [probe], self.settings))
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(main.run, "begin", run_id="main-cancel")
             try:

@@ -17,7 +17,12 @@ from pathlib import Path
 from threading import Lock
 from typing import Collection, Dict, Iterator, List, Optional, Set
 
+from agno.media import Image
+from agno.tools.function import ToolResult
 from agno.tools.workspace import Workspace
+
+from ...media import IMAGE_SUFFIXES
+from ...media import describe as describe_image
 
 # Workspace 能提供的能力；顺序即装配顺序。
 FILE_TOOLS = ("read", "list", "write", "edit", "move", "delete")
@@ -66,10 +71,14 @@ class WorkspaceTools(Workspace):
 
     def __init__(self, root: Path, base: Path, grep: bool = False, find: bool = False,
                  changed: Optional[Set[str]] = None, unrestricted: bool = False,
-                 readonly_dirs: Collection[str] = (), **kwargs) -> None:
+                 readonly_dirs: Collection[str] = (), vision: Optional[bool] = None,
+                 max_image_bytes: int = 5_000_000, **kwargs) -> None:
         self.base = Path(base).resolve()
         self.changed = changed  # 批内共享收集器：写/编辑/移动成功的 realpath
         self.unrestricted = unrestricted
+        # 当前模型能否看图：None 表示未知，与「看不了」同义——不发图。
+        self.vision = vision
+        self.max_image_bytes = max_image_bytes
         # 工作区顶层的只读子目录：可读，写入由宿主在调用前的暂停处判定。
         self.readonly_dirs = {str(name).casefold() for name in readonly_dirs}
         super().__init__(root=root, **kwargs)
@@ -77,6 +86,35 @@ class WorkspaceTools(Workspace):
             self.register(self.grep)
         if find:
             self.register(self.find)
+
+    def _read_file(self, path: str, start_line, end_line, encoding):
+        """图片走附件通道，其余照 Agno 的文本读取。
+
+        能力未知或明确不支持时只回元数据与一句说明，不发图、不报错。
+        """
+        if Path(path).suffix.lower() in IMAGE_SUFFIXES and start_line is None and end_line is None:
+            return self._read_image(path)
+        return super()._read_file(path, start_line, end_line, encoding)
+
+    def _read_image(self, path: str):
+        try:
+            error, file_path = self._resolve(path)
+            if error:
+                return error
+            if not file_path.is_file():
+                return f"Error: file not found: {path}"
+            data = file_path.read_bytes()
+            if len(data) > self.max_image_bytes:
+                return (f"Error: 图片过大（{len(data)} 字节 > 上限 {self.max_image_bytes}），"
+                        "请先用命令压缩或裁剪后再读")
+            self._read_paths.add(file_path)
+            meta = describe_image(file_path, data)
+            if self.vision is True:
+                return ToolResult(content=f"图片已附上，可直接查看：{meta}",
+                                  images=[Image(filepath=str(file_path))])
+            return ToolResult(content=f"图片：{meta}。当前模型不支持图片输入，看不到画面内容。")
+        except Exception as exc:  # 与 Agno 的文本读取保持一致：错误以文本返回
+            return f"Error reading image: {exc}"
 
     def _resolve(self, path: str, what: str = "path"):
         if self.unrestricted:
@@ -354,15 +392,18 @@ def workspace_tool(
     changed: Optional[Set[str]] = None,
     unrestricted: bool = False,
     readonly_dirs: Collection[str] = (),
+    vision: Optional[bool] = None,
 ) -> WorkspaceTools:
     """按能力清单装配文件与检索工具；未允许的能力不会出现在 schema 里。
 
     `root` 是文件工具的根，`base` 是相对路径与 grep 的默认起点（启动目录）。
     `unrestricted` 为真时读写不受工作区根限制（能否写入由宿主在暂停处判定），
     `readonly_dirs` 是此时仍可读的工作区顶层只读子目录。
-    `changed` 是批内共享的改动收集器。
+    `changed` 是批内共享的改动收集器。`vision` 是当前模型能否看图。
     """
     allowed = [name for name in FILE_TOOLS if name in capabilities]
+    caps = dict(file_caps or FILE_CAPS)
+    max_image_bytes = int(caps.pop("max_image_bytes", 5_000_000))
     return WorkspaceTools(
         root=root,
         base=base if base is not None else root,
@@ -372,5 +413,7 @@ def workspace_tool(
         changed=changed,
         unrestricted=unrestricted,
         readonly_dirs=readonly_dirs,
-        **(file_caps or FILE_CAPS),
+        vision=vision,
+        max_image_bytes=max_image_bytes,
+        **caps,
     )

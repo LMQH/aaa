@@ -46,7 +46,7 @@ from ..config.paths import ANIMATIONS_DIR, HISTORY_FILE
 from ..config.settings import load_settings
 from ..context.params import compact_threshold
 from ..memory import MemoryEngineError, MemoryHost
-from ..model.catalog import Ambiguous, Resolved
+from ..model.catalog import Ambiguous, Resolved, max_images_of, vision_of
 from ..runtime.logging_setup import setup_logging
 from ..sessions.fork import fork_before, user_turns
 from ..sessions.query import (
@@ -227,6 +227,23 @@ def expand_at_files(text: str) -> tuple[str, Optional[List], List[str]]:
     return text, (images or None), notices
 
 
+def fit_images(
+    text: str, images: Optional[List], *, vision: Optional[bool], limit: int
+) -> tuple[str, Optional[List]]:
+    """按静态预算与模型能力裁剪图片附件：超出与不支持都以占位文本替换，不报错。
+
+    超预算时保留最新的 `limit` 张，更早的换成一行说明；模型看不了图时全部不发送。
+    """
+    if not images:
+        return text, images
+    if vision is not True:
+        return text + f"\n\n[图片未发送：当前模型不支持图片输入，共 {len(images)} 张]", None
+    if len(images) <= limit:
+        return text, images
+    dropped = len(images) - limit
+    return text + f"\n\n[{dropped} 张图片未发送：本次请求上限 {limit} 张，只保留最新的 {limit} 张]", images[-limit:]
+
+
 def run_once(
     state: AppState, message: str, output: str,
     images: Optional[List] = None,
@@ -242,6 +259,11 @@ def run_once(
         print(f"@ 附件：{notice}", file=sys.stderr)
     if at_images:
         images = [*(images or []), *at_images]
+    message, images = fit_images(
+        message, images,
+        vision=vision_of(state.catalog, state.provider, state.model_id),
+        limit=max_images_of(state.catalog, state.provider, state.model_id, state.settings),
+    )
     judge_base, judge_mode = _judge_scope(state)
     summary = stream_run(
         state.runnable, message, state.session_id, state.approved, emitter,
@@ -941,6 +963,11 @@ def _run_application(
                 logger.exception("loading session todos failed")
 
         def start_turn(text: str, images: Optional[List] = None) -> None:
+            text, images = fit_images(
+                text, images,
+                vision=vision_of(state.catalog, state.provider, state.model_id),
+                limit=max_images_of(state.catalog, state.provider, state.model_id, state.settings),
+            )
             agent, session_id = state.runnable, state.session_id
             user_id = _user_id(state)
             judge_base, judge_mode = _judge_scope(state)

@@ -18,6 +18,8 @@
 
 **终端内图片（已定）**：环境变量探测协议（`TERM_PROGRAM` iTerm.app/WezTerm → OSC 1337；`KITTY_WINDOW_ID`/`-kitty`/ghostty → kitty graphics），不做阻塞查询；tmux 内与未知终端一律文本降级（`[图片] 名称 WxH NKB`）。两个入口：`/image` 的本地预览、工具结果中「整行即存在的图片路径」自动渲染（只认整行，避免 JSON 误伤）。体积上限 `ui.image_max_kb`，开关 `ui.images`；编码/探测在 `cli/images.py`，带转义序列的写入必须走 `app.output.write_raw`（`write` 会把 `ESC` 换成 `?`），随后 `invalidate`。
 
+**图片预算（已定）**：发送前按 `images.max_per_request`（默认 5，渠道/模型可覆盖）裁剪消息附件，超出从最早的开始换成一行占位文本，只保留最新的；模型看不了图时整批不发送、同样以占位文本说明。裁剪只作用于本轮请求，不报错、不重试。
+
 **可插拔外部渲染器（已定）**：`cli/renderers.py` 把「内容 → 外部命令流水线 → PNG」做成规格表，每步是一个外部命令（`RenderStep`），流水线命令齐全该内容才注册——默认不安装任何渲染器，渲染不是必需能力。内置两条：`mermaid → mmdc`（mermaid-cli）；`math → latex` 再 `dvipng`（需 TeX Live 或 MacTeX，含 standalone 类）。公式包成 `standalone` 最小文档，正文必须写成 `$\displaystyle …$`：standalone 把正文装进盒子，行间公式标记在其中非法（真实 TeX 报 `Missing $ inserted`）；公式自带的外层行间标记先剥掉。`MarkdownStream.on_code_block` 在块落地时把整块交给钩子：认带语言的代码围栏与 `$$…$$` 公式块（模型写公式更常用后者，块内再含 `$$` 的散文不认）。命令齐全且终端支持图片协议时，后台线程执行流水线，产物按「流水线 + 源码」哈希缓存，成功后走图片输出；任一步失败、超时（`ui.render_timeout`）或未安装时原样显示源码块，对未安装者零影响。开关 `ui.external_renderers`。公式链已在真实 TeX Live 2026 上验收；`RealTexTest` 在装有 latex 与 dvipng 的机器上用真 TeX 复验包装写法，未安装则跳过。
 
 不包含：新增 agent 执行循环、运行中插话注入、Vim/鼠标/语音、多窗格全屏应用、MCP 实测、发布部署。

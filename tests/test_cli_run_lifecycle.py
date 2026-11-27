@@ -271,8 +271,10 @@ class LifecycleTests(unittest.TestCase):
 
         state = SimpleNamespace(
             runnable=FailingAgent([]), session_id="session", approved=set(),
-            settings={"memory.user_id": "user", "cli.confirm_detail": False},
+            settings={"memory.user_id": "user", "cli.confirm_detail": False,
+                      "images.max_per_request": 5},
             provider="provider", review_root=lambda: None, memory=None,
+            catalog=SimpleNamespace(), model_id="m",
         )
         out = io.StringIO()
         with patch("aaa.cli.app.remember_session"), contextlib.redirect_stdout(out):

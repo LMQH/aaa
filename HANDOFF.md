@@ -11,7 +11,8 @@
 - `config/settings` — `config.toml` 键表（`KEYS`）、读写、校验与序列化。
 - `config/loader` — `secret.yaml` 的 v2 schema、v1→v2 归一、`ConfigError`、`probe_models`。
 - `model/provider` — `Channel` / `ChannelModel` 值对象、`API_CLASSES`、模型构造。
-- `model/catalog` — 绑定 settings 的渠道目录：`require` / `scope` / `resolve` / `window` / `build` / `fallbacks`。
+- `model/catalog` — 绑定 settings 的渠道目录：`require` / `scope` / `resolve` / `window` / `build` / `fallbacks`，以及按「声明 > 能力字典 > 默认值」解析窗口、最大输出、单价与能否看图。
+- `model/capabilities` — 模型能力字典：随包 models.dev 快照、`/models refresh` 写入的用户缓存、渠道到目录的三跳匹配与差异统计。
 - `runtime/agent` — `build_agent`、`tools_for_mode`、记忆与主 Agent 装配。
 - `runtime/prompt` 与 `runtime/prompts` — 内置中文指令：基础指令、权限模式说明与按工具裁剪的工具指引，`SYSTEM.md` / `APPEND_SYSTEM.md` 覆盖；技能索引由 Agno skills 原生注入。
 - `runtime/logging_setup` — 日志落盘、轮转与库大小告警。
@@ -83,7 +84,7 @@
 四项大方向，均未拆解；每项动工前先出方案（边界、契约、验收），不直接实施：
 
 1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
-2. 增强工具能力：在现有能力集合（文件、检索、shell、PowerShell、后台任务、任务清单、委派、MCP、技能）之外按真实需求补工具，清单待定。
+2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个，按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品语义先行，架构与模块 `DESIGN.md` 按产品语义逐条复核对齐，范围待拆。
 
@@ -103,6 +104,16 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 模型能力字典与读图（2026-11-27）
+
+- 环境：macOS arm64，项目 `.venv`（Python 3.13，agno 3.1.12）；真实渠道默认模型 `deepseek/deepseek-flash`。
+- 变更：新增 `model/capabilities.py` 与随包快照 `model/catalog_data.json.gz`（326 家、10072 个模型、113 KB，生成脚本 `scripts/build_model_catalog.py`）；`Catalog` 按「用户声明 > 刷新缓存 > 随包快照 > 默认值/未知」解析窗口、最大输出、单价与 `vision`；`read_file` 遇图片走 `ToolResult` 附件（Agno 原生媒体通路），看不了时只回元数据与说明；发送前按 `images.max_per_request`（默认 5，渠道/模型可覆盖）把超出的图片换成占位文本；新增 `/models` 与 `/models refresh`（后台语义为阻塞下载，实测 4–5 秒；失败保留原字典、启动不联网）；新增配置键 `tools.file_max_image_bytes`、`images.max_per_request`；尺寸解析下沉到 `aaa/media.py`，`cli` 与 `tools` 共用。
+- 命令或人工步骤：`./tests/run.sh`；`uvx --offline ruff==0.17.6 check src tests scripts`；真实渠道——`--image` 送入一张左红右蓝的 200×100 PNG 问左右颜色；`HOME` 指向临时目录并把该模型声明为 `vision: false` 再问同一张图；`cd /tmp` 用 `-p` 让模型自己调 `read_file` 读同一张图；`/tmp/cap_check.py` 走真实配置执行 `/models` 与 `/models refresh`。
+- 预期依据：`src/aaa/model/DESIGN.md`「能力字典」、`src/aaa/tools/DESIGN.md`「读图」、`src/aaa/cli/DESIGN.md`「图片预算」、`docs/extending/models-and-channels.md`「模型能力字典」。
+- 结果：离线回归 590 项 OK（skip 1），ruff 全过。看图模型答「红色、蓝色」；声明 `vision: false` 时模型明确说看不到、不猜颜色；工具路径（`read_file`）同样答对。`/models` 显示四项来源；`/models refresh` 拉到 326 家 10072 个模型、缓存 116 KB、与随包快照无差异并重建执行体。防假抽查：把「未知按看不了」改成「未知按能看」，新增用例转红。
+- 证据位置：本节与 `tests/run.sh` 输出；`tests/test_model_capabilities.py`（26 项）。
+- 未覆盖：其它多模态渠道（OpenAI/Anthropic/Gemini）真实看图；`/models refresh` 在代理不可用时的重试（只验了单次失败保留原字典）；`tool_result.images` 在委派子代理里的实际呈现。
 
 按工作线分组，只保留最新证据；历史批次在版本控制记录中。
 

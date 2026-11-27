@@ -7,11 +7,17 @@
 
 import base64
 import os
-import struct
 from pathlib import Path
 from typing import Callable, List, Optional
 
-SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+from ..media import IMAGE_SUFFIXES, dimensions, label
+
+SUFFIXES = IMAGE_SUFFIXES
+
+__all__ = [
+    "SUFFIXES", "ITERM2", "KITTY", "dimensions", "label",
+    "detect_protocol", "encode_iterm2", "encode_kitty", "render", "find_image_paths",
+]
 
 ITERM2 = "iterm2"
 KITTY = "kitty"
@@ -29,40 +35,6 @@ def detect_protocol(env: Optional[dict] = None) -> Optional[str]:
     if env.get("TERM_PROGRAM") == "ghostty" or env.get("TERM") == "xterm-ghostty":
         return KITTY
     return None
-
-
-def dimensions(data: bytes) -> Optional[tuple]:
-    """PNG / GIF / JPEG 的宽高；解析不了返回 None。"""
-    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
-        width, height = struct.unpack(">II", data[16:24])
-        return int(width), int(height)
-    if data[:6] in (b"GIF87a", b"GIF89a"):
-        width, height = struct.unpack("<HH", data[6:10])
-        return int(width), int(height)
-    if data[:2] == b"\xff\xd8":
-        index = 2
-        while index + 9 < len(data):
-            if data[index] != 0xFF:
-                index += 1
-                continue
-            marker = data[index + 1]
-            if marker in (0xC0, 0xC1, 0xC2):
-                height, width = struct.unpack(">HH", data[index + 5:index + 9])
-                return int(width), int(height)
-            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
-                index += 2
-                continue
-            length = struct.unpack(">H", data[index + 2:index + 4])[0]
-            index += 2 + length
-    return None
-
-
-def label(path: Path, data: bytes) -> str:
-    """文本降级标签：`[图片] 名称 800x600 123KB`。"""
-    size = f"{max(1, round(len(data) / 1024))}KB"
-    dim = dimensions(data)
-    shape = f" {dim[0]}x{dim[1]}" if dim else ""
-    return f"[图片] {path.name}{shape} {size}"
 
 
 def encode_iterm2(data: bytes, name: str, columns: int) -> str:

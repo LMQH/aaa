@@ -31,6 +31,7 @@ def build_tools(
     shell_tail: Optional[int] = None,
     unrestricted: bool = False,
     readonly_dirs: Collection[str] = (),
+    vision: Optional[bool] = None,
 ) -> list:
     """按能力名装出工具列表。
 
@@ -52,7 +53,7 @@ def build_tools(
     ]
     tools.append(
         workspace_tool(root, capabilities, file_caps, base=cwd, changed=changed, unrestricted=unrestricted,
-                       readonly_dirs=readonly_dirs),
+                       readonly_dirs=readonly_dirs, vision=vision),
     )
 
     if "shell" in capabilities:

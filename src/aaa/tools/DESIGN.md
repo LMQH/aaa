@@ -78,9 +78,9 @@ tools/
 
 `job_output` / `job_kill` 与 `run_shell_command` 同属 `shell` 能力，开关联动；`find` 随三档全部装配；天气与任务清单不随模式变化。
 
-## 计划
+## 读图
 
-- **图片读取**：`read_file` 支持图片（jpg/png 等）作为附件送入多模态模型。已立项择期实现；实现前 `read_file` 保持纯文本。
+`read_file` 带图片后缀（png/jpg/jpeg/gif/webp）且未给行区间时走图片分支：先过与文本相同的 `_resolve` 与排除规则，再按字节上限 `tools.file_max_image_bytes` 判定。模型能看图时返回 `ToolResult`——一行元数据加图片附件，由 Agno 原生媒体通路送给模型；看不到（`vision` 为 False 或未知）时只回元数据与一句说明，不发图也不报错。能力取值顺序见 `model/DESIGN.md`「能力字典」。
 
 ## 拥有者与不变量
 

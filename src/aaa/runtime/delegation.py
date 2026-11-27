@@ -24,7 +24,7 @@ from ..boundary.policy import (
     signature,
 )
 from ..config.paths import LOG_DIR
-from ..model.catalog import Resolved
+from ..model.catalog import Resolved, vision_of
 from .delegation_live_log import create_live_transcripts
 from .delegation_registry import DelegationRegistry, encode, validate
 
@@ -299,7 +299,10 @@ def make_delegation_tools(
             selection = model_ref(spec)
             tools = []
             if selected := spec.get("tools"):
-                available = _functions(build_tools(changed=changed))
+                available = _functions(build_tools(
+                    changed=changed,
+                    vision=vision_of(catalog, selection.provider, selection.model_id),
+                ))
                 for tool_name in dict.fromkeys(selected):
                     fn = available[tool_name]
                     hooks = fn.tool_hooks or ()

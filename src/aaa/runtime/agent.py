@@ -25,7 +25,7 @@ from ..context.params import compact_threshold, compaction_budget, history_runs
 from ..extensions.loader import ExtensionRegistry, tool_guard
 from ..memory import MemoryEngineError
 from ..memory.host import ActiveMemory, MemoryHost
-from ..model.catalog import Catalog, ModelRef, window_of
+from ..model.catalog import Catalog, ModelRef, vision_of, window_of
 from ..plugins import PackSkills
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
@@ -39,12 +39,13 @@ class SettingsLike(Protocol):
 
 
 def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = resolve_policy,
-                   changed: Optional[Set[str]] = None) -> list:
+                   changed: Optional[Set[str]] = None, vision: Optional[bool] = None) -> list:
     """权限模式与工具能力的合并点。
 
     `policy` 是替换点：默认用 `boundary.resolve_policy`；沙箱或插件可以传入
     自己的实现，返回不同的能力清单与隔离范围，而不用改工具或运行时。
     `changed` 是批内共享的改动文件收集器（委派汇总用）。
+    `vision` 是当前模型能否看图：None 表示未知，按看不了处理。
     """
     resolved = policy(mode)
     # 危险清单解析 PowerShell 脚本用的可执行文件，必须与这里装配出来的是同一个（pwsh 或 powershell）。
@@ -57,9 +58,11 @@ def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = res
         unrestricted=mode in (MODE_WRITE, MODE_FULL),
         readonly_dirs=READONLY_SUBDIRS,
         changed=changed,
+        vision=vision,
         file_caps={
             "max_file_lines": int(settings.get("tools.file_max_lines")),
             "max_file_length": int(settings.get("tools.file_max_length")),
+            "max_image_bytes": int(settings.get("tools.file_max_image_bytes")),
         },
         weather_timeout=int(settings.get("tools.weather_timeout")),
         shell_timeout=int(settings.get("tools.shell_timeout")),
@@ -252,15 +255,16 @@ def build_agent(
         on_context_overflow=True,
         enforce_min_fold_ratio=True,
     )
-    all_tools = tools_for_mode(mode, settings) + _extension_tools(extra_tools, mode)
+    vision = vision_of(catalog, provider, model_id)
+    all_tools = tools_for_mode(mode, settings, vision=vision) + _extension_tools(extra_tools, mode)
     if extensions is not None:
         all_tools += extensions.tools_for(resolve_policy(mode).capabilities, mode)
     if delegation is not None:
         isolation = resolve_policy(mode).isolation
         all_tools += make_delegation_tools(
             delegation, catalog, delegation_models, ModelRef(provider, model_id),
-            lambda changed=None: tools_for_mode(mode, settings, changed=changed), settings,
-            mode=mode, base=isolation.command_cwd,
+            lambda changed=None, vision=None: tools_for_mode(mode, settings, changed=changed, vision=vision),
+            settings, mode=mode, base=isolation.command_cwd,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
 

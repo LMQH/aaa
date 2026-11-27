@@ -314,8 +314,10 @@ class NoninteractiveTests(unittest.TestCase):
     def test_interrupted_run_exits_130_without_new_json_field(self):
         state = SimpleNamespace(
             runnable=object(), session_id="s1", approved=set(), provider="p",
-            settings=SimpleNamespace(get=lambda key: "value"), review_root=lambda: None,
-            memory=None,
+            settings=SimpleNamespace(
+                get=lambda key, default=None: 5 if key == "images.max_per_request" else "value"),
+            review_root=lambda: None,
+            memory=None, catalog=SimpleNamespace(), model_id="m",
         )
         output = io.StringIO()
         with patch("aaa.cli.app.remember_session"), patch("aaa.cli.app.stream_run", return_value={"interrupted": True}), contextlib.redirect_stdout(output):
