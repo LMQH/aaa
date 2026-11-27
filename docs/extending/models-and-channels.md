@@ -63,6 +63,11 @@ providers:
 | `providers.<id>.models` | 是 | 至少一条 |
 | `providers.<id>.api` | 否 | 默认 `deepseek`；换成别的值等于换一套协议实现 |
 | `providers.<id>.name` | 否 | 展示名，缺省用渠道 id |
+| `providers.<id>.models[].context_window` | 否 | 上下文窗口；省略时取能力字典，再没有用 `model.default_context_window` |
+| `providers.<id>.models[].max_tokens` | 否 | 最大输出；省略时取能力字典 |
+| `providers.<id>.models[].cost` | 否 | 价目（美元/百万 token，含 `cache_read`/`cache_write`/`off_peak`）；省略时取能力字典 |
+| `providers.<id>.models[].vision` | 否 | 能否看图（`true`/`false`）；省略时取能力字典，两者都没有按看不了处理 |
+| `providers.<id>.models[].max_images` | 否 | 单次请求的图片张数，覆盖全局 `images.max_per_request` |
 
 模型条目：
 
@@ -104,3 +109,11 @@ enabled_models:
 1. `/model` 里没有某个模型：先看 `enabled_models` 是否把它排除，再看该渠道是否因缺字段被丢弃。
 2. 启动报“没有可用的渠道”：检查三个必填项，或重新跑 `/provide`。
 3. 鉴权失败：确认 `api_key` 与 `base_url` 属于同一服务商；`api` 的值决定协议实现。
+
+## 模型能力字典
+
+看图能力、上下文窗口、最大输出与单价默认来自随包的能力字典（[models.dev](https://models.dev) 的公开目录，326 家、约一万个模型，压缩后约 113 KB）。取值顺序是：上面的渠道字段声明 > 能力字典 > 默认值/未知——未知在看图上等同于看不了。
+
+`/models refresh` 主动拉取最新目录写到 `~/.aaa/data/model_catalog.json.gz` 并重建执行体；启动不联网。刷新后打印图片能力与窗口的变化数，失败保留原字典。峰谷时段价格与单次图片张数没有外部来源，仍需手写。
+
+目录里的平台 id 与本项目渠道 id 不一致时由 `model/capabilities.PROVIDER_ALIASES` 映射（如 `zhipu-coding-plan` → `zhipuai-coding-plan`）；目录里没有的平台（`ollama`、`unsloth`）一律未知。

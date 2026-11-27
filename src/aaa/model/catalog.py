@@ -13,10 +13,12 @@ from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 from agno.models.base import Model
 
+from . import capabilities
 from .provider import (
     DEFAULT_API,
     Channel,
     ChannelModel,
+    Cost,
     SettingsLike,
     build_model,
     build_title_model,
@@ -55,9 +57,11 @@ class NotFound:
 Resolution = Union[Resolved, Ambiguous, NotFound]
 
 
-def from_config(config: Dict, settings: SettingsLike) -> "Catalog":
-    """把归一后的配置转成渠道对象；字段缺失由 config 层负责拦截。"""
-    fallback_window = settings.get("model.default_context_window")
+def from_config(config: Dict, settings: SettingsLike, directory: Optional[dict] = None) -> "Catalog":
+    """把归一后的配置转成渠道对象；字段缺失由 config 层负责拦截。
+
+    `directory` 是刷新后的能力字典；省略时只用随包快照。
+    """
     channels: Dict[str, Channel] = {}
     for provider_id, raw in (config.get("providers") or {}).items():
         channels[provider_id] = Channel(
@@ -70,22 +74,25 @@ def from_config(config: Dict, settings: SettingsLike) -> "Catalog":
                 ChannelModel(
                     id=item["id"],
                     api=item.get("api"),
-                    context_window=int(item.get("context_window") or fallback_window),
+                    context_window=int(item.get("context_window") or 0),
                     max_tokens=item.get("max_tokens"),
                     cost=parse_cost(item.get("cost")),
+                    vision=item.get("vision"),
+                    max_images=item.get("max_images"),
                 )
                 for item in raw.get("models") or []
             ),
         )
-    return Catalog(channels, settings)
+    return Catalog(channels, settings, directory)
 
 
 class Catalog:
     """渠道目录：查询、构造模型、解析引用。渠道只在这里被枚举。"""
 
-    def __init__(self, channels: Dict[str, Channel], settings: SettingsLike) -> None:
+    def __init__(self, channels: Dict[str, Channel], settings: SettingsLike, directory: Optional[dict] = None) -> None:
         self._channels = dict(channels)
         self._settings = settings
+        self._directory = directory
 
     def channels(self) -> Tuple[Channel, ...]:
         return tuple(self._channels.values())
@@ -94,14 +101,59 @@ class Catalog:
         return self._channels.get(provider)
 
     def cost(self, provider: Optional[str], model_id: str):
-        """按 (渠道, 模型) 取价目；渠道未知或没配价时返回 None。"""
+        """按 (渠道, 模型) 取价目：声明优先，其次能力字典，都没有返回 None。"""
         if not provider:
             return None
         channel = self._channels.get(provider)
         if channel is None:
             return None
         model = channel.find(model_id)
-        return model.cost if model else None
+        if model is None:
+            return None
+        if model.cost is not None:
+            return model.cost
+        entry = self.entry(provider, model_id)
+        if entry is None or entry.price is None:
+            return None
+        input_price, output_price, cache_read, cache_write = entry.price
+        return Cost(input=input_price, output=output_price, cache_read=cache_read, cache_write=cache_write)
+
+    def entry(self, provider: str, model_id: str):
+        """能力字典里的条目：刷新缓存优先，其次随包快照；没有返回 None。"""
+        return capabilities.lookup(provider, model_id, cache=self._directory)
+
+    def vision(self, provider: str, model_id: str) -> Optional[bool]:
+        """能否看图：用户声明优先，其次字典；都没有返回 None（未知）。"""
+        model = self.require(provider, model_id)[1]
+        if model.vision is not None:
+            return model.vision
+        entry = self.entry(provider, model_id)
+        return entry.vision if entry is not None else None
+
+    def max_images(self, provider: str, model_id: str) -> int:
+        """单次请求的图片张数预算：声明优先，其次全局配置。"""
+        model = self.require(provider, model_id)[1]
+        if model.max_images is not None:
+            return int(model.max_images)
+        return int(self._settings.get("images.max_per_request"))
+
+    def window(self, provider: str, model_id: str) -> int:
+        model = self.require(provider, model_id)[1]
+        if model.context_window > 0:
+            return model.context_window
+        entry = self.entry(provider, model_id)
+        if entry is not None and entry.context:
+            return entry.context
+        return int(self._settings.get("model.default_context_window"))
+
+    def max_tokens(self, provider: str, model_id: str) -> Optional[int]:
+        model = self.require(provider, model_id)[1]
+        if model.max_tokens:
+            return int(model.max_tokens)
+        entry = self.entry(provider, model_id)
+        if entry is not None and entry.output:
+            return entry.output
+        return None
 
     def require(self, provider: str, model_id: str) -> Tuple[Channel, ChannelModel]:
         """取渠道与模型；不存在时抛 ValueError，由调用方转成提示。"""
@@ -171,12 +223,9 @@ class Catalog:
             return Ambiguous(text, candidates)
         return NotFound(text)
 
-    def window(self, provider: str, model_id: str) -> int:
-        return self.require(provider, model_id)[1].context_window
-
     def build(self, provider: str, model_id: str) -> Model:
         channel, model = self.require(provider, model_id)
-        return build_model(channel, model, self._settings)
+        return build_model(channel, model, self._settings, max_tokens=self.max_tokens(provider, model_id))
 
     def title_model(self, provider: str, model_id: str) -> Model:
         channel, model = self.require(provider, model_id)
@@ -189,7 +238,29 @@ class Catalog:
         if limit <= 0:
             return []
         return [
-            build_model(channel, model, self._settings)
+            build_model(channel, model, self._settings, max_tokens=self.max_tokens(provider, model.id))
             for model in channel.models
             if model.id != model_id
         ][:limit]
+
+
+def vision_of(catalog, provider: str, model_id: str) -> Optional[bool]:
+    """模型能否看图。目录实现不提供该能力时按未知处理（替身目录）。"""
+    resolver = getattr(catalog, "vision", None)
+    return resolver(provider, model_id) if callable(resolver) else None
+
+
+def max_images_of(catalog, provider: str, model_id: str, settings: SettingsLike) -> int:
+    """单次请求的图片张数上限；目录不提供时退回全局配置。"""
+    resolver = getattr(catalog, "max_images", None)
+    if callable(resolver):
+        return resolver(provider, model_id)
+    return int(settings.get("images.max_per_request"))
+
+
+def window_of(catalog, provider: str, model_id: str, model) -> int:
+    """上下文窗口；目录不提供时用模型条目上的声明（替身目录）。"""
+    resolver = getattr(catalog, "window", None)
+    if callable(resolver):
+        return resolver(provider, model_id)
+    return model.context_window

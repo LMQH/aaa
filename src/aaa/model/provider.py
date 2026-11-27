@@ -226,6 +226,9 @@ class ChannelModel:
     api: Optional[str] = None
     max_tokens: Optional[int] = None
     cost: Optional[Cost] = None
+    # 用户声明优先于能力字典；None 表示没声明，交给字典（再没有就是未知）。
+    vision: Optional[bool] = None
+    max_images: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -267,8 +270,13 @@ def _resolve_kwargs(cls: Type[Model], kwargs: Dict[str, Any]) -> Dict[str, Any]:
     return kwargs
 
 
-def build_model(channel: Channel, model: ChannelModel, settings: SettingsLike) -> Model:
-    """渠道 + 模型的唯一构造点：协议查表，超时与重试来自配置。"""
+def build_model(
+    channel: Channel, model: ChannelModel, settings: SettingsLike, *, max_tokens: Optional[int] = None
+) -> Model:
+    """渠道 + 模型的唯一构造点：协议查表，超时与重试来自配置。
+
+    `max_tokens` 显式给出时覆盖模型条目里的声明（容量字典解析出的值）。
+    """
     kwargs = dict(
         id=model.id,
         base_url=channel.base_url,
@@ -278,8 +286,9 @@ def build_model(channel: Channel, model: ChannelModel, settings: SettingsLike) -
         delay_between_retries=settings.get("model.retry_delay"),
         exponential_backoff=True,
     )
-    if model.max_tokens:
-        kwargs["max_tokens"] = model.max_tokens
+    limit = max_tokens if max_tokens is not None else model.max_tokens
+    if limit:
+        kwargs["max_tokens"] = limit
     api_cls = API_CLASSES[channel.api_for(model)]()
     return api_cls(**_resolve_kwargs(api_cls, kwargs))
 

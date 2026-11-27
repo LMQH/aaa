@@ -25,7 +25,7 @@ from ..context.params import compact_threshold, compaction_budget, history_runs
 from ..extensions.loader import ExtensionRegistry, tool_guard
 from ..memory import MemoryEngineError
 from ..memory.host import ActiveMemory, MemoryHost
-from ..model.catalog import Catalog, ModelRef
+from ..model.catalog import Catalog, ModelRef, window_of
 from ..plugins import PackSkills
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
@@ -244,7 +244,7 @@ def build_agent(
 
     fallback_models = catalog.fallbacks(provider, model_id)
     compaction = Compaction(
-        compact_at_tokens=compact_threshold(model.context_window, settings),
+        compact_at_tokens=compact_threshold(window_of(catalog, provider, model_id, model), settings),
         uncompacted_runs=history_runs(settings),
         compacted_token_budget=compaction_budget(settings),
         store_compacted_messages=True,

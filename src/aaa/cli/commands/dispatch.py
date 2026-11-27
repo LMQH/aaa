@@ -10,6 +10,7 @@ from .export import _export_command
 from .extensions import _mcp_command, _panel_command, _plugin_command, _skills_command
 from .insight import _insight_command
 from .memory import _memory_command
+from .models import _models_command
 from .session import _session_command, _session_menu
 from .settings import _config_command
 from .shared import _menu
@@ -52,6 +53,10 @@ def handle_command(state: AppState, text: str) -> bool:
 
     if text == "/usage" or text.startswith("/usage "):
         _usage_command(state, text[len("/usage"):].strip())
+        return True
+
+    if text == "/models" or text.startswith("/models "):
+        _models_command(state, text[len("/models"):].strip())
         return True
 
     if text == "/todos":

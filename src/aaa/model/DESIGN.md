@@ -12,12 +12,12 @@
 - `build_model` / `build_title_model` 是唯一构造点。主模型的 `timeout` / `retries` / `retry_delay` 来自配置（`model.timeout`、`model.retries`、`model.retry_delay`），不写在渠道字段里；标题模型不带重试。
 - `Catalog` 复制入参渠道表，渠道只从它枚举。
 - fallback 只取同渠道其余模型，数量上限来自 `model.fallbacks`；跨渠道降级不隐式发生。
-- `ChannelModel.context_window` 是必填整数；渠道未声明时由 `model.default_context_window` 补齐（归一与 `from_config` 都读同一键）。
+- `ChannelModel.context_window` 为 0 表示未声明：解析顺序是声明 > 能力字典 > `model.default_context_window`；窗口、最大输出、单价、能否看图都按同一顺序取值。
 
 ## 对外接口
 
-- `from_config(config, settings) -> Catalog`：配置在构造时绑定（窗口默认、fallback 上限、模型超时），换配置要重建 Catalog。
-- `Catalog.require / channels / channel / refs / scope / resolve / window / build / title_model / fallbacks`（`build` / `fallbacks` 用构造时绑定的 settings）。
+- `from_config(config, settings, directory=None) -> Catalog`：配置在构造时绑定（窗口默认、fallback 上限、模型超时），换配置要重建 Catalog；`directory` 是刷新后的能力字典，省略时只用随包快照。
+- `Catalog.require / channels / channel / refs / scope / resolve / entry / vision / max_images / window / max_tokens / cost / build / title_model / fallbacks`（`build` / `fallbacks` 用构造时绑定的 settings）。
 - 解析顺序：整串精确 → 已知渠道 id 最长前缀 → 裸 id 唯一匹配。前缀命中但模型不存在时直接 `NotFound`，不再回落到裸 id 匹配。
 - 失败语义：`require` 抛 `ValueError`，消息面向用户；`resolve` 不抛，返回 `Resolved / Ambiguous / NotFound`，多候选一并返回。
 - `scope(patterns)`：模式用 `fnmatch` 同时匹配 `provider/model_id` 与裸 `model_id`，结果去重；模式为空表示全部。
@@ -32,3 +32,12 @@
 - 官方三家（`openai`/`anthropic`/`gemini`）与国内五家各落专用协议，不退到 `openai-completions`；`glm` 是唯一例外，指向 aaa 的 `GLM(OpenAILike)` 最小适配类（`glm.py`；Agno 无 zhipu/glm，不覆盖采样与 thinking 参数，`max_tokens` 不设，实测被默认上限截断再按模型补）。官方 SDK（`anthropic`、`google-genai`）进基础依赖；加载器仍惰性，避免启动即导入全部 SDK。`anthropic`/`gemini` 端点锁官方（Agno 类不暴露 `base_url`，预置地址仅作展示与探查目标；`gemini` 亦不收 `max_tokens`，模型条目该字段对其无效），构造参数按类签名裁剪；两者为原生协议，模型探查不适用，照旧回落手填。
 - 智谱按量 API 与 Coding Plan 订阅分列两条预置（`glm` 与 `zhipu-coding-plan`）：官方密钥互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效；协议同为 `glm`，只差端点。
 - 向导新建渠道先问「平台」：菜单按「厂商直连 / 聚合平台 / 本地服务」三节展示（`group` 字段，节名为小节头、导航自动跳过），选预置跳过「协议」，渠道 id 预填、`name` 写预置展示名；远程预置连「Base URL」一并跳过，本地预置以默认端点预填可改；自定义入口命名 `Custom（OpenAILike）`，走原流程（协议菜单 + 手填地址）。用法表在 `docs/extending/models-and-channels.md`。
+
+## 能力字典
+
+- 来源：`capabilities.SNAPSHOT_FILE`（随包的 models.dev 快照，全量 326 家、约一万个模型、压缩后约 113 KB）；`/models refresh` 把最新一份写到 `config.paths.MODEL_CATALOG_CACHE`，运行时缓存优先，快照兜底。启动永不联网。
+- 只收四个字段：能否看图、上下文窗口、最大输出、单价。峰谷时段与图片张数没有外部来源，仍由配置声明。图片能力看输入模态，不看 `attachment`（后者还包含文件附件，会多标 1.6%）。
+- 取值顺序：用户声明（`secret.yaml`）> 能力字典（刷新缓存 > 随包快照）> 默认值/未知；未知在看图上等同「看不了」。
+- 匹配三跳：渠道 id（含 `PROVIDER_ALIASES` 别名）→ 目录 provider → 模型 id（精确、忽略大小写、裸名唯一后缀）。对不上即未知，不猜最像的。
+- `catalog.vision_of / max_images_of / window_of` 是不带能力支持的替身目录的兼容入口（测试替身与扩展的 `PolicySource` 式替换）。
+- 刷新失败只影响本次刷新：网络与格式问题都保留原字典并报原因。

@@ -13,11 +13,12 @@ from agno.skills import Skills
 from .. import plugins, trust
 from ..boundary.policy import resolve_policy
 from ..config.loader import save_config
-from ..config.paths import DELEGATIONS_DIR, SKILLS_DIRS
+from ..config.paths import DELEGATIONS_DIR, MODEL_CATALOG_CACHE, SKILLS_DIRS
 from ..config.settings import Settings, save
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
 from ..memory import MemoryEngineError, MemoryHost, get_engine
 from ..memory.host import ActiveMemory
+from ..model import capabilities
 from ..model.catalog import Catalog, ModelRef, from_config
 from ..model.provider import Channel, ChannelModel
 from ..runtime.agent import build_agent
@@ -103,7 +104,7 @@ class AppState:
     @classmethod
     def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset()) -> "AppState":
         """按归一后的配置构造主 Agent，发现扩展点。`trusted` 是已确认的仓库信任类别。"""
-        catalog = from_config(config, settings)
+        catalog = from_config(config, settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
         provider, model_id = default["provider"], default["model"]
         mode = settings.get("boundary.default_mode")
@@ -280,12 +281,17 @@ class AppState:
     def apply_config(self, config: Dict) -> None:
         """渠道编辑后换掉配置与目录，回到新的默认模型。"""
         self.config = config
-        self.catalog = from_config(config, self.settings)
+        self.catalog = from_config(config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
         self.set_model(default["provider"], default["model"], persist=False)
 
     def apply_settings(self) -> None:
         """配置改完：先落盘，再按生效方式重建。"""
         save(self.settings)
-        self.catalog = from_config(self.config, self.settings)
+        self.catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
+        self.rebuild_runnable()
+
+    def reload_catalog(self) -> None:
+        """能力字典刷新后重建目录与执行体：窗口与图片能力都可能变了。"""
+        self.catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         self.rebuild_runnable()

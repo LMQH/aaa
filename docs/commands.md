@@ -73,6 +73,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/compact` | 立即压缩当前 Agent 会话 |
 | `/usage` | 用量与花费：默认今天，`/usage week` / `/usage month` |
 | `/insight` | 上下文分段占用（只读估算；运行中可查看） |
+| `/models` | 当前模型的能力与来源（看图、窗口、最大输出、价格、图片预算）；`/models refresh` 从 models.dev 更新能力字典，完成后重建执行体 |
 | `/memory` | 查看当前记忆引擎并切换（空闲时弹菜单，重启生效） |
 | `/memory engine [引擎]` | 直达切换：关闭、内置或一个外置引擎，重启生效 |
 | `/memory config [键] [值]` | 当前外置引擎的配置面：无参进菜单，键＋值直达修改（重启生效） |

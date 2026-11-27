@@ -13,6 +13,9 @@ from .ui import COMMANDS, ICONS
 # /model 之后的固定参数。
 MODEL_ARGUMENTS = [("next", "切换到下一个"), ("prev", "切换到上一个")]
 
+# /models 之后的子命令补全。
+MODELS_ARGUMENTS = [("refresh", "从 models.dev 更新能力字典")]
+
 # /memory 之后的子命令与引擎 id 补全。
 MEMORY_ARGUMENTS = [("engine", "切换记忆引擎"), ("config", "引擎配置"), ("embedding", "嵌入增强（安装/状态）")]
 
@@ -51,6 +54,13 @@ class SlashCompleter(Completer):
                     path = key.path
                     if path.startswith(prefix):
                         yield Completion(path, start_position=-len(prefix), display_meta=key.label)
+            return
+
+        if text.startswith("/models "):
+            prefix = text[len("/models "):]
+            for value, description in MODELS_ARGUMENTS:
+                if value.startswith(prefix):
+                    yield Completion(value, start_position=-len(prefix), display_meta=description)
             return
 
         if text.startswith("/model "):
