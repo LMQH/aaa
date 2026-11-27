@@ -1,6 +1,6 @@
 """Catalog：渠道目录、可切换范围与模型引用解析。
 
-引用形式照 Pi：`provider/model_id`；解析顺序是整串精确、已知渠道 id 最长前缀、
+引用形式统一为 `provider/model_id`；解析顺序是整串精确、已知渠道 id 最长前缀、
 裸 id 唯一匹配。多渠道出现同名模型时必须返回候选而不是取第一个。
 
 配置在构造时绑定（窗口默认值、fallback 上限、模型超时），因此换配置要重建
@@ -123,7 +123,7 @@ class Catalog:
     def scope(self, patterns: Iterable[str]) -> Tuple[ModelRef, ...]:
         """可切换范围：`enabled_models` 模式匹配；为空表示全部。
 
-        模式同时匹配 `provider/model_id` 与裸 `model_id`，与 Pi 的 enabledModels 一致。
+        模式同时匹配 `provider/model_id` 与裸 `model_id`。
         """
         refs = self.refs()
         patterns = [pattern for pattern in (patterns or []) if pattern]

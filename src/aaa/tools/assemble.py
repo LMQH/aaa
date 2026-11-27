@@ -2,15 +2,13 @@
 
 契约（两个面之间唯一共享的词汇）：
 - 能力名：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `find` / `shell` / `powershell`。
-- 调用方给出：允许的能力集合、文件根、启动目录、需要人工确认的工具名。
+- 调用方给出：允许的能力集合、文件根、启动目录、先暂停再逐调用判定的工具名。
 本模块不 import `boundary`：它不知道权限模式，也不知道谁决定这些参数。
 合并策略与能力的职责在 `runtime`。
 """
 
 from pathlib import Path
-from typing import Collection, Dict, List, Optional
-
-from agno.tools.coding import CodingTools
+from typing import Collection, Dict, List, Optional, Set
 
 from .builtin.files import workspace_tool
 from .builtin.powershell import PowerShellTools, find_powershell
@@ -25,45 +23,37 @@ def build_tools(
     root: Path,
     cwd: Optional[Path] = None,
     confirm_tools: Collection[str] = (),
+    changed: Optional[Set[str]] = None,
     file_caps: Optional[Dict[str, int]] = None,
     weather_timeout: Optional[int] = None,
     shell_timeout: Optional[int] = None,
     shell_output_bytes: Optional[int] = None,
     shell_tail: Optional[int] = None,
+    unrestricted: bool = False,
+    readonly_dirs: Collection[str] = (),
 ) -> list:
     """按能力名装出工具列表。
 
     Args:
         capabilities: 允许的能力名集合；未列出的能力不会出现在 schema 里。
-        root: 文件类工具的工作区根（边界）。
-        cwd: 启动目录——相对路径的解析起点、grep 的默认起点、命令的工作目录；省略时同 `root`。
-        confirm_tools: 需要人工确认的工具名（当前只有命令类工具需要）。
+        root: 文件类工具的根。
+        cwd: 启动目录——相对路径的解析起点、grep/find 的默认起点、命令的工作目录；省略时同 `root`。
+        confirm_tools: 先挂 Agno 确认暂停的工具名，由宿主在暂停处逐调用判定后放行或询问。
+        changed: 跨工具实例共享的改动文件收集器（委派批内汇总用）；省略时不收集。
+        unrestricted: 为真时文件工具的读写不受工作区根限制，能否写入由宿主在暂停处判定；排除规则照常生效。
+        readonly_dirs: `unrestricted` 下仍可读的工作区顶层只读子目录（写入由宿主在暂停处判定）。
         file_caps / weather_timeout / shell_timeout / shell_output_bytes /
         shell_tail: 数值上限，来自 `config.toml`；省略时用各模块默认值。
     """
     confirms = set(confirm_tools)
-    tools: list = [weather_tool(weather_timeout or WEATHER_TIMEOUT_SECONDS), todo_add, todo_list, todo_done, todo_start]
-    # 文件改动工具的工具名 → Workspace 的能力别名；确认名单由调用方给工具名。
-    FILE_CONFIRM = (("write_file", "write"), ("edit_file", "edit"), ("move_file", "move"))
-    tools.append(workspace_tool(
-        root, capabilities, file_caps,
-        confirm=[alias for name, alias in FILE_CONFIRM if name in confirms],
-        base=cwd,
-    ))
-
-    if "find" in capabilities:
-        # Agno CodingTools 只摘 find；边界用其自带的 base_dir 限定，不接入 Workspace 排除规则。
-        tools.append(CodingTools(
-            base_dir=cwd if cwd is not None else root,
-            enable_find=True,
-            enable_read_file=False,
-            enable_edit_file=False,
-            enable_write_file=False,
-            enable_run_shell=False,
-            enable_grep=False,
-            enable_ls=False,
-            add_instructions=False,
-        ))
+    tools: list = [
+        weather_tool(weather_timeout or WEATHER_TIMEOUT_SECONDS),
+        todo_add, todo_list, todo_done, todo_start,
+    ]
+    tools.append(
+        workspace_tool(root, capabilities, file_caps, base=cwd, changed=changed, unrestricted=unrestricted,
+                       readonly_dirs=readonly_dirs),
+    )
 
     if "shell" in capabilities:
         tools.append(
@@ -89,6 +79,14 @@ def build_tools(
                 ],
             )
         )
+    # 其余确认暂停按工具名统一挂；Agno Workspace 的 allowed/confirm 互斥由
+    # allowed 全量 + 事后置位替代。
+    for tool in tools:
+        functions = getattr(tool, "functions", {})
+        async_functions = getattr(tool, "async_functions", {})
+        for name, fn in (*functions.items(), *async_functions.items()):
+            if name in confirms:
+                fn.requires_confirmation = True
     return tools
 
 

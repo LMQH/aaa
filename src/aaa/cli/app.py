@@ -40,7 +40,7 @@ from prompt_toolkit.shortcuts import print_formatted_text
 
 from .. import plugins
 from .. import trust as trust_mod
-from ..boundary.policy import MODES
+from ..boundary.policy import MODE_READ, MODES, resolve_policy
 from ..config.loader import ConfigError, load_config
 from ..config.paths import ANIMATIONS_DIR, HISTORY_FILE
 from ..config.settings import load_settings
@@ -142,8 +142,10 @@ def _user_id(state: AppState) -> str:
     return str(state.settings.get("memory.user_id"))
 
 
-def _approval_strategy(state: AppState) -> str:
-    return str(state.settings.get("boundary.command_approval"))
+def _judge_scope(state: AppState) -> tuple:
+    """拦截判定的相对路径起点与当前模式；只有参与判定的工具会走到判定。"""
+    mode = getattr(state, "mode", MODE_READ)
+    return resolve_policy(mode).isolation.command_cwd, mode
 
 
 def _fail(message: str) -> None:
@@ -226,25 +228,26 @@ def expand_at_files(text: str) -> tuple[str, Optional[List], List[str]]:
 
 
 def run_once(
-    state: AppState, message: str, output: str, allow_shell: bool = False,
+    state: AppState, message: str, output: str,
     images: Optional[List] = None,
 ) -> int:
     """非交互执行一轮，按输出形态渲染并给出退出码。"""
     if output == "json":
-        emitter: PlainEmitter | JsonEmitter = JsonEmitter(allow_shell=allow_shell)
+        emitter: PlainEmitter | JsonEmitter = JsonEmitter()
     else:
-        emitter = PlainEmitter(allow_shell=allow_shell)
+        emitter = PlainEmitter()
     remember_session(str(Path.cwd()), state.session_id)
     message, at_images, at_notices = expand_at_files(message)
     for notice in at_notices:
         print(f"@ 附件：{notice}", file=sys.stderr)
     if at_images:
         images = [*(images or []), *at_images]
+    judge_base, judge_mode = _judge_scope(state)
     summary = stream_run(
         state.runnable, message, state.session_id, state.approved, emitter,
-        user_id=_user_id(state), strategy=_approval_strategy(state),
-        channel=state.provider,
-        review_root=state.review_root(), images=images,
+        user_id=_user_id(state), judge_base=judge_base, judge_mode=judge_mode,
+        confirm_detail=bool(state.settings.get("cli.confirm_detail")),
+        channel=state.provider, images=images,
         memory=state.memory if isinstance(state.memory, MemoryHost) else None,
         tool_allows=getattr(state, "tool_allows", None),
     )
@@ -432,7 +435,7 @@ def _run_application(
         if not message:
             raise SystemExit("非交互模式需要提示词：aaa -p \"...\" 或从 stdin 传入。")
         images = load_images(options.images)
-        sys.exit(run_once(state, message, options.output, options.allow_shell, images=images))
+        sys.exit(run_once(state, message, options.output, images=images))
 
     # 当前会话状态，只由交互循环更新。
     hud: Dict = {"cost": None, "items": [], "git": None}
@@ -500,6 +503,12 @@ def _run_application(
         approval_ui = ApprovalSelection()
         approval_choices = (("批准", True), ("本会话总是允许", ALWAYS_ALLOW), ("拒绝", False))
 
+        def _approval_choices(approval) -> tuple:
+            """越界动作不提供「本会话总是允许」——每次越界都要过目。"""
+            if approval is not None and getattr(approval, "allow_always", True):
+                return approval_choices
+            return approval_choices[:1] + approval_choices[2:]
+
         def approval_active() -> bool:
             return controller is not None and controller.approval is not None
 
@@ -512,9 +521,15 @@ def _run_application(
             sync_approval()
             approval = controller.approval
             name = sanitize(approval.name) if approval is not None else ""
+            choices = _approval_choices(approval)
             fragments = [("class:picker.title", f"审批 {name}")]
             fragments.append(("", "\n"))
-            for index, (label, _) in enumerate(approval_choices):
+            description = getattr(approval, "description", None) if approval is not None else None
+            if description:
+                for line in sanitize(str(description)).splitlines():
+                    fragments.append(("class:picker.description", line))
+                    fragments.append(("", "\n"))
+            for index, (label, _) in enumerate(choices):
                 selected = index == approval_ui.index
                 marker = GLYPH["pointer"] + " " if selected else "  "
                 style = "class:picker.selected" if selected else "class:picker.description"
@@ -531,22 +546,23 @@ def _run_application(
         @kb.add("up", filter=approval_filter, eager=True)
         def _(event) -> None:
             sync_approval()
-            approval_ui.move(-1, len(approval_choices))
+            approval_ui.move(-1, len(_approval_choices(controller.approval if controller is not None else None)))
 
         @kb.add("down", filter=approval_filter, eager=True)
         def _(event) -> None:
             sync_approval()
-            approval_ui.move(1, len(approval_choices))
+            approval_ui.move(1, len(_approval_choices(controller.approval if controller is not None else None)))
 
         @kb.add("enter", filter=approval_filter, eager=True)
         def _(event) -> None:
             sync_approval()
+            approval = controller.approval if controller is not None else None
             data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
             approval_enter(
                 event.current_buffer,
                 data,
                 approval_ui.ready(),
-                approval_choices[approval_ui.index][1],
+                _approval_choices(approval)[approval_ui.index][1],
                 controller.answer,
             )
 
@@ -926,15 +942,18 @@ def _run_application(
 
         def start_turn(text: str, images: Optional[List] = None) -> None:
             agent, session_id = state.runnable, state.session_id
-            user_id, strategy = _user_id(state), _approval_strategy(state)
-            channel, root = state.provider, state.review_root()
+            user_id = _user_id(state)
+            judge_base, judge_mode = _judge_scope(state)
+            confirm_detail = bool(state.settings.get("cli.confirm_detail"))
+            channel = state.provider
 
             def worker(emitter, handle):
                 remember_session(str(Path.cwd()), session_id)
                 summary = stream_run(
                     agent, text, session_id, state.approved, emitter=emitter,
-                    user_id=user_id, strategy=strategy, channel=channel,
-                    review_root=root, handle=handle, images=images,
+                    user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
+                    confirm_detail=confirm_detail, channel=channel,
+                    handle=handle, images=images,
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
                 )
@@ -951,15 +970,17 @@ def _run_application(
 
         def start_continue(kwargs: Dict) -> None:
             agent, session_id = state.runnable, state.session_id
-            user_id, strategy, root = _user_id(state), _approval_strategy(state), state.review_root()
+            user_id = _user_id(state)
+            judge_base, judge_mode = _judge_scope(state)
+            confirm_detail = bool(state.settings.get("cli.confirm_detail"))
 
             def worker(emitter, handle):
                 return stream_continue(
                     agent, session_id, kwargs["run_id"],
                     input=kwargs.get("input"), fork=kwargs.get("fork", False),
                     regenerate=kwargs.get("regenerate", False), approved=state.approved,
-                    emitter=emitter, user_id=user_id, strategy=strategy,
-                    review_root=root, handle=handle, channel=state.provider,
+                    emitter=emitter, user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
+                    confirm_detail=confirm_detail, handle=handle, channel=state.provider,
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
                 )

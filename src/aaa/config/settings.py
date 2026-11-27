@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..boundary.policy import APPROVAL_STRATEGIES, MODES
+from ..boundary.policy import MODES
 from .paths import CONFIG_FILE, MEMORY_DATA_ROOT
 
 # 生效方式：
@@ -25,11 +25,6 @@ APPLY_RESTART = "restart"
 def _modes() -> Tuple[str, ...]:
     """权限模式名单的唯一来源在 boundary。"""
     return tuple(MODES)
-
-
-def _approval_strategies() -> Tuple[str, ...]:
-    """审批策略名单的唯一来源在 boundary。"""
-    return tuple(APPROVAL_STRATEGIES)
 
 
 # 主题名单：cli.ui 的 PT_STYLES 必须与此一致（config 不 import cli）。
@@ -106,11 +101,13 @@ KEYS: Tuple[Key, ...] = (
     Key("delegation.max_parallel", 4, "int", "单批委派并发上限", minimum=1),
     Key("delegation.timeout", 300.0, "float", "单项委派请求取消前的等待秒数", minimum=0.1),
     Key("delegation.cancel_poll", 0.05, "float", "委派等待时检查取消的间隔秒数", minimum=0.01),
+    Key("delegation.summary_max_chars", 4000, "int", "单任务结果进入主会话的字符预算，超出则截断并落盘全文",
+        minimum=500),
     Key("boundary.default_mode", "read-only", "str", "新会话的默认权限模式",
         choices=_modes, apply=APPLY_RESTART),
-    Key("boundary.command_approval", "always", "str",
-        "命令类工具的审批策略（always=每条都问，dangerous=仅危险命令）",
-        choices=_approval_strategies, apply=APPLY_IMMEDIATE),
+    Key("cli.confirm_detail", False, "bool",
+        "委派批次确认弹窗展示详情档（默认概览：入口名、任务数、工具名与输入摘录）",
+        apply=APPLY_IMMEDIATE),
     Key("log.max_bytes", 5_000_000, "int", "日志轮转字节数", minimum=1_000, apply=APPLY_RESTART),
     Key("log.db_warn_bytes", 200_000_000, "int", "会话库告警字节数", minimum=1_000_000, apply=APPLY_RESTART),
     Key("log.level", "INFO", "str", "日志级别", apply=APPLY_RESTART),

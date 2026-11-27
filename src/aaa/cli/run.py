@@ -15,19 +15,24 @@ import questionary
 from agno.agent import Agent
 from agno.run import agent as agent_events
 
-from ..boundary.danger import danger_reason
 from ..boundary.policy import (
     ALWAYS_ASK_TOOLS,
-    APPROVAL_ALWAYS,
-    REVIEW_FILE_TOOLS,
-    needs_approval,
+    JUDGE_ALLOW,
+    JUDGED_TOOLS,
+    MODE_FULL,
+    judge,
     signature,
 )
 from ..extensions import emit_run_failed
 from ..memory import MemoryHost
-from ..runtime.delegation import SAVE_TOOL, parent_run_id, save_approvals
-from .diff import change_diff
-from .render import MarkdownStream, render_diff, sanitize
+from ..runtime.delegation import (
+    DELEGATE_TOOL,
+    SAVE_TOOL,
+    batch_owner,
+    parent_run_id,
+    save_approvals,
+)
+from .render import MarkdownStream, sanitize
 from .ui import GLYPH, UI_STYLE, StatusLine
 
 # 运行期异常落 ~/.aaa/logs/aaa.log（logging_setup 给 "aaa" 挂了文件 handler）。
@@ -66,6 +71,28 @@ def _result_summary(result) -> str:
         return ""
     first = text.splitlines()[0]
     return first[:120] + ("…" if len(first) > 120 else "")
+
+
+def _batch_change_note(result) -> Optional[str]:
+    """delegate_task 结果的批后改动汇总：改动文件清单与有动作被拒的子任务数。"""
+    try:
+        payload = json.loads(result) if isinstance(result, str) else result
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    changed = payload.get("changed_files") or []
+    tasks = payload.get("tasks") or []
+    refused = [item for item in tasks if isinstance(item, dict) and item.get("refusals")]
+    if not changed and not refused:
+        return None
+    parts: List[str] = []
+    if changed:
+        shown = "、".join(str(path) for path in changed[:8])
+        parts.append(f"批内改动 {len(changed)} 个文件：{shown}" + ("…" if len(changed) > 8 else ""))
+    if refused:
+        parts.append(f"{len(refused)} 个子任务有动作被拒绝")
+    return "；".join(parts)
 
 
 def _tool_duration(tool, started: Optional[float]) -> float:
@@ -127,18 +154,21 @@ class HumanEmitter:
             self._line(f"  {GLYPH['dot']} {data['message']}")
         elif kind == "cancelled":
             self._line(f"  {GLYPH['fail']} 已取消")
+        elif kind == "aborted":
+            self._line(f"  {GLYPH['fail']} 已中止：{data.get('message') or ''}")
 
-    def preview_approval(self, name: str, args, diff: Optional[str] = None) -> None:
-        """审批预览：diff 着色后原样展示；真正的回答由 Controller 的独立焦点处理。"""
-        if diff is not None:
-            self._line("  " + GLYPH["dot"] + " 改动预览")
-            body = render_diff(sanitize(diff), color=self.colors)
-            self._write("".join(f"  {line}\n" for line in body.splitlines()) + "\n")
+    def preview_approval(self, name: str, args, description: Optional[str] = None) -> None:
+        """审批预览：委派批次展示概览文本，其余工具展示参数；回答由 Controller 的独立焦点处理。"""
+        if description:
+            for line in description.splitlines():
+                self._line(f"  {GLYPH['dot']} {sanitize(line)}")
+            return
         detail = sanitize(json.dumps(args, ensure_ascii=False, default=str)) if args is not None else ""
         self._line(f"  ? {name} {detail}".rstrip())
 
-    def ask_approval(self, name: str, args, diff: Optional[str] = None) -> bool:
-        self.preview_approval(name, args, diff)
+    def ask_approval(self, name: str, args, description: Optional[str] = None,
+                     allow_always: bool = True, mandatory: bool = False) -> bool:
+        self.preview_approval(name, args, description)
         try:
             return bool(questionary.confirm("允许执行？", default=False, style=UI_STYLE).ask())
         except (EOFError, KeyboardInterrupt):
@@ -155,9 +185,6 @@ class HumanEmitter:
 class PlainEmitter:
     """非交互正文输出：只把助手回复写到 stdout，工具活动进日志。"""
 
-    def __init__(self, allow_shell: bool = False) -> None:
-        self.allow_shell = allow_shell
-
     def event(self, kind: str, **data) -> None:
         if kind == "content":
             sys.stdout.write(sanitize(str(data["text"])))
@@ -167,11 +194,11 @@ class PlainEmitter:
         elif kind == "error":
             logger.error("run error: %s", data.get("message"))
             print(f"run error: {data.get('message') or 'run error'}", file=sys.stderr)
+        elif kind == "aborted":
+            print(f"aborted: {data.get('message') or ''}", file=sys.stderr)
 
-    def ask_approval(self, name: str, args, diff: Optional[str] = None) -> bool:
-        if self.allow_shell and name == "run_shell_command":
-            logger.info("非交互模式按 --allow-shell 放行工具 %s", name)
-            return True
+    def ask_approval(self, name: str, args, description: Optional[str] = None,
+                     allow_always: bool = True, mandatory: bool = False) -> bool:
         logger.warning("非交互模式无法确认工具 %s，已拒绝", name)
         return False
 
@@ -182,9 +209,6 @@ class PlainEmitter:
 
 class JsonEmitter:
     """非交互结构化输出：每行一个事件，末行由调用方补 result。"""
-
-    def __init__(self, allow_shell: bool = False) -> None:
-        self.allow_shell = allow_shell
 
     def event(self, kind: str, **data) -> None:
         record = {"type": kind}
@@ -199,15 +223,11 @@ class JsonEmitter:
             record["tool"] = data["tool"]
         print(json.dumps(record, ensure_ascii=False), flush=True)
 
-    def ask_approval(self, name: str, args, diff: Optional[str] = None) -> bool:
-        if self.allow_shell and name == "run_shell_command":
-            print(json.dumps(
-                {"type": "confirm_approved", "tool": name, "args": args}, ensure_ascii=False
-            ), flush=True)
-            return True
+    def ask_approval(self, name: str, args, description: Optional[str] = None,
+                     allow_always: bool = True, mandatory: bool = False) -> bool:
         record = {"type": "confirm_required", "tool": name, "args": args}
-        if diff is not None:
-            record["diff"] = diff
+        if description:
+            record["description"] = description
         print(json.dumps(record, ensure_ascii=False), flush=True)
         return False
 
@@ -218,26 +238,33 @@ class JsonEmitter:
 ALWAYS_ALLOW = "always"  # 审批第三档：本会话不再询问此工具（按工具名，不落盘）
 
 
-def approve_requirements(
-    requirements, approved: Set[str], emitter, strategy: str = APPROVAL_ALWAYS,
-    review_root=None,
-    memory: Optional[MemoryHost] = None,
-    tool_allows: Optional[Set[str]] = None,
-) -> None:
-    """逐个处理 HITL 要求。
+def _describer_for(agent: Agent, name: str):
+    """委派批确认的概览/详情描述器。它由委派装配挂在工具函数上；Agno 的暂停要求不带它，
+    所以从装配好的工具上按名取。"""
+    for tool in getattr(agent, "tools", None) or ():
+        describer = getattr(tool, "batch_describer", None)
+        if getattr(tool, "name", None) == name and describer is not None:
+            return describer
+    return None
 
-    已批准过的同签名直接放行；用户选过「本会话总是允许」的工具按工具名直接放行；
-    安装类工具（create_plugin/create_skill）改用户配置，任何模式与策略下必问；
-    文件改动工具走内容审阅（diff 预览），且不受 `dangerous` 策略自动放行影响——
-    每次改动都要过目，也不提供「总是允许」；外置记忆工具由引擎声明确认，声明
-    需要确认的同样不自动放行；其余确认标记置上的调用（含 MCP、编程扩展）按
-    当前策略处理，`dangerous` 下未命中危险规则的一次调用直接放行（记日志）。
+
+def approve_requirements(
+    requirements, approved: Set[str], emitter, judge_base=None, judge_mode=None,
+    confirm_detail: bool = False, memory: Optional[MemoryHost] = None,
+    tool_allows: Optional[Set[str]] = None, delegate_describer=None,
+) -> Optional[str]:
+    """逐个处理暂停的要求；本轮因用户拒绝而中止时返回说明，否则返回 None。
+
+    写类与命令类工具先按 `boundary.judge` 判定：不需要拦截的自动放行；需要拦截的
+    每次都问用户，只给批准或中止，不提供「本会话总是允许」，也不写审批缓存。
+    `danger-full-access` 不询问：危险命令直接拒绝，理由回填给模型，本轮继续。
+    委派批次按概览/详情两档展示后整批授权；安装类工具（create_plugin/create_skill）
+    任何模式必问；外置记忆工具由引擎声明确认；其余确认标记照常询问。
     """
 
-    def ask(name, args, diff=None, *, allow_always: bool = True) -> bool:
-        choice = (
-            emitter.ask_approval(name, args, diff=diff) if diff is not None
-            else emitter.ask_approval(name, args)
+    def ask(name, args, description=None, allow_always=True, mandatory=False) -> bool:
+        choice = emitter.ask_approval(
+            name, args, description=description, allow_always=allow_always, mandatory=mandatory,
         )
         if not choice:
             return False
@@ -245,24 +272,35 @@ def approve_requirements(
             tool_allows.add(name)
         return True
 
+    aborted = None
+
     for requirement in requirements:
         tool = getattr(requirement, "tool_execution", None)
+        # Agno 会把本 run 里已决议的要求再次带进后续暂停事件；已批准或已拒绝的
+        # 要求不能再问一遍，否则用户会被重复询问已经处理过的批次。
+        if (getattr(requirement, "confirmation", None) is not None
+                or getattr(tool, "confirmed", None) is not None):
+            continue
         name = getattr(tool, "tool_name", "tool")
         args = getattr(tool, "tool_args", None)
         key = signature(name, args)
 
-        def settle(approved_flag: bool) -> bool:
+        def settle(approved_flag: bool, reason: str = "用户拒绝") -> bool:
             """确认或拒绝；Agno 对已决议要求的重复决议会抛错，/redo 重放旧要求时跳过。"""
             try:
                 if approved_flag:
                     requirement.confirm()
                 else:
-                    requirement.reject("用户拒绝")
+                    requirement.reject(reason)
                 return True
             except ValueError as exc:
                 logger.info("跳过已决议的审批要求：%s", exc)
                 return False
 
+        if aborted:
+            # 本轮已因用户拒绝而中止，同批其余要求一并拒绝。
+            settle(False)
+            continue
         if name == SAVE_TOOL:
             grants = save_approvals.get()
             if grants is not None and emitter.ask_approval(name, args):
@@ -272,7 +310,16 @@ def approve_requirements(
             else:
                 settle(False)
             continue
-        if key in approved:
+        if name == DELEGATE_TOOL:
+            # 批内授权：概览/详情两档展示后整批放行；拒绝则整批不执行。
+            description = delegate_describer(args, confirm_detail) if delegate_describer else None
+            if ask(name, args, description=description, allow_always=False):
+                approved.add(key)
+                settle(True)
+            else:
+                settle(False)
+            continue
+        if key in approved and not (judge_mode is not None and name in JUDGED_TOOLS):
             settle(True)
             continue
         if tool_allows is not None and name in tool_allows:
@@ -281,7 +328,7 @@ def approve_requirements(
             continue
         if name in ALWAYS_ASK_TOOLS:
             # 安装类工具（改用户配置、装的是后续会话执行的代码）：
-            # 任何模式与策略下必问；用户可选「本会话总是允许」按工具名放行。
+            # 任何模式必问；用户可选「本会话总是允许」按工具名放行。
             if ask(name, args):
                 approved.add(key)
                 settle(True)
@@ -301,25 +348,27 @@ def approve_requirements(
             else:
                 settle(False)
             continue
-        if name in REVIEW_FILE_TOOLS:
-            diff = change_diff(name, args, review_root) if review_root is not None else None
-            if ask(name, args, diff, allow_always=False):
-                approved.add(key)
+        if judge_mode is not None and name in JUDGED_TOOLS:
+            verdict, reason = judge(name, args, judge_base, judge_mode)
+            if verdict == JUDGE_ALLOW:
+                settle(True)
+                continue
+            if judge_mode == MODE_FULL:
+                # 完全访问不询问：危险命令直接拒绝，理由回填给模型，本轮继续。
+                settle(False, reason)
+                continue
+            if ask(name, args, description=f"{name}：{reason}", allow_always=False, mandatory=True):
                 settle(True)
             else:
                 settle(False)
-            continue
-        if not needs_approval(name, args, strategy):
-            logger.info(
-                "审批策略 %s：自动放行 %s（%s）", strategy, name, danger_reason(name, args) or "未命中危险规则"
-            )
-            settle(True)
+                aborted = aborted or f"{name}：{reason}"
             continue
         if ask(name, args):
             approved.add(key)
             settle(True)
         else:
             settle(False)
+    return aborted
 
 
 def stream_run(
@@ -329,9 +378,10 @@ def stream_run(
     approved: Optional[Set[str]] = None,
     emitter=None,
     user_id: Optional[str] = None,
-    strategy: str = APPROVAL_ALWAYS,
+    judge_base=None,
+    judge_mode=None,
+    confirm_detail: bool = False,
     channel: str = "",
-    review_root=None,
     handle: Optional[Dict] = None,
     images: Optional[List] = None,
     memory: Optional[MemoryHost] = None,
@@ -340,7 +390,8 @@ def stream_run(
     """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。
 
     `user_id` 决定记忆归属；不传时 Agno 落到 `"default"`。
-    `strategy` 决定「需要确认的工具」这一次要不要真的问人；默认每条都问。
+    `judge_base` / `judge_mode` 是拦截判定的相对路径起点与当前模式（写类与命令类工具
+    在暂停处逐调用判定）；`confirm_detail` 切换委派确认的概览/详情两档。
     `channel` 写进 run metadata，供用量账本按 (渠道, 模型) 计价——Agno 自己只记
     provider 类名，无法区分同一模型的多个渠道。
     """
@@ -355,7 +406,8 @@ def stream_run(
             text, session_id=session_id, user_id=user_id, stream=True, stream_events=True,
             metadata=metadata, images=images,
         ),
-        session_id, approved, render, user_id, strategy, review_root, handle, metadata=metadata,
+        session_id, approved, render, user_id, judge_base, judge_mode, confirm_detail, handle,
+        metadata=metadata,
         memory=memory,
         tool_allows=tool_allows,
     )
@@ -390,10 +442,11 @@ def stream_continue(
     approved: Optional[Set[str]] = None,
     emitter=None,
     user_id: Optional[str] = None,
-    strategy: str = APPROVAL_ALWAYS,
-    review_root=None,
-    handle: Optional[Dict] = None,
+    judge_base=None,
+    judge_mode=None,
+    confirm_detail: bool = False,
     channel: str = "",
+    handle: Optional[Dict] = None,
     memory: Optional[MemoryHost] = None,
     tool_allows: Optional[Set[str]] = None,
 ) -> Dict:
@@ -422,7 +475,8 @@ def stream_continue(
             **({"metadata": metadata} if metadata is not None else {}),
             **({"continue_from": continue_from} if continue_from is not None else {}),
         ),
-        session_id, approved, render, user_id, strategy, review_root, handle, metadata=metadata,
+        session_id, approved, render, user_id, judge_base, judge_mode, confirm_detail, handle,
+        metadata=metadata,
         memory=memory,
         tool_allows=tool_allows,
     )
@@ -435,8 +489,9 @@ def _drain(
     approved: Set[str],
     render,
     user_id: Optional[str],
-    strategy: str,
-    review_root,
+    judge_base,
+    judge_mode,
+    confirm_detail: bool,
     handle: Optional[Dict],
     metadata: Optional[Dict] = None,
     memory: Optional[MemoryHost] = None,
@@ -449,8 +504,11 @@ def _drain(
     run_id: Optional[str] = None
     pieces: list = []
     completed = False
+    retired_events: list = []  # 被替换下来的旧事件流，保持引用到本轮结束
     save_token = save_approvals.set({})
+
     parent_token = parent_run_id.set(None)
+    owner_token = batch_owner.set((user_id or "", session_id))
     try:
         events = start_events()
         while True:
@@ -507,6 +565,12 @@ def _drain(
                             "tool_done", tool=name, duration=_tool_duration(tool, tool_start.pop(key, None)),
                             **private,
                         )
+                        if name == DELEGATE_TOOL:
+                            batch_note = _batch_change_note(
+                                getattr(tool, "result", None) or getattr(event, "content", None)
+                            )
+                            if batch_note:
+                                render.event("warning", message=batch_note)
                 elif isinstance(event, agent_events.ModelRequestCompletedEvent):
                     if getattr(event, "input_tokens", None):
                         summary["context_tokens"] = event.input_tokens
@@ -530,7 +594,8 @@ def _drain(
                 elif isinstance(event, agent_events.RunCancelledEvent):
                     logger.warning("run cancelled")
                     summary["cancelled"] = True
-                    render.event("cancelled")
+                    if not summary.get("aborted"):
+                        render.event("cancelled")
 
             if paused is None:
                 break
@@ -544,13 +609,24 @@ def _drain(
                 render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成")
                 break
 
+            # 旧事件流留着不关：它的收尾清理会清掉本 run 的取消标志。保持引用到本轮结束，
+            # 免得下面覆盖引用时生成器就被回收，在打取消标志之后才触发清理。
+            retired_events.append(events)
+
             requirements = paused.requirements or []
-            approve_requirements(requirements, approved, render, strategy, review_root=review_root,
-                                 memory=memory, tool_allows=tool_allows)
+            aborted = approve_requirements(requirements, approved, render, judge_base=judge_base,
+                                           judge_mode=judge_mode, confirm_detail=confirm_detail,
+                                           memory=memory, tool_allows=tool_allows,
+                                           delegate_describer=_describer_for(agent, DELEGATE_TOOL))
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True
                 render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成")
                 break
+            if aborted:
+                # 用户拒绝了需要拦截的动作：先打取消标志再续跑，本轮以取消收尾，模型不再继续。
+                summary["aborted"] = aborted
+                render.event("aborted", message=aborted)
+                agent.cancel_run(run_id=paused.run_id)
             events = agent.continue_run(
                 run_id=paused.run_id,
                 requirements=requirements,
@@ -581,6 +657,7 @@ def _drain(
     finally:
         save_approvals.reset(save_token)
         parent_run_id.reset(parent_token)
+        batch_owner.reset(owner_token)
         if memory is not None and memory_run_token is not None:
             memory.continued_run_id.reset(memory_run_token)
         if handle is not None and handle.get("cancel_requested") and not (

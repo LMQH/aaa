@@ -8,17 +8,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from types import SimpleNamespace
+from unittest import mock
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.run import RunContext
 from agno.run.cancel import is_cancelled
+from agno.tools.function import Function
 from fixtures import FakeModel, text, tool_call
 
 from aaa.boundary.policy import resolve_policy
 from aaa.cli.run import stream_run
 from aaa.config.settings import Settings
 from aaa.model.catalog import ModelRef, Resolved
+from aaa.runtime import delegation as delegation_mod
 from aaa.runtime.agent import tools_for_mode
 from aaa.runtime.delegation import make_delegation_tools
 from aaa.runtime.delegation_registry import DelegationRegistry
@@ -28,6 +31,7 @@ class Emitter:
     def __init__(self, grant=False):
         self.grant = grant
         self.asked = []
+        self.shown = []  # 每次询问展示给用户的 (工具名, 描述, 是否提供「本会话总是允许」)
 
     def event(self, kind, **data):
         pass
@@ -35,8 +39,9 @@ class Emitter:
     def close(self):
         pass
 
-    def ask_approval(self, name, args, diff=None):
+    def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
         self.asked.append((name, args))
+        self.shown.append((name, description, allow_always))
         return self.grant
 
 
@@ -53,7 +58,11 @@ def register(spec):
 
 
 def delegate(*refs):
-    return tool_call("delegate_task", {"tasks": [{"ref": ref, "input": "Work"} for ref in refs]})
+    return tool_call("delegate_task", {"tasks": [{"ref": ref, "input": "Work on the delegated subtask"} for ref in refs]})
+
+
+def delegate_tasks(inputs, ref="worker"):
+    return tool_call("delegate_task", {"tasks": [{"ref": ref, "input": value} for value in inputs]})
 
 
 class DelegationTest(unittest.TestCase):
@@ -64,7 +73,12 @@ class DelegationTest(unittest.TestCase):
         self.db = SqliteDb(db_file=str(self.root / "main.db"))
         self.addCleanup(self.db.db_engine.dispose)
         self.registry = DelegationRegistry(self.root / "saved")
-        self.settings = Settings({"delegation.max_parallel": 2})
+        self.settings = Settings({"delegation.max_parallel": 2, "delegation.summary_max_chars": 600})
+        # 实时日志与摘要落盘都写到这里，不碰真实的 ~/.aaa/logs。
+        self.logs = self.root / "logs"
+        patcher = mock.patch.object(delegation_mod, "LOGS_ROOT", self.logs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def main(self, script, models, mode="read-only", registry=None):
         refs = [ModelRef("offline", name) for name in models]
@@ -72,9 +86,10 @@ class DelegationTest(unittest.TestCase):
             (Resolved(ref) for ref in pool if name in (ref.model_id, ref.display)), None))
         return Agent(model=FakeModel([*script, text("parent done")]), db=self.db, telemetry=False,
                      tools=make_delegation_tools(registry or self.registry, catalog, refs, refs[0],
-                                                 lambda: tools_for_mode(mode, self.settings,
-                                                                        lambda m: resolve_policy(m, self.root)),
-                                                 self.settings))
+                                                 lambda changed=None: tools_for_mode(mode, self.settings,
+                                                                        lambda m: resolve_policy(m, self.root), changed=changed),
+                                                 self.settings,
+                                                 mode=mode, base=self.root))
 
     def run_main(self, main, session="first", emitter=None, **kwargs):
         result = stream_run(main, "parent task", session, emitter=emitter or Emitter(), **kwargs)
@@ -101,15 +116,15 @@ class DelegationTest(unittest.TestCase):
         ask_save = tool_call("save_delegation", {"definition": spec})
         emitter = Emitter()
         output = self.run_main(self.main([register(spec), delegate("flow"), ask_save], models), emitter=emitter)
-        self.assertEqual(output[1][0]["content"], "nested evidence")
+        self.assertEqual(output[1]["tasks"][0]["content"], "nested evidence")
         self.assertEqual(emitter.asked, [("save_delegation", {"definition": spec})])
         self.assertFalse((self.registry.path / "flow.json").exists())
         output = self.run_main(self.main([delegate("flow")], models), session="stranger")
-        self.assertEqual(output[0][0]["status"], "error")
+        self.assertEqual(output[0]["tasks"][0]["status"], "error")
         changed = {**spec, "definitions": {**spec["definitions"], "member": actor(description="different")}}
         approving = Emitter(True)
         output = self.run_main(self.main([tool_call("save_delegation", {"definition": changed}), ask_save], models),
-                               emitter=approving, strategy="dangerous")
+                               emitter=approving)
         self.assertIn("不一致", output[0]["error"])
         self.assertEqual(approving.asked[-1], ("save_delegation", {"definition": spec}))
         self.assertEqual(json.loads((self.registry.path / "flow.json").read_text()), spec)
@@ -117,8 +132,8 @@ class DelegationTest(unittest.TestCase):
         output = self.run_main(self.main([tool_call("list_delegations"), delegate("flow", "member")], models,
                                          registry=restarted), session="new")
         self.assertEqual([row["ref"] for row in output[0]["entries"]], ["flow"])
-        self.assertEqual([row["status"] for row in output[1]], ["completed", "error"])
-        self.assertEqual(output[1][0]["content"], "nested evidence")
+        self.assertEqual([row["status"] for row in output[1]["tasks"]], ["completed", "error"])
+        self.assertEqual(output[1]["tasks"][0]["content"], "nested evidence")
 
     def test_invalid_bundle_never_becomes_visible_and_parallel_steps_both_run(self):
         def step(name, ref):
@@ -133,8 +148,8 @@ class DelegationTest(unittest.TestCase):
                                        delegate("checks")], models))
         self.assertIn("missing", out[0]["error"])
         self.assertEqual([entry["ref"] for entry in out[2]["entries"]], ["checks"])
-        self.assertEqual(out[3][0]["status"], "completed")
-        steps = out[3][0]["steps"][0]["steps"]
+        self.assertEqual(out[3]["tasks"][0]["status"], "completed")
+        steps = out[3]["tasks"][0]["steps"][0]["steps"]
         self.assertEqual({(step["name"], step["content"]) for step in steps},
                          {("first", "evidence-one"), ("second", "evidence-two")})
 
@@ -181,12 +196,220 @@ class DelegationTest(unittest.TestCase):
                               one=actor("one"), two=actor("two"))
                 out = self.run_main(self.main([register(spec), delegate(mode)], {
                     "lead": leader, "one": lambda: member("one"), "two": lambda: member("two")}), session=mode)
-                self.assertEqual(out[-1][0]["status"], "completed", out)
+                self.assertEqual(out[-1]["tasks"][0]["status"], "completed", out)
                 self.assertEqual(calls, ["one", "two"] if mode in {"broadcast", "tasks"} else ["one"])
-                self.assertEqual(out[-1][0]["content"], {"route": "one", "tasks": "tasks done"}.get(mode, "summary"))
+                self.assertEqual(out[-1]["tasks"][0]["content"], {"route": "one", "tasks": "tasks done"}.get(mode, "summary"))
+
+    def test_repeated_pause_does_not_reask_resolved_delegate_batch(self):
+        first, second = bundle("first"), bundle("second")
+        emitter = Emitter(True)
+        out = self.run_main(
+            self.main(
+                [register(first), register(second), delegate("first"), delegate("second")],
+                {"worker": lambda: FakeModel([text("ok")])},
+                "workspace-write",
+            ),
+            emitter=emitter,
+            session="two-batches",
+        )
+        # 同一 run 的第二个暂停会再次带上前一批的 requirement；每批只问一次。
+        self.assertEqual([name for name, _ in emitter.asked], ["delegate_task", "delegate_task"])
+        self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["completed"])
+
+    def test_batch_confirmation_shows_overview_or_detail(self):
+        """委派批确认给用户看的是概览（任务数、入口名、工具名、输入摘录），详情档摘录更长；
+        不提供「本会话总是允许」。"""
+        long_input = "整理模块甲的接口清单并标注未覆盖的测试 " * 6
+        spec = bundle("first", actor(tools=["read_file"]))
+        for detail, shown_chars in ((False, 80), (True, len(long_input))):
+            emitter = Emitter(True)
+            out = self.run_main(
+                self.main([register(spec), delegate_tasks([long_input], ref="first")],
+                          {"worker": lambda: FakeModel([text("ok")])}, "workspace-write"),
+                session=f"describe-{detail}", emitter=emitter, confirm_detail=detail)
+            self.assertEqual([(name, allow_always) for name, _, allow_always in emitter.shown],
+                             [("delegate_task", False)])
+            summary, entry = emitter.shown[0][1].splitlines()
+            self.assertEqual(
+                summary, "共 1 个子任务；批准后本批子代理按主会话的拦截规则执行，需要拦截的动作直接拒绝")
+            self.assertTrue(entry.startswith("- first：read_file；输入：" + long_input[:shown_chars]), entry)
+            self.assertEqual(entry.endswith("…"), shown_chars < len(long_input), entry)
+            self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["completed"], out[-1])
+
+    def test_batch_quality_gate_rejects_malformed_fanout(self):
+        """批量质量门：占位、未展开模板、过短的 input 在派出任何子任务前整批拒绝并说明是哪一种；
+        重复 input 放行；单项不设门。"""
+        spec = bundle("g", actor(tools=["read_file"]))
+        for index, (bad, reason) in enumerate((
+            (["todo", "inspect module alpha"], "占位符"),
+            (["fix {the thing}", "inspect module alpha"], "模板占位"),
+            (["short", "inspect module alpha"], "过短"),
+        )):
+            model = FakeModel([text("should not run")])
+            out = self.run_main(
+                self.main([register(spec), delegate_tasks(bad, ref="g")], {"worker": lambda: model}, "workspace-write"),
+                session=f"gate-{index}", emitter=Emitter(True))
+            self.assertIn("质量门", out[1]["error"], out[1])
+            self.assertIn(reason, out[1]["error"], out[1])
+            self.assertEqual(model.invocations, [])
+        out = self.run_main(self.main(
+            [register(spec), delegate_tasks(["inspect module alpha", "inspect module alpha"], ref="g")],
+            {"worker": lambda: FakeModel([text("done")])}, "workspace-write"),
+            session="gate-ok", emitter=Emitter(True))
+        self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["completed", "completed"], out[-1])
+        # 只有一项时不设门：过短的 input 照常派出。
+        out = self.run_main(self.main(
+            [register(spec), delegate_tasks(["short"], ref="g")],
+            {"worker": lambda: FakeModel([text("done")])}, "workspace-write"),
+            session="gate-single", emitter=Emitter(True))
+        self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["completed"], out[-1])
+
+    def test_summary_budget_spills_full_text_and_live_log_records_tools(self):
+        """结果超出预算时按头 75% 尾 25% 行对齐截断、全文落盘且页脚给出回读路径；
+        每个子任务一份实时日志，只记结果首行，被拒绝的调用同样留痕。"""
+        numbered = [f"第 {index:03d} 行的结论\n" for index in range(200)]
+        outside = Path.home() / ".aaa-delegation-test-budget-outside.txt"
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        note = str(self.root / "notes.txt")
+        spec = bundle("loud", actor(tools=["write_file", "read_file"]))
+        model = FakeModel([
+            tool_call("write_file", {"path": note, "content": "第一行内容\n第二行内容\n"}),
+            tool_call("write_file", {"path": str(outside), "content": "x"}),
+            tool_call("read_file", {"path": note}),
+            text("".join(numbered).strip()),
+        ])
+        out = self.run_main(
+            self.main([register(spec), delegate("loud")], {"worker": lambda: model}, "workspace-write"),
+            session="loud", emitter=Emitter(True))
+        row = out[-1]["tasks"][0]
+        self.assertEqual(out[-1]["live_logs"], [row["live_log"]])
+        self.assertEqual(len(row["refusals"]), 1, row)
+        self.assertFalse(outside.exists())
+
+        body, footer = row["content"].rsplit("\n[结果超出", 1)
+        line = lambda index: f"第 {index:03d} 行的结论"  # noqa: E731
+        # 每行 11 字符、预算 600：头 450 字符、尾 150 字符，按整行对齐后是前 40 行与后 13 行。
+        self.assertEqual(body.split("\n"), [line(index) for index in range(40)] + [line(index) for index in range(187, 200)])
+        spill = Path(row["summary_spill"])
+        self.assertTrue(spill.is_relative_to(self.logs))
+        self.assertIn(str(spill), footer)
+        self.assertIn("已截断", footer)
+        self.assertEqual(spill.read_text(encoding="utf-8"), "".join(numbered).strip())
+
+        live = Path(row["live_log"])
+        self.assertTrue(live.is_relative_to(self.logs))
+        lines = live.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "goal: Work on the delegated subtask")
+        kinds = [line.split(" ", 1)[0] for line in lines[1:]]
+        self.assertEqual(kinds, ["[start]", "[tool]", "[result]", "[tool]", "[result]", "[tool]", "[result]", "[finish]"])
+        self.assertTrue(lines[2].startswith('[tool] write_file {"path": '), lines[2])
+        self.assertTrue(lines[4].startswith("[tool] write_file"), lines[4])
+        self.assertIn("未执行", lines[5])
+        # 结果只记首行：读到的是两行内容，日志里不出现第二行。
+        self.assertIn("第一行内容", lines[7])
+        self.assertNotIn("第二行内容", lines[7])
+        self.assertTrue(lines[8].startswith("[finish] · 第 000 行的结论"), lines[8])
+
+    def test_summary_separates_a_truncated_first_line_from_the_tail(self):
+        cases = (
+            ("尾部结论\n" * 40 + "末行", 450, "尾部结论\n" * 29 + "末行"),
+            ("Z" * 300, 449, "Z" * 150),  # 截取已占满预算，换行需要让出一个字符。
+        )
+        for index, (suffix, head_length, expected_tail) in enumerate(cases):
+            with self.subTest(suffix=suffix[:5]):
+                content = "A" * 2000 + "\n" + suffix
+                spec = bundle("long-line")
+                out = self.run_main(self.main(
+                    [register(spec), delegate("long-line")],
+                    {"worker": lambda: FakeModel([text(content)])}), session=f"long-line-{index}")
+
+                body = out[-1]["tasks"][0]["content"].split("\n[结果超出", 1)[0]
+                self.assertEqual(body, "A" * head_length + "\n" + expected_tail)
+
+    def test_live_log_failures_degrade_without_touching_the_batch(self):
+        """实时日志建不出来、写不进去时只是没有日志：委派照常完成，不抛错。"""
+        from aaa.runtime.delegation_live_log import LiveLogWriter
+
+        blocker = self.root / "not-a-directory"
+        blocker.write_text("x", encoding="utf-8")
+        # 创建失败即停用；写失败一次后停用，之后不再写也不抛。
+        self.assertTrue(LiveLogWriter(blocker / "task-0.log", "goal").disabled)
+        writer = LiveLogWriter(self.root / "writable.log", "goal")
+        writer.path = self.root  # 换成目录，追加必然失败
+        writer.write("first")
+        self.assertTrue(writer.disabled)
+        writer.write("second")
+
+        spec = bundle("quiet", actor(tools=["read_file"]))
+        with mock.patch.object(delegation_mod, "LOGS_ROOT", blocker):
+            out = self.run_main(
+                self.main([register(spec), delegate("quiet")],
+                          {"worker": lambda: FakeModel([text("结论\n" * 400)])}, "workspace-write"),
+                session="quiet", emitter=Emitter(True))
+        row = out[-1]["tasks"][0]
+        self.assertEqual(row["status"], "completed", row)
+        self.assertNotIn("live_log", row)
+        self.assertNotIn("live_logs", out[-1])
+        self.assertIn("已截断", row["content"])
+        self.assertNotIn("summary_spill", row)  # 批次目录建不出来，全文无处可放，只留截断后的正文
+
+    def test_full_summary_survives_live_log_creation_failure(self):
+        content = "\n".join(f"第 {index:03d} 行的结论" for index in range(100))
+        open_path = Path.open
+
+        def open_without_live_log(path, mode="r", *args, **kwargs):
+            if mode == "w" and path.name == "task-0.log":
+                raise OSError("live log is unavailable")
+            return open_path(path, mode, *args, **kwargs)
+
+        spec = bundle("without-log")
+        with mock.patch.object(Path, "open", open_without_live_log):
+            out = self.run_main(self.main(
+                [register(spec), delegate("without-log")],
+                {"worker": lambda: FakeModel([text(content)])}))
+
+        row = out[-1]["tasks"][0]
+        self.assertEqual(row["status"], "completed", row)
+        self.assertNotIn("live_log", row)
+        spill = Path(row["summary_spill"])
+        self.assertIn(str(spill), row["content"])
+        self.assertEqual(spill.read_text(encoding="utf-8"), content)
+
+    def test_tool_that_needs_confirmation_is_not_run_by_a_subagent(self):
+        """子代理没有审批通道：需要用户确认的非判定类工具不执行，理由回填主 Agent。"""
+        calls = []
+
+        def ping(host: str) -> str:
+            """Ping a host."""
+            calls.append(host)
+            return "pong"
+
+        guarded = Function.from_callable(ping)
+        guarded.requires_confirmation = True
+        ref = ModelRef("offline", "worker")
+        spec = bundle("pinger", actor(tools=["read_file", "ping"]))
+        catalog = SimpleNamespace(
+            build=lambda *_: FakeModel([tool_call("ping", {"host": "example.com"}), text("done")]),
+            resolve=lambda *_: Resolved(ref))
+
+        def build(changed=None):
+            return [*tools_for_mode("workspace-write", self.settings, lambda m: resolve_policy(m, self.root),
+                                    changed=changed), guarded]
+
+        main = Agent(model=FakeModel([register(spec), delegate("pinger"), text("parent done")]), db=self.db,
+                     telemetry=False,
+                     tools=make_delegation_tools(self.registry, catalog, [ref], ref, build, self.settings,
+                                                 mode="workspace-write", base=self.root))
+        out = self.run_main(main, session="guarded", emitter=Emitter(True))
+        self.assertEqual(calls, [])
+        row = out[-1]["tasks"][0]
+        self.assertEqual(row["status"], "completed", row)
+        self.assertTrue(row["refusals"] and "需要用户确认" in row["refusals"][0], row)
 
     def test_nested_confirm_action_is_refused_and_partial_batch_still_runs(self):
-        target = self.root / "must-not-write"
+        # 「工作区外」要放在系统临时目录之外：那里按规则本来就可写。
+        target = Path.home() / ".aaa-delegation-test-must-not-write"
+        self.addCleanup(lambda: target.unlink(missing_ok=True))
         spec = bundle("guard", {"kind": "workflow", "steps": [{"kind": "agent", "name": "work", "ref": "member"}]},
                       member=actor(tools=["write_file"]))
         def model():
@@ -194,11 +417,79 @@ class DelegationTest(unittest.TestCase):
         emitter = Emitter(True)
         out = self.run_main(self.main([register(spec), delegate("missing", "guard")], {"worker": model}, "workspace-write"),
                             emitter=emitter)
-        self.assertEqual([row["status"] for row in out[-1]], ["error", "completed"])
-        self.assertIn("需要用户确认", out[-1][1]["refusals"][0])
+        self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["error", "completed"])
+        self.assertIn("可写范围之外", out[-1]["tasks"][1]["refusals"][0])
         self.assertFalse(target.exists())
-        self.assertEqual(emitter.asked, [])
+        # workspace-write 的 delegate_task 先批内授权一次。
+        self.assertEqual([name for name, _ in emitter.asked], ["delegate_task"])
 
+    def test_subagents_have_no_approval_channel(self):
+        """同步委派没有审批通道：读一律放行；工作区内放行；越界写与危险命令直接拒绝。"""
+        outside = Path.home() / ".aaa-delegation-test-outside.txt"
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        forced = "r" + "m"
+        serial = [0]
+
+        def script(mode, calls, tools):
+            serial[0] += 1
+            # 入口名每次不同：同一会话里重名注册会被拒绝，委派会悄悄用回第一次的定义。
+            name = f"actor{serial[0]}"
+            spec = bundle(name, actor(tools=tools))
+            model = FakeModel([*calls, text("worker done")])
+            models = {"worker": lambda: model}
+            emitter = Emitter(True)
+            out = self.run_main(self.main([register(spec), delegate(name)], models, mode), emitter=emitter)
+            self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["completed"], out[-1])
+            # 只有 workspace-write 的委派批需要用户授权一次。
+            self.assertEqual([name for name, _ in emitter.asked],
+                             ["delegate_task"] if mode == "workspace-write" else [])
+            # 子代理实际收到的工具结果：放行的动作必须真的执行了，而不是工具不存在或报错。
+            results = [str(m.content) for m in model.invocations[-1]["messages"] if m.role == "tool"]
+            self.assertEqual(len(results), len(calls), results)
+            return out[-1]["tasks"][0]["refusals"], out[-1]["changed_files"], results
+
+        import os
+        previous = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous)
+
+        READER = ["read_file"]
+        WRITER = ["write_file", "run_shell_command"]
+
+        # 读：workspace-write 下不限位置，且真的读到了内容。
+        # （read-only 档的文件工具根仍是启动目录，读工作区外由工具层拒绝，不在本规格内。）
+        refusals, _, results = script("workspace-write", [tool_call("read_file", {"path": "/etc/hosts"})], READER)
+        self.assertEqual(refusals, [])
+        self.assertIn("localhost", results[0])
+
+        # workspace-write：工作区内放行，改动进汇总。
+        refusals, changed, results = script(
+            "workspace-write", [tool_call("write_file", {"path": "inside.txt", "content": "x"})], WRITER)
+        self.assertEqual(refusals, [])
+        self.assertNotIn("Error", results[0])
+        self.assertEqual((self.root / "inside.txt").read_text(), "x")
+        self.assertEqual(changed, [str((self.root / "inside.txt").resolve())])
+        refusals, _, results = script("workspace-write", [tool_call("run_shell_command", {"args": ["git", "--version"]})], WRITER)
+        self.assertEqual(refusals, [])
+        self.assertIn("git version", results[0])
+
+        # workspace-write：越界写与危险命令直接拒绝，动作没有发生。
+        refusals, _, _ = script("workspace-write", [tool_call("write_file", {"path": str(outside), "content": "x"})], WRITER)
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("可写范围之外", refusals[0])
+        self.assertFalse(outside.exists())
+        refusals, _, results = script("workspace-write", [tool_call("run_shell_command", {"args": [forced, "-f", "x"]})], WRITER)
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("强制删除", refusals[0])
+        self.assertIn("强制删除", results[0])
+
+        # danger-full-access：写不拦，危险命令照样拒绝。
+        refusals, _, results = script("danger-full-access", [tool_call("run_shell_command", {"args": [forced, "-f", "x"]})], WRITER)
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("强制删除", results[0])
+        refusals, _, _ = script("danger-full-access", [tool_call("write_file", {"path": str(outside), "content": "x"})], WRITER)
+        self.assertEqual(refusals, [])
+        self.assertEqual(outside.read_text(), "x")
     def test_batch_cancellation_reaches_active_children_and_leaves_queue_unstarted(self):
         entered = Barrier(3)
         release = Event()
@@ -216,7 +507,7 @@ class DelegationTest(unittest.TestCase):
         catalog = SimpleNamespace(build=lambda *_: FakeModel([tool_call("probe"), text("child")]),
                                   resolve=lambda *_: Resolved(ref))
         main = Agent(model=FakeModel([register(spec), delegate("held", "held", "held"), text("parent")]), telemetry=False,
-                     tools=make_delegation_tools(self.registry, catalog, [ref], ref, lambda: [probe], self.settings))
+                     tools=make_delegation_tools(self.registry, catalog, [ref], ref, lambda changed=None: [probe], self.settings))
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(main.run, "begin", run_id="main-cancel")
             try:

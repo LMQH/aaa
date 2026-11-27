@@ -123,7 +123,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_approval_is_rejected_not_left_waiting(self):
         from aaa.cli.controller import Approval
-        request = Approval("write_file", {}, None, threading.Event())
+        request = Approval("write_file", {}, None, True, threading.Event())
         self.controller.deliver(-1, "approval", request)
         self.assertTrue(request.ready.is_set())
         self.assertFalse(request.answer)
@@ -162,7 +162,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.controller.start(lambda emitter, handle: (gate.wait(), {})[1])
         token = self.controller.token
         self.controller.token += 1
-        request = Approval("danger", {}, None, threading.Event())
+        request = Approval("danger", {}, None, True, threading.Event())
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.controller.deliver(token, "content", {"text": "stale"})
@@ -201,7 +201,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         from aaa.cli.controller import Approval
         gate = threading.Event()
         self.controller.start(lambda emitter, handle: (gate.wait(), {})[1])
-        request = Approval("shell", {}, None, threading.Event())
+        request = Approval("shell", {}, None, True, threading.Event())
         self.state.session_id = "s2"
         self.controller.deliver(self.controller.token, "approval", request, "s1")
         self.assertTrue(request.ready.is_set())

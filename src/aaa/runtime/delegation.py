@@ -1,8 +1,10 @@
 """Bind local delegation tools to a host's model and permission scope."""
 
 import logging
+import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import ContextVar
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
@@ -13,14 +15,37 @@ from agno.team import Team, TeamMode
 from agno.tools.function import Function
 from agno.workflow import Condition, Parallel, Step, Workflow
 
-from ..boundary.policy import REVIEW_FILE_TOOLS, needs_approval, signature
+from ..boundary.policy import (
+    JUDGE_ALLOW,
+    JUDGED_TOOLS,
+    MODE_READ,
+    MODE_WRITE,
+    judge,
+    signature,
+)
+from ..config.paths import LOG_DIR
 from ..model.catalog import Resolved
+from .delegation_live_log import create_live_transcripts
 from .delegation_registry import DelegationRegistry, encode, validate
 
 SAVE_TOOL = "save_delegation"
+DELEGATE_TOOL = "delegate_task"
+LOGS_ROOT = LOG_DIR
+
+# 批量质量门：批量派发在任何子任务创建之前拒绝占位任务、未展开的模板与过短的任务描述。
+# 只对两项及以上的批量生效；重复的任务描述有意放行（同一问题多解是合法用法）。
+_PLACEHOLDER_INPUT_RE = re.compile(r"^(todo|task\s*\d+)$", re.IGNORECASE)
+_TEMPLATE_MARKER_RE = re.compile(
+    r"<[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)+>"
+    r"|\{[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)+\}"
+)
+_MIN_BATCH_INPUT_CHARS = 8
+
 # Only the outer host's interactive HITL handler can grant a write for this run.
 save_approvals: ContextVar[dict[str, int] | None] = ContextVar("delegation_save_approvals", default=None)
 parent_run_id: ContextVar[str | None] = ContextVar("delegation_parent_run_id", default=None)
+# 委派确认概览的归属提示：(user_id, session_id)，由宿主在运行开始时设置。
+batch_owner: ContextVar[tuple[str, str] | None] = ContextVar("delegation_batch_owner", default=None)
 _logger = logging.getLogger(__name__)
 
 
@@ -35,14 +60,79 @@ def _functions(tools):
     )}
 
 
-def _rejection(name, strategy, reasons):
+def _validate_batch_tasks(tasks: list) -> str | None:
+    """批量质量门：返回拒绝理由，通过时返回 None。"""
+    if len(tasks) < 2:
+        return None
+    for index, task in enumerate(tasks):
+        text = str(task.get("input", "")).strip() if isinstance(task, dict) else ""
+        placeholder = _PLACEHOLDER_INPUT_RE.match(" ".join(text.lower().split()))
+        if placeholder:
+            return f"任务 {index} 的 input 是占位符（{text!r}），请换成具体、自足的子任务描述。"
+        marker = _TEMPLATE_MARKER_RE.search(text)
+        if marker:
+            return f"任务 {index} 的 input 含未展开的模板占位（{marker.group(0)!r}），请代入真实值。"
+        if len(text) < _MIN_BATCH_INPUT_CHARS:
+            return (f"任务 {index} 的 input 过短（{text!r}），请写明要让子任务做什么"
+                    f"（至少 {_MIN_BATCH_INPUT_CHARS} 个字符）。")
+    return None
+
+
+def _guard(name, mode, base, reasons):
+    """子任务工具的拦截钩子：同步委派没有审批通道，需要拦截的动作直接拒绝并把理由回填。"""
     def check(function_call, arguments):
-        if name in REVIEW_FILE_TOOLS or needs_approval(name, arguments, strategy):
-            reason = f"{name} 需要用户确认；子任务不执行该动作"
-            reasons.append(reason)
-            return reason
+        verdict, reason = judge(name, arguments, base, mode)
+        if verdict != JUDGE_ALLOW:
+            text = f"{name} 未执行（子任务没有审批通道）：{reason}"
+            reasons.append(text)
+            return text
         return function_call(**arguments)
     return check
+
+
+def _unavailable(name, reasons):
+    """非边界工具的旧语义：需要用户确认的第三方动作，子任务不执行。"""
+    def check(function_call, arguments):
+        reason = f"{name} 需要用户确认；子任务不执行该动作"
+        reasons.append(reason)
+        return reason
+    return check
+
+
+def _log_tool(name, writer):
+    """子任务工具的实时日志钩子：纯侧信道，只写日志文件，不碰消息内容。"""
+    def check(function_call, arguments):
+        if writer is None:
+            return function_call(**arguments)
+        writer.tool_call(name, arguments)
+        result = function_call(**arguments)
+        writer.tool_result(result)
+        return result
+    return check
+
+
+def _budgeted_summary(content: str, budget: int, spill: Path):
+    """单任务结果超出字符预算时按行对齐保留头 75% 尾 25%，全文落盘，给出回读路径。"""
+    if len(content) <= budget:
+        return {"content": content}
+    try:
+        spill.parent.mkdir(parents=True, exist_ok=True)
+        spill.write_text(content, encoding="utf-8")
+    except OSError:
+        spill = None
+    head_budget = int(budget * 0.75)
+    head, tail = content[:head_budget], content[-(budget - head_budget):]
+    cut = head.rfind("\n")
+    if cut > head_budget * 0.5:
+        head = head[:cut + 1]  # 保留到整行，连同换行
+    line_break = tail.find("\n")
+    if 0 <= line_break < len(tail) * 0.5:
+        tail = tail[line_break + 1:]
+    if head and tail and not head.endswith("\n"):
+        head = head[:budget - len(tail) - 1] + "\n"
+    footer = f"\n[结果超出 {budget} 字符预算，已截断"
+    footer += f"；全文见 {spill}，可用 read_file 回读]" if spill is not None else "]"
+    return {"content": head + tail + footer, "summary_spill": str(spill) if spill else None}
 
 
 def _condition(after, expected):
@@ -63,15 +153,17 @@ def _step_result(step):
     return result
 
 
-def _run_batch(tasks, parent_id, settings, prepare):
+def _run_batch(tasks, parent_id, settings, prepare, logs_root: Path):
     if not tasks:
         raise ValueError("tasks 不可为空")
     workers = int(settings.get("delegation.max_parallel"))
     timeout = float(settings.get("delegation.timeout"))
     poll = float(settings.get("delegation.cancel_poll"))
+    budget = int(settings.get("delegation.summary_max_chars"))
     results = [None] * len(tasks)
     queue = iter(enumerate(tasks))
     active = {}
+    directory, writers = create_live_transcripts(tasks, logs_root)
 
     def result(index, status, **extra):
         task = tasks[index]
@@ -79,15 +171,24 @@ def _run_batch(tasks, parent_id, settings, prepare):
                           "status": status, **extra}
 
     def execute(index, runnable, run_id, reasons):
+        writer = writers[index]
         if is_cancelled(parent_id):
             result(index, "not_started", reason="主会话已请求取消")
             return
         task = tasks[index]
+        if writer is not None:
+            writer.event("start", task["input"][:120])
         output = runnable.run(task["input"], run_id=run_id, session_id=run_id)
         content = output.content
+        if writer is not None:
+            writer.event("finish", str(content)[:200] if content is not None else "")
         extra = {"steps": [_step_result(step) for step in output.step_results]} if isinstance(runnable, Workflow) else {}
-        result(index, output.status.value.lower(), run_id=run_id,
-               content=str(content) if content is not None else None, refusals=list(dict.fromkeys(reasons)), **extra)
+        entry = _budgeted_summary(str(content) if content is not None else "", budget,
+                                  directory / f"task-{index}.summary.md")
+        if entry.get("summary_spill"):
+            extra["summary_spill"] = entry["summary_spill"]
+        result(index, output.status.value.lower(), run_id=run_id, content=entry["content"],
+               refusals=list(dict.fromkeys(reasons)), **extra)
 
     try:
         with ThreadPoolExecutor(max_workers=min(workers, len(tasks)), thread_name_prefix="aaa-delegate") as pool:
@@ -103,7 +204,7 @@ def _run_batch(tasks, parent_id, settings, prepare):
                                 or not isinstance(task["input"], str)):
                             raise ValueError("每项须包含 ref 与文本 input")
                         reasons = []
-                        runnable = prepare(task["ref"], reasons)
+                        runnable = prepare(task["ref"], reasons, writers[index])
                         run_id = uuid4().hex
                         future = pool.submit(execute, index, runnable, run_id, reasons)
                         active[future] = (index, runnable, run_id, monotonic() + timeout, None)
@@ -142,10 +243,16 @@ def _run_batch(tasks, parent_id, settings, prepare):
                 _logger.warning("中断补发取消失败：%s", run_id)
             result(index, "cancelled", run_id=run_id, stop_requested="interrupted")
         raise
+    for index, row in enumerate(results):
+        if row is not None and writers[index] is not None:
+            row["live_log"] = str(writers[index].path)
     return results
 
 
-def make_delegation_tools(registry: DelegationRegistry, catalog, models, default_model, build_tools, settings):
+def make_delegation_tools(
+    registry: DelegationRegistry, catalog, models, default_model, build_tools, settings,
+    mode: str = MODE_READ, base=None,
+):
     def model_ref(spec):
         if "model" not in spec:
             return default_model
@@ -162,10 +269,9 @@ def make_delegation_tools(registry: DelegationRegistry, catalog, models, default
         if unknown:
             raise ValueError(f"委派工具不可用：{', '.join(sorted(unknown))}")
 
-    def prepare(owner, ref, reasons):
+    def prepare(owner, ref, reasons, changed, writer=None):
         bundle = registry.resolve(owner, ref)
         public = validate(bundle, registry.public, check_actor)
-        strategy = settings.get("boundary.command_approval")
 
         def build(package, name):
             spec = package["definitions"][name]
@@ -193,12 +299,19 @@ def make_delegation_tools(registry: DelegationRegistry, catalog, models, default
             selection = model_ref(spec)
             tools = []
             if selected := spec.get("tools"):
-                available = _functions(build_tools())
+                available = _functions(build_tools(changed=changed))
                 for tool_name in dict.fromkeys(selected):
                     fn = available[tool_name]
-                    if fn.requires_confirmation:
+                    hooks = fn.tool_hooks or ()
+                    if tool_name in JUDGED_TOOLS:
+                        # 写类与命令类沿用主会话的判定；子任务没有审批通道，需拦截的直接拒绝。
                         fn.requires_confirmation = False
-                        fn.tool_hooks = [_rejection(tool_name, strategy, reasons), *(fn.tool_hooks or ())]
+                        hooks = [_guard(tool_name, mode, base, reasons), *hooks]
+                    elif fn.requires_confirmation:
+                        fn.requires_confirmation = False
+                        hooks = [_unavailable(tool_name, reasons), *hooks]
+                    # 实时日志挂在拦截之外一层：被拒绝的调用同样留下记录。
+                    fn.tool_hooks = [_log_tool(tool_name, writer), *hooks]
                     tools.append(fn)
             options = dict(name=name, model=catalog.build(selection.provider, selection.model_id),
                            tools=tools, instructions=spec["instructions"], telemetry=False)
@@ -230,11 +343,30 @@ def make_delegation_tools(registry: DelegationRegistry, catalog, models, default
                        "models": [ref.display for ref in models], "tools": sorted(names)})
 
     def delegate_task(tasks: list[dict], run_context: RunContext) -> str:
-        """Synchronously run registered entries. Each task supplies {ref, input}; input is text. Results retain input order, even on partial failure."""
+        """Synchronously run registered entries. Each task supplies {ref, input}; input is text. Results retain input order, even on partial failure. changed_files lists workspace files the batch actually modified; live_logs lists per-task transcript paths, in input order, for reading while the batch runs."""
         owner = _owner(run_context)
+        if not isinstance(tasks, list) or not tasks:
+            return encode({"error": "tasks 必须是非空数组"})
+        gate = _validate_batch_tasks(tasks)
+        if gate:
+            return encode({"error": f"批量派发被质量门拒绝：{gate}"})
+        changed: set[str] = set() if mode == MODE_WRITE else None
         try:
-            return encode(_run_batch(tasks, parent_run_id.get() or run_context.run_id, settings,
-                                     lambda ref, reasons: prepare(owner, ref, reasons)))
+            # 结果保持「任务行」语义；批级字段（改动汇总/批摘要/实时日志）挂在外层，不挤进行行。
+            results = _run_batch(
+                tasks, parent_run_id.get() or run_context.run_id, settings,
+                lambda ref, reasons, writer: prepare(owner, ref, reasons, changed, writer),
+                logs_root=LOGS_ROOT,
+            )
+            payload = {
+                "tasks": results,
+                "changed_files": sorted(changed) if changed else [],
+                "batch_summary": describe_batch(registry, tasks).splitlines()[0],
+            }
+            live_logs = [row["live_log"] for row in results if row and row.get("live_log")]
+            if live_logs:
+                payload["live_logs"] = live_logs
+            return encode(payload)
         except Exception:
             _logger.exception("delegate_task 批次失败")
             return encode({"error": "委派批次执行失败；详见本地日志"})
@@ -254,4 +386,41 @@ def make_delegation_tools(registry: DelegationRegistry, catalog, models, default
 
     save = Function.from_callable(save_delegation)
     save.requires_confirmation = True
-    return [register_delegation, list_delegations, delegate_task, save]
+    delegate_fn = Function.from_callable(delegate_task)
+    # workspace-write 的批内授权：每次 delegate_task 暂停一次，批准即本批有效。
+    delegate_fn.requires_confirmation = mode == MODE_WRITE
+    # Agno Function 是 pydantic 模型，非字段属性必须走 object.__setattr__。
+    object.__setattr__(delegate_fn, "batch_describer", _make_describer(registry))
+    return [register_delegation, list_delegations, delegate_fn, save]
+
+
+def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) -> str:
+    """委派确认概览：入口名、任务数、声明的工具名与每任务输入的有限摘录。"""
+    owner = batch_owner.get()
+    limit = 240 if detail else 80
+    lines = [f"共 {len(tasks)} 个子任务；批准后本批子代理按主会话的拦截规则执行，需要拦截的动作直接拒绝"]
+    for item in tasks:
+        item = item if isinstance(item, dict) else {}
+        ref = str(item.get("ref") or "?")
+        text = str(item.get("input") or "")
+        entry, tools = ref, []
+        if owner is not None:
+            try:
+                bundle = registry.resolve(owner, ref)
+                entry = getattr(bundle, "entry", ref) or ref
+                defs = bundle.get("definitions") or {} if hasattr(bundle, "get") else {}
+                for spec in defs.values():
+                    tools.extend(spec.get("tools") or ())
+            except Exception:
+                pass
+        declared = "、".join(sorted(set(tools))) or "无工具声明"
+        ellipsis = "…" if len(text) > limit else ""
+        lines.append(f"- {entry}：{declared}；输入：{text[:limit]}{ellipsis}")
+    return "\n".join(lines)
+
+
+def _make_describer(registry: DelegationRegistry):
+    def describe(args, detail: bool = False) -> str:
+        tasks = (args or {}).get("tasks") or []
+        return describe_batch(registry, tasks, detail)
+    return describe

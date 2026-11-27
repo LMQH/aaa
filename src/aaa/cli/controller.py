@@ -13,12 +13,12 @@ from .ui import GLYPH
 
 logger = logging.getLogger(__name__)
 
-
 @dataclass
 class Approval:
     name: str
     args: object
-    diff: Optional[str]
+    description: Optional[str]
+    allow_always: bool
     ready: threading.Event
     answer: bool = False
 
@@ -50,8 +50,8 @@ class InteractiveEmitter:
     def event(self, kind, **data):
         self.loop.call_soon_threadsafe(self.deliver, self.token, kind, data, self.session_id)
 
-    def ask_approval(self, name, args, diff=None):
-        request = Approval(name, args, diff, threading.Event())
+    def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
+        request = Approval(name, args, description, allow_always, threading.Event())
         try:
             self.loop.call_soon_threadsafe(self.deliver, self.token, "approval", request, self.session_id)
         except RuntimeError:
@@ -183,11 +183,11 @@ class Controller:
                 return
             try:
                 if self.render is not None:
-                    self.render.preview_approval(data.name, data.args, data.diff)
+                    self.render.preview_approval(data.name, data.args, data.description)
                     print("审批待处理：↑↓ 选择，Enter 确认，Esc 拒绝。")
                 else:
-                    if data.diff is not None:
-                        print(f"{GLYPH['dot']} 改动预览\n{data.diff}")
+                    if data.description:
+                        print(f"{GLYPH['dot']} 批次概览\n{data.description}")
                     detail = json.dumps(data.args, ensure_ascii=False, default=str) if data.args is not None else ""
                     print(f"? {data.name} {detail}\n审批待处理：↑↓ 选择，Enter 确认，Esc 拒绝。")
                 self.approval = data
@@ -198,7 +198,6 @@ class Controller:
                 self.approval = None
                 self.phase = "running"
                 data.ready.set()
-            return
         elif kind == "close":
             if self.render is not None:
                 self.render.close()

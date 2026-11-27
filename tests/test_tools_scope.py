@@ -56,6 +56,20 @@ class ToolScopeTests(unittest.TestCase):
         self.assertIn("app.py", listing)
         self.assertIn("notes.txt", listing)
 
+    def test_full_access_reaches_workspace_top_readonly_subdirs(self):
+        # 完全访问档不该比 workspace-write 更严：工作区顶层的只读子目录可读可写；嵌套的照常排除。
+        (self.root / ".git").mkdir()
+        (self.root / ".git" / "config").write_text("orig\n", encoding="utf-8")
+        (self.root / "sub" / ".git").mkdir()
+        (self.root / "sub" / ".git" / "inner").write_text("inner\n", encoding="utf-8")
+        tools = self.tools(MODE_FULL)
+        self.assertIn("orig", tools["read_file"](path=".git/config"))
+        written = tools["write_file"](path=".git/config", content="hacked\n")
+        self.assertFalse(written.startswith("Error"), written)
+        self.assertEqual("hacked\n", (self.root / ".git" / "config").read_text(encoding="utf-8"))
+        nested = tools["read_file"](path="sub/.git/inner")
+        self.assertTrue(nested.startswith("Error:"), nested)
+
     def test_grep_skips_excluded_paths_in_every_mode(self):
         for mode in (MODE_READ, MODE_FULL):
             with self.subTest(mode=mode):
@@ -119,10 +133,57 @@ class ToolScopeTests(unittest.TestCase):
             self.assertEqual(out.splitlines(), ["app.py"])
         deep = tools["find"]("**/*.py", path="sub")
         self.assertEqual(deep.splitlines(), ["sub/deep.py"])
-        # 只读：find 不在任何确认名单里。
-        from aaa.boundary.policy import confirm_tools
-        for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
-            self.assertNotIn("find", confirm_tools(mode))
+
+    def test_find_skips_excluded_paths(self):
+        out = self.tools(MODE_READ)["find"]("*")
+        names = {line.rstrip("/") for line in out.splitlines()}
+        self.assertIn("app.py", names)
+        self.assertIn(".env.example", names)  # 豁免项照常可见
+        self.assertNotIn(".env", names)
+        self.assertNotIn("node_modules", names)
+
+    def test_find_refuses_excluded_start(self):
+        out = self.tools(MODE_READ)["find"]("*", path=".env")
+        self.assertTrue(out.startswith("Error:"), out)
+        self.assertIn("excluded", out)
+
+    def test_file_tools_reach_outside_the_workspace_in_workspace_write(self):
+        # 读与检索不受工作区根约束；写能不能落到工作区外由决议处判定（见 test_units 的拦截用例），
+        # 工具层不再按工作区根硬拒。
+        outside = Path(tempfile.mkdtemp(prefix="aaa-outside-"))
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        (outside / "hosts.txt").write_text("localhost\n", encoding="utf-8")
+        tools = self.tools(MODE_WRITE)
+        self.assertIn("localhost", tools["read_file"](path=str(outside / "hosts.txt")))
+        listing = json.loads(tools["list_files"](str(outside)))["files"]
+        self.assertTrue([entry["path"] for entry in listing][0].endswith("hosts.txt"), listing)
+        self.assertIn("localhost", tools["grep"]("localhost", path=str(outside)))
+        self.assertTrue(tools["find"]("*.txt", path=str(outside)).strip().endswith("hosts.txt"))
+
+    def test_excluded_paths_stay_excluded_in_workspace_write(self):
+        # 放开工作区根不等于放开排除规则：环境与密钥文件、私钥、嵌套或工作区外的版本库照常拒绝读写。
+        (self.root / ".git").mkdir()
+        (self.root / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+        (self.root / ".agents").mkdir()
+        (self.root / ".agents" / "x.md").write_text("agent doc\n", encoding="utf-8")
+        (self.root / "sub" / ".git").mkdir()
+        (self.root / "sub" / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+        (self.root / "server.pem").write_text("KEY\n", encoding="utf-8")
+        outside = Path(tempfile.mkdtemp(prefix="aaa-outside-"))
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        (outside / ".git").mkdir()
+        (outside / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+        tools = self.tools(MODE_WRITE)
+        for path in (".env", "server.pem", "sub/.git/config", str(outside / ".git" / "config")):
+            with self.subTest(path=path):
+                for out in (tools["read_file"](path=path), tools["write_file"](path=path, content="x")):
+                    self.assertTrue(str(out).startswith("Error:"), out)
+                    self.assertIn("excluded", str(out))
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), f"{TOKEN}=secret\n")
+        self.assertEqual((self.root / "server.pem").read_text(encoding="utf-8"), "KEY\n")
+        # 工作区顶层的只读子目录可读；写入由决议处转审批（见 test_units 的拦截用例）。
+        self.assertIn("agent doc", tools["read_file"](path=".agents/x.md"))
+        self.assertIn("[core]", tools["read_file"](path=".git/config"))
 
     def test_listed_paths_read_back_in_full_access(self):
         tools = self.tools(MODE_FULL)

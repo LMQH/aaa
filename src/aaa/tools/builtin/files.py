@@ -1,6 +1,10 @@
 """文件与检索类工具：在 Agno Workspace 上加 aaa 的路径与检索语义，按能力清单装配。
 
-能力名（read / list / write / edit / move / delete / grep）由 `boundary.policy` 决定。
+能力名（read / list / write / edit / move / delete）由 `boundary.policy` 决定。
+工具层不判权限：`workspace-write` 下文件工具的根放开到文件系统根，能不能写由宿主在
+工具调用前的暂停处判定；排除规则（环境与密钥文件、私钥、凭据目录等）照常生效。
+写路径挂 per-file 串行队列：按 realpath 为键锁同一文件，不同文件并行——委派批内多个
+子代理并行写时，交错写同一文件由队列串行化。shell 改文件绕过队列，属固有边界，不治理。
 """
 
 import fnmatch
@@ -8,8 +12,10 @@ import json
 import os
 import re
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Collection, Dict, Iterator, List, Optional
+from threading import Lock
+from typing import Collection, Dict, Iterator, List, Optional, Set
 
 from agno.tools.workspace import Workspace
 
@@ -21,6 +27,19 @@ FILE_CAPS = {"max_file_lines": 2_000, "max_file_length": 200_000}
 GREP_TIMEOUT_SECONDS = 30
 GREP_MAX_FILE_BYTES = 1_000_000
 GREP_SNIFF_BYTES = 8_192
+
+# per-file 变更队列：realpath → 锁。登记项只增不减，进程生命周期内有限。
+_MUTATION_GUARD = Lock()
+_FILE_LOCKS: Dict[str, Lock] = {}
+
+
+@contextmanager
+def _mutation_queue(key: str):
+    """同一 realpath 的写操作串行化；不同文件互不等待。"""
+    with _MUTATION_GUARD:
+        lock = _FILE_LOCKS.setdefault(key, Lock())
+    with lock:
+        yield
 
 
 def _read_text(file: Path) -> Optional[List[str]]:
@@ -38,18 +57,36 @@ def _read_text(file: Path) -> Optional[List[str]]:
 
 
 class WorkspaceTools(Workspace):
-    """Agno Workspace 加两处 aaa 语义：相对路径按启动目录解析；grep 与文件工具共用排除规则。
+    """Agno Workspace 加三处 aaa 语义：相对路径按启动目录解析；grep/find 与文件工具共用
+    遍历剪枝；`unrestricted` 时读写不受工作区根限制。
 
-    依赖 Agno Workspace 的 `_resolve` 与 `_is_excluded`；Agno 升级时由 `tests/test_tools_scope.py` 拦截变化。
+    依赖 Agno 的 `_is_excluded` 与 `_hidden`；Agno 升级时由 `tests/test_tools_scope.py`
+    拦截变化。
     """
 
-    def __init__(self, root: Path, base: Path, grep: bool = False, **kwargs) -> None:
+    def __init__(self, root: Path, base: Path, grep: bool = False, find: bool = False,
+                 changed: Optional[Set[str]] = None, unrestricted: bool = False,
+                 readonly_dirs: Collection[str] = (), **kwargs) -> None:
         self.base = Path(base).resolve()
+        self.changed = changed  # 批内共享收集器：写/编辑/移动成功的 realpath
+        self.unrestricted = unrestricted
+        # 工作区顶层的只读子目录：可读，写入由宿主在调用前的暂停处判定。
+        self.readonly_dirs = {str(name).casefold() for name in readonly_dirs}
         super().__init__(root=root, **kwargs)
         if grep:
             self.register(self.grep)
+        if find:
+            self.register(self.find)
 
     def _resolve(self, path: str, what: str = "path"):
+        if self.unrestricted:
+            # 读不限位置；写能否执行由宿主在调用前的暂停处判定。排除规则照常生效，只有
+            # 工作区顶层的只读子目录例外。相对路径按启动目录，不展开 `~`，与判定一致。
+            candidate = Path(path)
+            if not candidate.is_absolute():
+                candidate = self.base / candidate
+            resolved = candidate.resolve()
+            return self._excluded(resolved, what, path), resolved
         # 根不是启动目录时（danger-full-access 的根是 /），相对路径仍按启动目录解析。
         if not Path(path).is_absolute() and self.root != self.base:
             path = str(self.base / path)
@@ -63,8 +100,102 @@ class WorkspaceTools(Workspace):
             except ValueError:
                 if os.name != "nt":
                     return f"Error: {what} escapes workspace root", resolved
-                return None, resolved  # 其他盘符也属于全盘范围
+                # 其他盘符也属于全盘范围，但排除规则照常生效。
+                anchor = Path(resolved.anchor)
+                if any(self._component_excluded(part) for part in resolved.relative_to(anchor).parts):
+                    return f"Error: {what} is excluded from this workspace: {path}", resolved
+                return None, resolved
         return super()._resolve(path, what)
+
+    def _excluded(self, resolved: Path, what: str, path: str) -> Optional[str]:
+        """`unrestricted` 下的排除规则：工作区外与嵌套的子目录按完整清单，工作区顶层的只读子目录放行。"""
+        try:
+            inside = resolved.relative_to(self.base).parts
+            outside = ()
+        except ValueError:
+            inside, outside = (), resolved.parts[1:]
+        for part in outside:
+            if self._component_excluded(part):
+                return f"Error: {what} is excluded from this workspace: {path}"
+        for index, part in enumerate(inside):
+            if self._component_excluded(part) and not (index == 0 and part.casefold() in self.readonly_dirs):
+                return f"Error: {what} is excluded from this workspace: {path}"
+        return None
+
+    def _mutation(self, path: str):
+        """解析路径并返回 (队列键, 错误文本)；解析失败时键为 None。"""
+        error, target = self._resolve(path)
+        if error:
+            return None, error
+        return str(Path(target).resolve()), None
+
+    def _record(self, key: Optional[str], result: str) -> str:
+        if self.changed is not None and key and not str(result).startswith("Error"):
+            self.changed.add(key)
+        return result
+
+    def write_file(self, path: str, content: str, overwrite: bool = True, encoding: str = "utf-8") -> str:
+        """Write a file to the workspace, creating parent directories if needed.
+
+        Args:
+            path: File path relative to the workspace root.
+            content: Full text content to write.
+            overwrite: Overwrite the file if it already exists (default True).
+            encoding: Text encoding used when writing (default utf-8).
+        """
+        key, error = self._mutation(path)
+        if error:
+            return error
+        with _mutation_queue(key):
+            result = super().write_file(path, content, overwrite=overwrite, encoding=encoding)
+        return self._record(key, result)
+
+    def edit_file(
+        self,
+        path: str,
+        old_str: str,
+        new_str: str,
+        replace_all: bool = False,
+        encoding: str = "utf-8",
+    ) -> str:
+        """Edit a file by replacing an exact occurrence of old_str with new_str.
+
+        Args:
+            path: File path relative to the workspace root.
+            old_str: Exact text to replace.
+            new_str: Replacement text.
+            replace_all: Replace every occurrence instead of only the first (default False).
+            encoding: Text encoding used when reading and writing (default utf-8).
+        """
+        key, error = self._mutation(path)
+        if error:
+            return error
+        with _mutation_queue(key):
+            result = super().edit_file(
+                path, old_str, new_str, replace_all=replace_all, encoding=encoding,
+            )
+        return self._record(key, result)
+
+    def move_file(self, src: str, dst: str, overwrite: bool = False) -> str:
+        """Move or rename a file within the workspace.
+
+        Args:
+            src: Source file path relative to the workspace root.
+            dst: Destination file path relative to the workspace root.
+            overwrite: Overwrite the destination if it exists (default False).
+        """
+        src_key, src_error = self._mutation(src)
+        dst_key, dst_error = self._mutation(dst)
+        if src_error:
+            return src_error
+        if dst_error:
+            return dst_error
+        with ExitStack() as locks:
+            for key in sorted({src_key, dst_key}):
+                locks.enter_context(_mutation_queue(key))
+            result = super().move_file(src, dst, overwrite=overwrite)
+        self._record(src_key, result)
+        return self._record(dst_key, result)
 
     def _display(self, file: Path) -> str:
         try:
@@ -98,6 +229,48 @@ class WorkspaceTools(Workspace):
         for entry in listing.get("files", []):
             entry["path"] = self._display(self.root / entry["path"])
         return json.dumps(listing, indent=2)
+
+    def find(self, pattern: str, path: Optional[str] = None, limit: int = 500) -> str:
+        """Find files by glob pattern; excluded paths are skipped.
+
+        Args:
+            pattern: Glob pattern to match, e.g. '*.py' or '**/*.json'.
+            path: Directory to search in (default: the directory aaa was started in).
+            limit: Maximum number of results (default 500).
+        """
+        if not pattern:
+            return "Error: Pattern cannot be empty"
+        if ".." in Path(pattern).parts:
+            return "Error: parent traversal is not allowed in the pattern"
+        if path:
+            error, directory = self._resolve(path)
+            if error:
+                return error
+        else:
+            directory = self.base
+        if not directory.exists():
+            return f"Error: Path not found: {path or '.'}"
+        if not directory.is_dir():
+            return f"Error: Not a directory: {path}"
+        limit = max(1, int(limit or 500))
+        matches: List[str] = []
+        for match in sorted(directory.glob(pattern)):
+            if match.is_symlink() or not match.exists():
+                continue
+            try:
+                if self._hidden(match):
+                    continue
+            except (OSError, ValueError):
+                continue
+            matches.append(self._display(match) + ("/" if match.is_dir() else ""))
+            if len(matches) >= limit:
+                break
+        if not matches:
+            return f"No files found matching pattern: {pattern}"
+        result = "\n".join(sorted(matches))
+        if len(matches) >= limit:
+            result += f"\n[Results limited to {limit} entries]"
+        return result
 
     def _searchable(self, directory: Path, include: Optional[str]) -> Iterator[Path]:
         """逐个产出目录下可检索的文件：跳过被排除的路径与符号链接，可按文件名过滤。
@@ -177,24 +350,27 @@ def workspace_tool(
     root: Path,
     capabilities: Collection[str],
     file_caps: Optional[Dict[str, int]] = None,
-    confirm: Collection[str] = (),
     base: Optional[Path] = None,
+    changed: Optional[Set[str]] = None,
+    unrestricted: bool = False,
+    readonly_dirs: Collection[str] = (),
 ) -> WorkspaceTools:
     """按能力清单装配文件与检索工具；未允许的能力不会出现在 schema 里。
 
-    `root` 是文件工具的边界，`base` 是相对路径与 grep 的默认起点（启动目录）。
-    `confirm` 是需要人工确认的能力别名（write/edit/move），Agno 据此在执行前
-    暂停等 HITL；diff 的计算与询问在 cli 侧。
+    `root` 是文件工具的根，`base` 是相对路径与 grep 的默认起点（启动目录）。
+    `unrestricted` 为真时读写不受工作区根限制（能否写入由宿主在暂停处判定），
+    `readonly_dirs` 是此时仍可读的工作区顶层只读子目录。
+    `changed` 是批内共享的改动收集器。
     """
     allowed = [name for name in FILE_TOOLS if name in capabilities]
-    confirmed = [name for name in ("write", "edit", "move") if name in confirm]
-    # Workspace 要求 allowed 与 confirm 互斥：进确认名单的不再自动放行。
-    allowed = [name for name in allowed if name not in confirmed]
     return WorkspaceTools(
         root=root,
         base=base if base is not None else root,
         allowed=allowed,
-        confirm=confirmed,
         grep="grep" in capabilities,
+        find="find" in capabilities,
+        changed=changed,
+        unrestricted=unrestricted,
+        readonly_dirs=readonly_dirs,
         **(file_caps or FILE_CAPS),
     )

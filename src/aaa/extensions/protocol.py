@@ -2,7 +2,7 @@
 
 扩展只看到这一层；aaa 负责把它翻译到装配点（Agno 公开接口 + aaa 自有层）。
 工具注册必须声明能力名与确认规则，经 `boundary` 进入权限模型；名字加
-`ext_` 前缀进入外部信任面（每次询问、审批策略不自动放行）。
+`ext_` 前缀进入外部信任面（带确认标记的调用一律询问，没有策略会让它自动放行）。
 """
 
 import logging
@@ -26,7 +26,7 @@ EVENTS = (
     "compaction.done",
 )
 
-# "always" 恒进入审批循环（最终是否询问由当前审批策略判定）；"mode" 跟随当前模式的确认名单。
+# "always" 任何模式下每次询问；"mode" 只在 workspace-write 询问。两者都可选「本会话总是允许」。
 ConfirmRule = Literal["always", "mode"]
 
 
@@ -147,9 +147,8 @@ class ExtensionContext:
         - `capability`：boundary 能力名（`read`/`write`/`shell`…）时跟随该能力
           在各权限模式的存在性；自定义名（建议 `ext/<扩展名>/<工具>`）默认
           `workspace-write` 以上可得，`read_safe=True` 才全模式可得。
-        - `confirm`：`always` 恒进入审批循环，最终是否询问由当前审批策略判定；
-          `mode` 跟随当前模式的确认名单（read-only 与 danger-full-access 不问，
-          workspace-write 询问）。
+        - `confirm`：`always` 在任何模式下每次询问；`mode` 只在 `workspace-write`
+          询问（read-only 与 danger-full-access 不问）。
         """
         spec = ToolSpec(
             owner=self.name, fn=fn, name=f"ext_{self.name}_{name}",

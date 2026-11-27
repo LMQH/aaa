@@ -1,0 +1,592 @@
+"""危险命令清单：规则与穿透口径取自 `openai/codex` 的 `shell-command/src/command_safety`。
+
+POSIX 上只有一条实质规则——`rm` 带 force 选项；其余规则只用于穿透包装（`sudo`、`env`、
+`trap`、`sh -c`），防止包装后把它藏起来。Windows 另有一份清单：强制删除类与拉起外部程序类。
+
+判定只用来**发现**危险命令，不用来证明命令安全：解析不了的形态不触发拦截，交给调用方按
+「未命中」放行。脚本解析使用 tree-sitter 的 bash 语法，不手写解析器。
+"""
+
+import json
+import os
+import re
+import shlex
+import subprocess
+from typing import Callable, List, Optional, Sequence
+from urllib.parse import urlsplit
+
+MAX_WRAPPER_DEPTH = 8
+
+FORCED_RM = "强制删除（rm 带强制选项）"
+WINDOWS_DANGEROUS = "Windows 危险命令（强制删除或拉起外部程序）"
+
+_SHELL_TYPES = {"sh": "sh", "bash": "bash", "zsh": "zsh"}
+# 解释器选项里带着值的几个：它们的值是下一个 argv，不能当成脚本。
+_OPTIONS_WITH_VALUE = frozenset({"-o", "-O", "--rcfile", "--init-file"})
+# 裸词里出现这些字符即可能触发展开或转义，不作字面量。
+_DYNAMIC_CHARS = set("{}*?[]\\~^#$`")
+
+
+# ---------------------------------------------------------------------------
+# POSIX：rm -f 与四种包装的穿透
+# ---------------------------------------------------------------------------
+
+def _executable_name(raw: str) -> Optional[str]:
+    """可执行名：路径最后一段；Windows 下再去盘符、可执行后缀并转小写。"""
+    if os.name == "nt":
+        name = re.split(r"[/\\]", raw)[-1]
+        if not name:
+            return None
+        if len(name) >= 2 and name[1] == ":" and name[0].isascii() and name[0].isalpha():
+            name = name[2:]
+        name = name.lower()
+        for suffix in (".exe", ".cmd", ".bat", ".com"):
+            if name.endswith(suffix):
+                return name[: -len(suffix)]
+        return name or None
+    return raw.rsplit("/", 1)[-1] or None
+
+
+def _rm_has_force(args: Sequence[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            break
+        if arg == "--force":
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
+            return True
+    return False
+
+
+def _after_env_prefix(command: Sequence[str]) -> List[str]:
+    index = 1
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            index += 1
+            break
+        name, sep, _ = argument.partition("=")
+        if argument in ("-i", "--ignore-environment") or (sep and name and not name.startswith("-")):
+            index += 1
+            continue
+        break
+    return list(command[index:])
+
+
+def _match(command: Sequence[str], depth: int) -> Optional[str]:
+    if depth > MAX_WRAPPER_DEPTH:
+        return "命令包装嵌套超过 8 层"
+    if not command:
+        return None
+
+    name = _executable_name(command[0])
+    if name == "rm" and _rm_has_force(command[1:]):
+        return FORCED_RM
+    if name == "sudo":
+        return _match(command[1:], depth + 1)
+    if name == "env":
+        return _match(_after_env_prefix(command), depth + 1)
+    if name == "trap":
+        action_index = 2 if len(command) > 1 and command[1] == "--" else 1
+        action = command[action_index] if action_index < len(command) else None
+        if action is not None and not action.startswith("-"):
+            return _match(["sh", "-c", action], depth + 1)
+        return None
+
+    # `sh -c "..."`：解析脚本里的字面命令，逐条递归。
+    for literal in _shell_literal_commands(command) or ():
+        found = _match(literal, depth + 1)
+        if found:
+            return found
+
+    if os.name == "nt" and _windows_dangerous(command):
+        return WINDOWS_DANGEROUS
+    return None
+
+
+def dangerous_command(command: Sequence[str]) -> Optional[str]:
+    """命令是否命中危险清单：返回理由，未命中返回 None。`command` 是分词后的 argv。"""
+    return _match([str(part) for part in command], 0)
+
+
+# ---------------------------------------------------------------------------
+# sh -c "..." 的字面命令提取（tree-sitter）
+# ---------------------------------------------------------------------------
+
+_parser = None
+
+
+def _bash_parser():
+    global _parser
+    if _parser is None:
+        import tree_sitter_bash
+        from tree_sitter import Language, Parser
+
+        _parser = Parser(Language(tree_sitter_bash.language()))
+    return _parser
+
+
+def _shell_type(shell: str) -> Optional[str]:
+    if shell in _SHELL_TYPES:
+        return _SHELL_TYPES[shell]
+    stem, dot, ext = shell.rpartition(".")
+    if dot and stem and stem != shell:
+        return _SHELL_TYPES.get(stem)
+    return None
+
+
+def _shell_script(command: Sequence[str]) -> Optional[str]:
+    """`sh|bash|zsh` 以 `-c` 执行的脚本文本；不是这种调用时返回 None。
+
+    `-c` 的含义是「第一个非选项参数是命令串」：它可以合并进短选项（`-xc`、`-lc`），
+    前后可以有别的选项，解释器也可以按路径调用；脚本之后的参数是 `$0`、`$1`…，不影响识别。
+    """
+    if not command or _shell_type(_executable_name(command[0]) or "") is None:
+        return None
+    index, takes_script = 1, False
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            index += 1
+            break
+        if not argument.startswith("-") or argument == "-":
+            break
+        takes_script = takes_script or (not argument.startswith("--") and "c" in argument[1:])
+        index += 2 if argument in _OPTIONS_WITH_VALUE else 1
+    return command[index] if takes_script and index < len(command) else None
+
+
+def _shell_literal_commands(command: Sequence[str]) -> Optional[List[List[str]]]:
+    """`sh|bash|zsh … -c "<脚本>" …` 里每条命令的静态词；动态词与重定向被忽略。
+
+    不是以 `-c` 执行脚本的调用，或脚本有语法错误时返回 None。
+    """
+    script = _shell_script(command)
+    if script is None:
+        return None
+    source = script.encode("utf-8")
+    root = _bash_parser().parse(source).root_node
+    if root.has_error:
+        return None
+
+    commands: List[List[str]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "command":
+            literal = _literal_command(node, source)
+            if literal is not None:
+                commands.append(literal)
+        for child in node.named_children:
+            stack.append(child)
+    return commands
+
+
+def _literal_command(node, source: bytes) -> Optional[List[str]]:
+    """一条命令的静态词。命令名不是字面量时整条放弃；其后的参数解析不出字面量的被跳过。"""
+    words: List[str] = []
+    named = False
+    for child in node.named_children:
+        if child.type == "command_name":
+            name = _literal_word(child.named_children[0], source) if child.named_children else None
+            if name is None:
+                return None
+            words.append(name)
+            named = True
+        elif named:
+            word = _literal_word(child, source)
+            if word is not None:
+                words.append(word)
+    return words if named else None
+
+
+def _literal_word(node, source: bytes) -> Optional[str]:
+    if node is None:
+        return None
+    kind = node.type
+    text = source[node.start_byte:node.end_byte].decode("utf-8", "replace")
+    if kind in ("word", "number"):
+        if node.named_children or not text:
+            return None
+        if text.startswith("=") or any(ch in _DYNAMIC_CHARS for ch in text):
+            return None
+        return text
+    if kind == "raw_string":
+        return text[1:-1] if len(text) >= 2 and text.startswith("'") and text.endswith("'") else None
+    if kind == "string":
+        if any(child.type != "string_content" for child in node.named_children):
+            return None
+        if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+            return None
+        body = text[1:-1]
+        # 双引号内仍会移除转义，只接受写法本身就是字面量的内容。
+        for escaped in ("\\$", "\\`", '\\"', "\\\\", "\\\n"):
+            if escaped in body:
+                return None
+        return body
+    if kind == "concatenation":
+        parts = [_literal_word(child, source) for child in node.named_children]
+        if any(part is None for part in parts):
+            return None
+        joined = "".join(parts)
+        return joined or None
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Windows：PowerShell 与 CMD 的强制删除、拉起外部程序
+# ---------------------------------------------------------------------------
+
+_BROWSERS = {"chrome", "chrome.exe", "msedge", "msedge.exe", "firefox", "firefox.exe",
+             "iexplore", "iexplore.exe"}
+_POWERSHELL_EXES = {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+_URL_TOKEN = re.compile(r"""^[ "'(\s]*([^\s"');]+)[\s;)]*$""")
+
+
+def _looks_like_url(token: str) -> bool:
+    lowered = token.lower()
+    cut = lowered.find("https://")
+    if cut < 0:
+        cut = lowered.find("http://")
+    candidate = token[cut:] if cut >= 0 else token
+    match = _URL_TOKEN.match(candidate)
+    if match:
+        candidate = match.group(1)
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _args_have_url(args: Sequence[str]) -> bool:
+    return any(_looks_like_url(arg) for arg in args)
+
+
+def _windows_dangerous(command: Sequence[str]) -> bool:
+    return _dangerous_powershell_argv(command) or _dangerous_cmd(command) or _direct_gui_launch(command)
+
+
+_OPAQUE, _LITERAL = "opaque", "literal"
+
+
+def _classify_powershell_words(words: Sequence[str], kind: str) -> bool:
+    tokens = [word.strip("'\"").lower() for word in words]
+    has_url = _args_have_url(words)
+
+    if has_url and any(
+        ((index == 0 or kind == _OPAQUE) and token in ("start-process", "start", "saps", "invoke-item", "ii"))
+        or "start-process" in token or "invoke-item" in token
+        for index, token in enumerate(tokens)
+    ):
+        return True
+    if has_url and any("shellexecute" in token or "shell.application" in token for token in tokens):
+        return True
+
+    if tokens:
+        first = tokens[0]
+        if first == "rundll32" and has_url and any("url.dll,fileprotocolhandler" in t for t in tokens):
+            return True
+        if first == "mshta" and has_url:
+            return True
+        if first in _BROWSERS and has_url:
+            return True
+        if first in ("explorer", "explorer.exe") and has_url:
+            return True
+
+    return _has_force_delete_cmdlet(tokens)
+
+
+_DELETE_CMDLETS = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir"}
+_HARD_SEPARATORS = set(";|&\n\r\t")
+_SOFT_SEPARATORS = set("{}()[],;")
+
+
+def _has_force_delete_cmdlet(tokens: Sequence[str]) -> bool:
+    segments: List[List[str]] = [[]]
+    for token in tokens:
+        current: List[str] = []
+        for ch in token:
+            if ch in _HARD_SEPARATORS:
+                piece = "".join(current).strip()
+                if piece:
+                    segments[-1].append(piece)
+                current = []
+                if segments[-1]:
+                    segments.append([])
+            else:
+                current.append(ch)
+        piece = "".join(current).strip()
+        if piece:
+            segments[-1].append(piece)
+
+    for segment in segments:
+        atoms: List[str] = []
+        for token in segment:
+            atoms.extend(part.strip() for part in re.split("[" + re.escape("".join(_SOFT_SEPARATORS)) + "]", token) if part.strip())
+        has_delete = any(atom.lower() in _DELETE_CMDLETS for atom in atoms)
+        has_force = any(atom.lower() == "-force" or atom[:7].lower() == "-force:" for atom in atoms)
+        if has_delete and has_force:
+            return True
+    return False
+
+
+def _split_embedded_cmd_operators(token: str) -> List[str]:
+    parts: List[str] = []
+    start = 0
+    index = 0
+    while index < len(token):
+        ch = token[index]
+        if ch in "&|":
+            if index > start:
+                parts.append(token[start:index])
+            end = index + 2 if index + 1 < len(token) and token[index + 1] == ch else index + 1
+            parts.append(token[index:end])
+            start = end
+            index = end
+        else:
+            index += 1
+    if start < len(token):
+        parts.append(token[start:])
+    return [part for part in parts if part.strip()]
+
+
+def _dangerous_cmd(command: Sequence[str]) -> bool:
+    if not command or _executable_name(command[0]) not in ("cmd", "cmd.exe"):
+        return False
+    rest = list(command[1:])
+    while rest:
+        lower = rest[0].lower()
+        if lower in ("/c", "/r", "-c"):
+            rest = rest[1:]
+            break
+        if lower.startswith("/"):
+            rest = rest[1:]
+            continue
+        return False
+    if not rest:
+        return False
+
+    cmd_tokens: List[str]
+    if len(rest) == 1:
+        try:
+            cmd_tokens = shlex.split(rest[0]) or list(rest)
+        except ValueError:
+            return False
+    else:
+        cmd_tokens = rest
+    tokens: List[str] = []
+    for token in cmd_tokens:
+        tokens.extend(_split_embedded_cmd_operators(token))
+
+    segment: List[str] = []
+    segments = [segment]
+    for token in tokens:
+        if token in ("&", "&&", "|", "||"):
+            segment = []
+            segments.append(segment)
+        else:
+            segment.append(token)
+    for piece in segments:
+        if not piece:
+            continue
+        head = piece[0].lower()
+        if head == "start" and _args_have_url(piece):
+            return True
+        if head in ("del", "erase") and any(arg.lower() == "/f" for arg in piece):
+            return True
+        if head in ("rd", "rmdir") and any(arg.lower() == "/s" for arg in piece) \
+                and any(arg.lower() == "/q" for arg in piece):
+            return True
+    return False
+
+
+def _direct_gui_launch(command: Sequence[str]) -> bool:
+    if not command:
+        return False
+    base = _executable_name(command[0])
+    rest = command[1:]
+    if base in ("explorer", "explorer.exe") and _args_have_url(rest):
+        return True
+    if base in ("mshta", "mshta.exe") and _args_have_url(rest):
+        return True
+    if base in ("rundll32", "rundll32.exe") and _args_have_url(rest) \
+            and any("url.dll,fileprotocolhandler" in t.lower() for t in rest):
+        return True
+    return base in _BROWSERS and _args_have_url(rest)
+
+
+def _dangerous_powershell_argv(command: Sequence[str]) -> bool:
+    """`pwsh`/`powershell` 可执行文件的调用：取 `-Command` 的脚本，逐条判定。"""
+    if not command or _executable_name(command[0]) not in _POWERSHELL_EXES:
+        return False
+    script = _script_of_powershell_invocation(command[1:])
+    if script is None:
+        return False
+    return dangerous_powershell_script(script) is not None
+
+
+def _script_of_powershell_invocation(args: Sequence[str]) -> Optional[str]:
+    index = 0
+    while index < len(args):
+        lower = args[index].lower()
+        if lower in ("-command", "/command", "-c"):
+            return args[index + 1] if index + 2 == len(args) else None
+        if lower.startswith("-command:") or lower.startswith("/command:"):
+            return args[index].split(":", 1)[1] if index + 1 == len(args) else None
+        if lower in ("-nologo", "-noprofile", "-noninteractive", "-mta", "-sta") or lower.startswith("-"):
+            index += 1
+            continue
+        return None
+    return None
+
+
+_ALIAS_CMDLETS = {"set-alias", "sal", "new-alias", "nal", "set-item", "si", "new-item", "ni"}
+_LAUNCH_MARKERS = ("start-process", "invoke-item", "shellexecute", "shell.application")
+
+
+def _commands_are_independent(script: str, commands: Sequence[Sequence[str]]) -> bool:
+    if "|" in script:
+        return False
+    for words in commands:
+        first = _executable_name(words[0]) if words else None
+        if first in _ALIAS_CMDLETS:
+            return False
+        if any(any(marker in word.lower() for marker in _LAUNCH_MARKERS) for word in words[1:]):
+            return False
+    return True
+
+
+# PowerShell 自带的语法解析器：输入脚本，输出每条命令的静态词（JSON 数组），不支持的形态输出 null。
+_POWERSHELL_PARSE_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$stdin = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8, $false)
+$stdout = [System.IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8)
+$stdout.AutoFlush = $true
+$source = $stdin.ReadToEnd()
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+$unsupported = $false
+if ($errors.Count -gt 0 -or $ast.ParamBlock -ne $null -or $ast.DynamicParamBlock -ne $null -or
+    $ast.BeginBlock -ne $null -or $ast.ProcessBlock -ne $null -or $ast.EndBlock.Traps.Count -gt 0) {
+    $unsupported = $true
+}
+foreach ($token in $tokens) { if ($token.Text -eq '--%') { $unsupported = $true } }
+function Convert-Element($element) {
+    if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return @($element.Value) }
+    if ($element -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+        if ($element.NestedExpressions.Count -gt 0) { return $null }
+        return @($element.Value)
+    }
+    if ($element -is [System.Management.Automation.Language.ConstantExpressionAst]) { return @($element.Value.ToString()) }
+    if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+        if ($element.Argument -eq $null) { return @('-' + $element.ParameterName) }
+        if ($element.Argument -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            return @('-' + $element.ParameterName, $element.Argument.Value)
+        }
+        if ($element.Argument -is [System.Management.Automation.Language.ConstantExpressionAst]) {
+            return @('-' + $element.ParameterName, $element.Argument.Value.ToString())
+        }
+    }
+    return $null
+}
+function Convert-PipelineElement($element) {
+    if ($element -is [System.Management.Automation.Language.CommandAst]) {
+        if ($element.Redirections.Count -gt 0) { return $null }
+        if ($element.InvocationOperator -ne $null -and
+            $element.InvocationOperator -ne [System.Management.Automation.Language.TokenKind]::Unknown) { return $null }
+        $parts = @()
+        foreach ($commandElement in $element.CommandElements) {
+            $converted = Convert-Element $commandElement
+            if ($converted -eq $null) { return $null }
+            $parts += $converted
+        }
+        return $parts
+    }
+    if ($element -is [System.Management.Automation.Language.CommandExpressionAst]) {
+        if ($element.Redirections.Count -gt 0) { return $null }
+        if ($element.Expression -is [System.Management.Automation.Language.ParenExpressionAst]) {
+            $inner = $element.Expression.Pipeline
+            if ($inner -and $inner.PipelineElements.Count -eq 1) {
+                return Convert-PipelineElement $inner.PipelineElements[0]
+            }
+        }
+    }
+    return $null
+}
+$commands = [System.Collections.ArrayList]::new()
+if (-not $unsupported) {
+    foreach ($statement in $ast.EndBlock.Statements) {
+        $pipeline = $statement.Pipeline
+        if ($pipeline -eq $null) { $unsupported = $true; break }
+        if ($pipeline.PipelineElements.Count -eq 0) { $unsupported = $true; break }
+        foreach ($element in $pipeline.PipelineElements) {
+            $words = Convert-PipelineElement $element
+            if ($words -eq $null -or $words.Count -eq 0) { $unsupported = $true; break }
+            $null = $commands.Add(@($words))
+        }
+        if ($unsupported) { break }
+    }
+}
+if ($unsupported) { $stdout.Write('null') } else { $stdout.Write((ConvertTo-Json -InputObject @($commands) -Compress -Depth 4)) }
+"""
+
+
+def _powershell_script_commands(script: str, executable: str) -> Optional[List[List[str]]]:
+    """用 PowerShell 自带的语法解析器把脚本拆成命令；解析器跑不起来或不支持的形态返回 None。"""
+    try:
+        completed = subprocess.run(
+            [executable, "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL_PARSE_SCRIPT],
+            input=script, capture_output=True, text=True, encoding="utf-8", timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return None
+    try:
+        parsed = json.loads(completed.stdout)
+    except ValueError:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    commands = [[str(word) for word in map(str, words)] for words in parsed]
+    return commands
+
+
+_powershell: Optional[str] = None
+
+
+def set_powershell_executable(path: Optional[str]) -> None:
+    """宿主装配时告知 PowerShell 的可执行文件（`pwsh` 或 `powershell`）；传 None 表示本机没有。"""
+    global _powershell
+    _powershell = path
+
+
+def dangerous_powershell_script(
+    script: str, *, parse: Optional[Callable[[str], Optional[List[List[str]]]]] = None,
+    executable: Optional[str] = None,
+) -> Optional[str]:
+    """PowerShell 脚本文本是否命中危险清单；返回理由，未命中或解析不了返回 None。
+
+    `parse` 可注入词序列（测试用）；省略时用 PowerShell 自带的解析器，可执行文件取宿主
+    装配时告知的那个（`set_powershell_executable`），没告知就不解析。
+    """
+    if parse is None:
+        if executable is None:
+            executable = _powershell
+        if executable is None:
+            return None
+        parse = lambda text: _powershell_script_commands(text, executable)  # noqa: E731
+    try:
+        commands = parse(script)
+    except Exception:
+        commands = None
+    if commands is None:
+        return None
+    if not _commands_are_independent(script, commands):
+        return None
+    for words in commands:
+        if words and _classify_powershell_words(words, _LITERAL):
+            return WINDOWS_DANGEROUS
+    return None

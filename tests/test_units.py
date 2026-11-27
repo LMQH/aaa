@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -28,19 +29,24 @@ from fixtures import FakeModel, text, tool_call
 from prompt_toolkit.document import Document
 
 from aaa import plugins
-from aaa.boundary.danger import danger_reason
+from aaa.boundary import dangerous_command as rules
+from aaa.boundary.dangerous_command import (
+    dangerous_command,
+    dangerous_powershell_script,
+)
 from aaa.boundary.policy import (
     ALWAYS_ASK_TOOLS,
-    APPROVAL_ALWAYS,
-    APPROVAL_DANGEROUS,
+    JUDGE_ALLOW,
+    JUDGE_CONFIRM,
     MODE_FULL,
     MODE_READ,
     MODE_WRITE,
     Isolation,
     ModePolicy,
-    needs_approval,
+    judge,
     resolve_policy,
     signature,
+    writable_roots,
 )
 from aaa.cli import usage_stats
 from aaa.cli.commands import export as export_mod
@@ -48,7 +54,6 @@ from aaa.cli.commands import handle_command
 from aaa.cli.commands import session as session_mod
 from aaa.cli.commands.usage import _print_usage
 from aaa.cli.completer import SlashCompleter
-from aaa.cli.diff import change_diff
 from aaa.cli.run import approve_requirements, stream_continue, stream_run
 from aaa.cli.state import AppState
 from aaa.cli.ui import display_width
@@ -58,6 +63,7 @@ from aaa.config.settings import Settings, load_settings, save
 from aaa.context.params import compact_threshold, compaction_budget, history_runs
 from aaa.model.catalog import Ambiguous, NotFound, from_config
 from aaa.model.provider import parse_cost
+from aaa.runtime import agent as agent_mod
 from aaa.runtime.agent import tools_for_mode
 from aaa.sessions import index
 from aaa.sessions.query import list_sessions
@@ -141,19 +147,30 @@ class BoundaryTest(unittest.TestCase):
         self.assertNotIn("delete_file", write)
         self.assertIn("delete_file", full)
 
-    def test_shell_confirmation_only_in_workspace_write(self) -> None:
-        expected = {MODE_READ: False, MODE_WRITE: True, MODE_FULL: False}
+    def test_which_tools_pause_for_judgement(self) -> None:
+        """先暂停、由决议处逐调用判定的工具：workspace-write 是写类与命令类，
+        danger-full-access 只有命令类；读类任何档都不暂停。"""
+        expected = {
+            MODE_READ: set(),
+            MODE_WRITE: {"write_file", "edit_file", "move_file", "run_shell_command"},
+            MODE_FULL: {"run_shell_command"},
+        }
         for mode, wants in expected.items():
-            for tool in build_tools(
-                resolve_policy(mode).capabilities,
-                root=Path.cwd(),
-                confirm_tools=resolve_policy(mode).confirm_tools,
-            ):
+            pausing = set()
+            for tool in tools_for_mode(mode, Settings()):
                 for name, function in (getattr(tool, "functions", None) or {}).items():
-                    if name == "run_shell_command":
-                        self.assertEqual(
-                            bool(getattr(function, "requires_confirmation", False)), wants, mode
-                        )
+                    if getattr(function, "requires_confirmation", False):
+                        pausing.add(name)
+            self.assertEqual(pausing, wants, mode)
+
+    def test_assembling_tools_tells_the_rules_which_powershell_exists(self) -> None:
+        # 危险清单解析脚本用的可执行文件，必须是装配出来的那个（pwsh 或 powershell）；没装配就不解析。
+        with mock.patch.object(agent_mod, "find_powershell", lambda: "/opt/WindowsPowerShell/powershell"):
+            tools_for_mode("workspace-write", Settings())
+            self.assertEqual(rules._powershell, "/opt/WindowsPowerShell/powershell")
+        tools_for_mode("read-only", Settings())
+        self.assertIsNone(rules._powershell)
+        tools_for_mode("workspace-write", Settings())  # 回到本机的真实情况
 
 
 class PolicyTest(unittest.TestCase):
@@ -166,15 +183,30 @@ class PolicyTest(unittest.TestCase):
 
         write = resolve_policy(MODE_WRITE, base)
         self.assertIn("shell", write.capabilities)
-        self.assertIn("run_shell_command", write.confirm_tools)
+        # 写类与命令类都先暂停，由决议处逐调用判定；文件工具的根放开到文件系统根，能否写由判定决定。
+        # delete_file 只在完全访问档装配，这里按写类全集声明。
+        self.assertEqual(
+            write.confirm_tools,
+            {"write_file", "edit_file", "move_file", "delete_file", "run_shell_command", "run_powershell"},
+        )
+        self.assertEqual(write.isolation.file_root, Path("/"))
+        self.assertEqual(write.isolation.command_cwd, base)
 
         full = resolve_policy(MODE_FULL, base)
         self.assertIn("delete", full.capabilities)
+        # 完全访问只为拦下危险命令而暂停命令类。
+        self.assertEqual(full.confirm_tools, {"run_shell_command", "run_powershell"})
         self.assertEqual(full.isolation.file_root, Path("/"))
         self.assertEqual(full.isolation.command_cwd, base)
 
         with self.assertRaises(KeyError):
             resolve_policy("nope", base)
+
+    def test_writable_roots(self) -> None:
+        base = Path(tempfile.mkdtemp(prefix="aaa-roots-")).resolve()
+        roots = writable_roots(base)
+        for expected in (base, Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()):
+            self.assertIn(expected, roots)
 
     def test_signature_is_key_order_independent(self) -> None:
         self.assertEqual(
@@ -194,48 +226,150 @@ class PolicyTest(unittest.TestCase):
         self.assertNotIn("run_shell_command", names)
 
 
-class DiffTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="aaa-diff-"))
+FORCED = "r" + "m"
 
-    def test_write_new_and_existing(self) -> None:
-        self.assertIn("新建 a.txt", change_diff("write_file", {"path": "a.txt", "content": "x"}, self.root))
-        (self.root / "a.txt").write_text("old\n", encoding="utf-8")
-        diff = change_diff("write_file", {"path": "a.txt", "content": "new\n"}, self.root)
-        self.assertIn("-old", diff)
-        self.assertIn("+new", diff)
 
-    def test_edit_hit_miss_and_replace_all(self) -> None:
-        (self.root / "f.txt").write_text("aa\nbb\naa\n", encoding="utf-8")
-        hit = change_diff("edit_file", {"path": "f.txt", "old_str": "bb", "new_str": "cc"}, self.root)
-        self.assertIn("-bb", hit)
-        self.assertIn("+cc", hit)
-        # 多处命中且未开 replace_all：工具会失败，不预览。
-        self.assertIsNone(change_diff("edit_file", {"path": "f.txt", "old_str": "aa", "new_str": "z"}, self.root))
-        replaced = change_diff(
-            "edit_file", {"path": "f.txt", "old_str": "aa", "new_str": "z", "replace_all": True}, self.root
-        )
-        self.assertEqual(replaced.count("+z"), 2)
-        self.assertIsNone(change_diff("edit_file", {"path": "gone.txt", "old_str": "a", "new_str": "b"}, self.root))
-        self.assertIsNone(change_diff("edit_file", {"path": "f.txt", "old_str": "no-hit", "new_str": "b"}, self.root))
+class DangerousCommandTest(unittest.TestCase):
+    """危险清单：POSIX 只有 rm 带 force 一条实质规则，其余是穿透检查。"""
 
-    def test_move_and_invalid(self) -> None:
-        (self.root / "a").write_text("x", encoding="utf-8")
-        self.assertEqual(
-            change_diff("move_file", {"src": "a", "dst": "b"}, self.root), "移动 a → b"
-        )
-        self.assertEqual(
-            change_diff("move_file", {"src": "a", "dst": "b", "overwrite": True}, self.root),
-            "移动 a → b（覆盖已有目标）",
-        )
-        # src 不存在：工具会失败，不预览。
-        self.assertIsNone(change_diff("move_file", {"src": "ghost", "dst": "b"}, self.root))
-        self.assertIsNone(change_diff("run_shell_command", {"args": ["ls"]}, self.root))
-        self.assertIsNone(change_diff("write_file", {"path": ""}, self.root))
-        self.assertIsNone(change_diff("write_file", {"path": "x", "content": 123}, self.root))
+    def _hits(self, argv) -> bool:
+        return dangerous_command(argv) is not None
+
+    def test_rm_needs_force_option(self) -> None:
+        self.assertFalse(self._hits([FORCED, "file"]))
+        self.assertFalse(self._hits([FORCED, "-r", "dir"]))
+        for flag in ("-f", "-rf", "-fr", "--force"):
+            self.assertTrue(self._hits([FORCED, flag, "x"]), flag)
+        self.assertFalse(self._hits([FORCED, "--", "-f"]))  # -- 之后是操作数
+        self.assertTrue(self._hits(["/bin/" + FORCED, "-f", "x"]))  # 按路径末段识别
+        self.assertFalse(self._hits(["rmdir", "-f", "x"]))
+
+    def test_wrappers_cannot_hide_a_forced_rm(self) -> None:
+        for argv in (
+            ["sudo", FORCED, "-f", "x"],
+            ["sudo", "sudo", FORCED, "-f", "x"],
+            ["env", "FOO=1", FORCED, "-f", "x"],
+            ["env", "-i", FORCED, "-f", "x"],
+            ["env", "--", FORCED, "-f", "x"],
+            ["trap", FORCED + " -f x", "INT"],
+            ["trap", "--", FORCED + " -f x", "INT"],
+        ):
+            self.assertTrue(self._hits(argv), argv)
+        self.assertFalse(self._hits(["sudo", "ls"]))
+        self.assertFalse(self._hits(["env", FORCED, "x"]))
+        self.assertFalse(self._hits(["trap", "-l"]))
+
+    def test_shell_scripts_are_parsed_for_literal_commands(self) -> None:
+        for argv in (
+            ["sh", "-c", "cd /tmp && " + FORCED + " -rf build"],
+            ["bash", "-lc", "for f in a b; do " + FORCED + " -f $f; done"],
+            ["zsh", "-c", FORCED + " -f x"],
+            ["sh", "-c", "ls | " + FORCED + " -fr x"],
+            ["sh", "-c", FORCED + " -f 'a b'"],
+            ["sh", "-c", FORCED + ' -f "a b"'],
+            ["sh", "-c", FORCED + " -f $HOME/x"],  # 动态参数被跳过，命令名与 -f 仍在
+            ["sh", "-c", "sudo " + FORCED + " -f /"],
+            ["sh", "-c", "trap '" + FORCED + " -f x' INT"],
+        ):
+            self.assertTrue(self._hits(argv), argv)
+
+    def test_shell_script_is_found_whatever_surrounds_the_c_option(self) -> None:
+        """`-c` 的意思是第一个非选项参数是命令串：解释器可以按路径调用，前后可以有别的选项，
+        脚本之后可以带 `$0`、`$1`…——这些都是同一个动作，不能因为写法不同就放行。"""
+        script = FORCED + " -f x"
+        for argv in (
+            ["/bin/sh", "-c", script],
+            ["/bin/bash", "-lc", script],
+            ["sh", "-x", "-c", script],
+            ["sh", "-xc", script],
+            ["bash", "-ec", script],
+            ["bash", "--norc", "-c", script],
+            ["bash", "-o", "pipefail", "-c", script],
+            ["zsh", "-f", "-c", script],
+            ["sh", "-c", script, "sh"],
+            ["bash", "-c", script, "bash", "--", "arg"],
+            ["sudo", "sh", "-x", "-c", script],
+        ):
+            self.assertTrue(self._hits(argv), argv)
+        for argv in (
+            ["sh", "--", "-c", script],  # `--` 之后的 `-c` 是脚本文件名，不是选项
+            ["bash", "-o", "-c", script],  # `-c` 是 `-o` 的值，是无效选项，脚本不会执行
+            ["bash", "--rcfile", "-c", script],  # 没有 `-c` 选项，后面的参数按脚本文件执行
+            ["sh", "script.sh"],  # 执行的是脚本文件，内容不在 argv 里
+            ["cat", "-c", script],  # 不是 shell 解释器
+            ["echo", "-c", script],
+        ):
+            self.assertFalse(self._hits(argv), argv)
+
+    def test_harmless_or_unparseable_shell_scripts_do_not_trigger(self) -> None:
+        for argv in (
+            ["sh", "-c", "echo hi"],
+            ["sh", "-x", "-c", "echo hi"],
+            ["sh", "-c", FORCED + " x"],
+            ["sh", "-c", "echo '" + FORCED + " -f x'"],  # 危险文本只是 echo 的参数
+            ["sh", "-c", FORCED + " -f; &&"],  # 语法错误不触发
+            ["sh", "-c", "$CMD " + FORCED + " -f"],  # 命令名是变量，整条放弃
+        ):
+            self.assertFalse(self._hits(argv), argv)
+
+    def test_everything_else_is_not_dangerous(self) -> None:
+        for argv in (
+            ["python3", "-c", "print(1)"],
+            ["git", "commit", "-m", "fix bug"],
+            ["cat", "/etc/passwd"],
+            ["./script.sh"],
+            ["bash", "./build.sh"],
+            ["echo", "a | b; c && d"],
+        ):
+            self.assertFalse(self._hits(argv), argv)
+
+    def test_powershell_rules(self) -> None:
+        def hits(commands):
+            return dangerous_powershell_script("x", parse=lambda _: commands) is not None
+
+        self.assertTrue(hits([["Remove-Item", "-Force", "x"]]))
+        self.assertTrue(hits([["ri", "x", "-Force:$true"]]))
+        self.assertTrue(hits([["Remove-Item", "-Recurse", "-Force", "dir"]]))
+        self.assertTrue(hits([["Get-ChildItem", "x"], ["del", "-Force", "y"]]))
+        self.assertTrue(hits([["Start-Process", "https://example.com"]]))
+        self.assertFalse(hits([["rm", "-r", "x"]]))
+        self.assertFalse(hits([["Get-ChildItem", "x"], ["Remove-Item", "y"]]))
+        self.assertFalse(hits([["Write-Output", "hello"]]))
+        # 解析不了、或脚本含管道（不逐条判定）时不触发。
+        self.assertIsNone(dangerous_powershell_script("x", parse=lambda _: None))
+        self.assertIsNone(dangerous_powershell_script("a | b", parse=lambda _: [["Remove-Item", "-Force", "x"]]))
+
+    def test_powershell_rules_use_the_executable_the_host_assembled(self) -> None:
+        seen = []
+        with mock.patch.object(rules, "_powershell_script_commands", lambda text, executable: seen.append(executable)):
+            rules.set_powershell_executable("/opt/WindowsPowerShell/powershell")
+            self.assertIsNone(rules.dangerous_powershell_script("Remove-Item -Force x"))
+            rules.set_powershell_executable(None)
+            self.assertIsNone(rules.dangerous_powershell_script("Remove-Item -Force x"))
+        self.assertEqual(seen, ["/opt/WindowsPowerShell/powershell"])
+
+    @unittest.skipUnless(os.name == "posix", "替身解析器使用 POSIX shell")
+    def test_powershell_parser_runs_the_selected_executable(self) -> None:
+        # 跑真实子进程，只替换 Windows 解析器；测试不执行传入的 PowerShell 脚本。
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "host-selected" / "powershell"
+            executable.parent.mkdir()
+            executable.write_text(
+                '#!/bin/sh\n'
+                'IFS= read -r line\n'
+                '[ "$line" = "Remove-Item -Force fixture.txt" ] || exit 1\n'
+                'printf \'[["Remove-Item","-Force","fixture.txt"]]\\n\'\n',
+                encoding="utf-8",
+            )
+            executable.chmod(0o700)
+            with mock.patch.object(rules, "_powershell", str(executable)), mock.patch.dict(os.environ, PATH=directory):
+                reason = dangerous_powershell_script("Remove-Item -Force fixture.txt\n")
+        self.assertEqual(reason, rules.WINDOWS_DANGEROUS)
 
 
 class ApprovalTest(unittest.TestCase):
+    """拦截规则：只拦危险动作与改动可写范围之外；需要拦截的每次都问，只给批准或中止。"""
+
     class FakeRequirement:
         def __init__(self, name, args):
             self.tool_execution = type("Tool", (), {"tool_name": name, "tool_args": args})()
@@ -251,76 +385,134 @@ class ApprovalTest(unittest.TestCase):
         def __init__(self, answer):
             self.answer, self.asked = answer, []
 
-        def ask_approval(self, name, args, diff=None):
-            self.asked.append((name, args, diff))
+        def event(self, kind, **data):
+            pass
+
+        def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
+            self.asked.append((name, args, description, allow_always, mandatory))
             return self.answer
 
-    def test_same_signature_asked_once_and_rejection_reported(self) -> None:
-        approved: set[str] = set()
-        emitter = self.FakeEmitter(True)
-        first = self.FakeRequirement("run_shell_command", {"args": ["ls"]})
-        second = self.FakeRequirement("run_shell_command", {"args": ["ls"]})
-        approve_requirements([first, second], approved, emitter)
-        self.assertEqual([first.outcome, second.outcome], ["confirmed", "confirmed"])
-        self.assertEqual(len(emitter.asked), 1)
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="aaa-judge-")).resolve()
+        # 「可写范围之外」要放在系统临时目录之外：工作区、/tmp 与系统临时目录本来就可写。
+        self.outside = Path.home() / ".aaa-judge-outside.txt"
+        self.addCleanup(lambda: self.outside.unlink(missing_ok=True))
 
-        rejected = self.FakeRequirement("run_shell_command", {"args": ["rm"]})
-        approve_requirements([rejected], set(), self.FakeEmitter(False))
-        self.assertEqual(rejected.outcome, "rejected:用户拒绝")
+    def test_judge_never_intercepts_reads(self) -> None:
+        for name, args in (("read_file", {"path": "/etc/passwd"}), ("list_files", {"directory": "/etc"}),
+                           ("grep", {"path": "/etc"}), ("find", {"path": "/etc"}),
+                           ("read_file", {"path": ".git/config"})):
+            self.assertEqual(judge(name, args, self.root)[0], JUDGE_ALLOW, (name, args))
 
-    def test_dangerous_strategy_lets_safe_commands_run_without_asking(self) -> None:
-        emitter = self.FakeEmitter(False)  # 非交互：只可能拒绝
-        safe = self.FakeRequirement("run_shell_command", {"args": ["ls", "-la"]})
-        approve_requirements([safe], set(), emitter, APPROVAL_DANGEROUS)
-        self.assertEqual(safe.outcome, "confirmed")
+    def test_judge_writes_by_writable_roots(self) -> None:
+        allowed = (
+            ("write_file", {"path": "a.txt"}),
+            ("edit_file", {"path": "a.txt", "old_str": "a", "new_str": "b"}),
+            ("move_file", {"src": "a", "dst": "b"}),
+            ("write_file", {"path": str(Path("/tmp") / "aaa-judge.txt")}),
+        )
+        for name, args in allowed:
+            self.assertEqual(judge(name, args, self.root)[0], JUDGE_ALLOW, (name, args))
+
+        intercepted = (
+            ("write_file", {"path": str(self.outside)}),
+            ("edit_file", {"path": str(self.outside), "old_str": "a", "new_str": "b"}),
+            ("move_file", {"src": "a", "dst": str(self.outside)}),
+            ("move_file", {"src": str(self.outside), "dst": "a"}),
+            ("write_file", {"path": ".git/config"}),
+            ("write_file", {"path": str(self.root / ".agents" / "x")}),
+            ("write_file", {"path": str(self.root / ".aws" / "credentials")}),
+        )
+        for name, args in intercepted:
+            self.assertEqual(judge(name, args, self.root)[0], JUDGE_CONFIRM, (name, args))
+        # 理由点名越界的路径。
+        self.assertIn(str(self.outside), judge("write_file", {"path": str(self.outside)}, self.root)[1])
+
+    def test_judge_full_access_does_not_intercept_writes(self) -> None:
+        self.assertEqual(judge("write_file", {"path": str(self.outside)}, self.root, MODE_FULL)[0], JUDGE_ALLOW)
+        self.assertEqual(judge("write_file", {"path": ".git/config"}, self.root, MODE_FULL)[0], JUDGE_ALLOW)
+
+    def test_judge_commands_only_by_danger_list(self) -> None:
+        for argv in (["git", "commit", "-m", "fix bug"], ["cat", "/etc/passwd"], ["./script.sh"],
+                     ["python3", "-c", "print(1)"], [FORCED, "plain.txt"]):
+            self.assertEqual(judge("run_shell_command", {"args": argv}, self.root)[0], JUDGE_ALLOW, argv)
+        for argv in ([FORCED, "-f", "x"], ["sudo", FORCED, "-rf", "/"], ["sh", "-c", FORCED + " -f x"],
+                     ["sh", "-xc", FORCED + " -f x"], ["/bin/sh", "-c", FORCED + " -f x", "sh"]):
+            verdict, reason = judge("run_shell_command", {"args": argv}, self.root)
+            self.assertEqual(verdict, JUDGE_CONFIRM, argv)
+            self.assertIn("强制删除", reason)
+        # 同一条危险命令在完全访问档照样要拦。
+        self.assertEqual(judge("run_shell_command", {"args": [FORCED, "-f", "x"]}, self.root, MODE_FULL)[0], JUDGE_CONFIRM)
+
+    def test_judge_powershell_and_unknown_tools(self) -> None:
+        # PowerShell 命令只在能解析出危险命令时才拦；解析不了（如本机没有 PowerShell）不触发。
+        self.assertEqual(judge("run_powershell", {"command": "Get-ChildItem"}, self.root)[0], JUDGE_ALLOW)
+        # 没有判定规则的工具按需要拦截处理，交给通用的确认流程。
+        self.assertEqual(judge("some_mcp_tool", {}, self.root)[0], JUDGE_CONFIRM)
+
+    def _approve(self, requirements, emitter, mode=MODE_WRITE, **kwargs):
+        return approve_requirements(requirements, kwargs.pop("approved", set()), emitter,
+                                   judge_base=self.root, judge_mode=mode, **kwargs)
+
+    def test_actions_that_need_no_interception_run_without_asking(self) -> None:
+        emitter = self.FakeEmitter(False)
+        for name, args in (
+            ("run_shell_command", {"args": ["git", "commit", "-m", "fix bug"]}),
+            ("run_shell_command", {"args": [FORCED, "plain.txt"]}),
+            ("run_shell_command", {"args": ["cat", "/etc/passwd"]}),
+            ("write_file", {"path": "a.txt", "content": "x"}),
+            ("move_file", {"src": "a.txt", "dst": "b.txt"}),
+        ):
+            requirement = self.FakeRequirement(name, args)
+            self.assertIsNone(self._approve([requirement], emitter))
+            self.assertEqual(requirement.outcome, "confirmed", (name, args))
         self.assertEqual(emitter.asked, [])
 
-    def test_dangerous_strategy_still_asks_for_dangerous_commands(self) -> None:
+    def test_intercepted_actions_ask_every_time_and_are_mandatory(self) -> None:
+        emitter = self.FakeEmitter("always")  # 用户每次都选「本会话总是允许」
+        approved, allows = set(), set()
+        argv = {"args": [FORCED, "-f", "x"]}
+        first, second = self.FakeRequirement("run_shell_command", argv), self.FakeRequirement("run_shell_command", argv)
+        self.assertIsNone(self._approve([first, second], emitter, approved=approved, tool_allows=allows))
+        self.assertEqual([first.outcome, second.outcome], ["confirmed", "confirmed"])
+        # 同一条命令第二次仍然问；不进审批缓存，也不进会话放行集。
+        self.assertEqual(len(emitter.asked), 2)
+        self.assertEqual(approved, set())
+        self.assertEqual(allows, set())
+
+        write = self.FakeRequirement("write_file", {"path": str(self.outside), "content": "x"})
+        self._approve([write], emitter, approved=approved, tool_allows=allows)
+        self.assertEqual(len(emitter.asked), 3)
+        name, args, description, allow_always, mandatory = emitter.asked[2]
+        self.assertEqual(name, "write_file")
+        self.assertIn("可写范围之外", description)
+        self.assertFalse(allow_always)  # 不提供「本会话总是允许」
+        self.assertTrue(mandatory)  # 必问，不受非交互放行开关影响
+        self.assertEqual(approved, set())
+        self.assertEqual(allows, set())
+
+    def test_rejection_aborts_and_refuses_the_rest_of_the_batch(self) -> None:
         emitter = self.FakeEmitter(False)
-        stopped = self.FakeRequirement("run_shell_command", {"args": ["rm", "-rf", "/"]})
-        approve_requirements([stopped], set(), emitter, APPROVAL_DANGEROUS)
-        self.assertEqual(stopped.outcome, "rejected:用户拒绝")
+        dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        inside = self.FakeRequirement("write_file", {"path": "a.txt", "content": "x"})
+        aborted = self._approve([dangerous, inside], emitter)
+        self.assertIn("强制删除", aborted)
+        self.assertEqual(dangerous.outcome, "rejected:用户拒绝")
+        # 本轮已中止：同批其余要求一并拒绝，不再询问。
+        self.assertEqual(inside.outcome, "rejected:用户拒绝")
         self.assertEqual(len(emitter.asked), 1)
 
-    def test_file_tools_reviewed_with_diff_even_under_dangerous(self) -> None:
-        root = Path(tempfile.mkdtemp(prefix="aaa-review-"))
-        (root / "f.txt").write_text("old line\n", encoding="utf-8")
-        # dangerous 策略不自动放行文件改动；diff 进入询问。
-        emitter = self.FakeEmitter(True)
-        req = self.FakeRequirement("edit_file", {"path": "f.txt", "old_str": "old", "new_str": "new"})
-        approve_requirements([req], set(), emitter, APPROVAL_DANGEROUS, review_root=root)
-        self.assertEqual(req.outcome, "confirmed")
-        name, args, diff = emitter.asked[0]
-        self.assertEqual(name, "edit_file")
-        self.assertIn("-old line", diff)
-        self.assertIn("+new line", diff)
+    def test_full_access_refuses_dangerous_commands_without_asking(self) -> None:
+        emitter = self.FakeEmitter(False)
+        dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        self.assertIsNone(self._approve([dangerous], emitter, mode=MODE_FULL))  # 不中止，模型继续
+        self.assertEqual(emitter.asked, [])
+        self.assertIn("强制删除", dangerous.outcome)
 
-        # 拒绝：改动不执行（HITL 层已保证），签名不进已批准集合。
-        rejected = self.FakeRequirement("write_file", {"path": "g.txt", "content": "x"})
-        approve_requirements([rejected], set(), self.FakeEmitter(False), APPROVAL_ALWAYS, review_root=root)
-        self.assertEqual(rejected.outcome, "rejected:用户拒绝")
-
-        # 无法预览（文件缺失）→ diff 为 None，仍询问。
-        missing = self.FakeRequirement("edit_file", {"path": "nope.txt", "old_str": "a", "new_str": "b"})
-        emitter2 = self.FakeEmitter(True)
-        approve_requirements([missing], set(), emitter2, APPROVAL_ALWAYS, review_root=root)
-        self.assertEqual(emitter2.asked[0][2], None)
-        self.assertEqual(missing.outcome, "confirmed")
-
-    def test_needs_approval_reads_only_command_tools(self) -> None:
-        self.assertTrue(needs_approval("run_shell_command", {"args": ["ls"]}, APPROVAL_ALWAYS))
-        self.assertFalse(needs_approval("run_shell_command", {"args": ["ls"]}, APPROVAL_DANGEROUS))
-        self.assertTrue(
-            needs_approval("run_powershell", {"command": "Remove-Item x"}, APPROVAL_DANGEROUS)
-        )
-        self.assertEqual(
-            danger_reason("run_shell_command", {"args": ["git", "push", "--force", "o", "m"]}),
-            "覆盖远端历史或丢弃本地改动",
-        )
-        self.assertIsNone(danger_reason("run_shell_command", {"args": ["git", "push", "o", "m"]}))
-        self.assertIsNone(danger_reason("read_file", {"path": "/etc/passwd"}))
-        with self.assertRaises(KeyError):
-            needs_approval("run_shell_command", {"args": ["ls"]}, "never")
+        plain = self.FakeRequirement("run_shell_command", {"args": ["git", "status"]})
+        self._approve([plain], emitter, mode=MODE_FULL)
+        self.assertEqual(plain.outcome, "confirmed")
+        self.assertEqual(emitter.asked, [])
 
 
 class ToolsTest(unittest.TestCase):
@@ -492,14 +684,14 @@ class SettingsTest(unittest.TestCase):
         unknown = Settings({"nope.key": 1})
         self.assertTrue(any("未知配置项" in warning for warning in unknown.warnings))
 
-    def test_command_approval_defaults_and_choices(self) -> None:
-        self.assertEqual(Settings().get("boundary.command_approval"), APPROVAL_ALWAYS)
-        accepted = Settings({"boundary.command_approval": APPROVAL_DANGEROUS})
-        self.assertEqual(accepted.get("boundary.command_approval"), APPROVAL_DANGEROUS)
+    def test_confirm_detail_defaults_and_choices(self) -> None:
+        self.assertFalse(Settings().get("cli.confirm_detail"))
+        accepted = Settings({"cli.confirm_detail": True})
+        self.assertTrue(accepted.get("cli.confirm_detail"))
         self.assertFalse(accepted.warnings)
-        rejected = Settings({"boundary.command_approval": "never"})
-        self.assertEqual(rejected.get("boundary.command_approval"), APPROVAL_ALWAYS)
-        self.assertTrue(any("boundary.command_approval" in w for w in rejected.warnings))
+        rejected = Settings({"cli.confirm_detail": "maybe"})
+        self.assertFalse(rejected.get("cli.confirm_detail"))
+        self.assertTrue(any("cli.confirm_detail" in w for w in rejected.warnings))
 
     def test_broken_file_falls_back_and_roundtrip(self) -> None:
         self.tmp.write_text("not = [valid\n", encoding="utf-8")
@@ -640,34 +832,144 @@ class AgentLoopTest(unittest.TestCase):
         ]
         self.assertIn("用户拒绝", tool_messages)
 
-    def test_stream_run_uses_approval_strategy(self) -> None:
-        class StubEmitter:
-            def __init__(self, answer: bool) -> None:
-                self.answer, self.asked = answer, []
+    class InterceptionEmitter:
+        """主会话的审批通道：记下问过什么、事件顺序与工具结果。"""
 
-            def event(self, kind: str, **data) -> None:
-                pass
+        def __init__(self, answer: bool) -> None:
+            self.answer, self.asked, self.events, self.results = answer, [], [], {}
 
-            def ask_approval(self, name, args) -> bool:
-                self.asked.append(name)
-                return self.answer
+        def event(self, kind, **data) -> None:
+            self.events.append(kind)
+            if kind == "tool_done":
+                self.results[data["tool"]] = str(data.get("result"))
 
-            def close(self) -> None:
-                pass
+        def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False) -> bool:
+            self.asked.append((name, description))
+            return self.answer
 
-        for strategy, answer, expected_asks in (
-            (APPROVAL_DANGEROUS, False, 0),
-            (APPROVAL_ALWAYS, True, 1),
-        ):
-            agent = self.make(
-                [tool_call("touch", {"value": "v1"}), text("after")], [ConfirmToolkit()]
-            )
-            emitter = StubEmitter(answer)
-            summary = stream_run(
-                agent, "go", f"s-{strategy}", set(), emitter, strategy=strategy
-            )
-            self.assertEqual(summary["content"].strip(), "after")
-            self.assertEqual(len(emitter.asked), expected_asks, strategy)
+        def close(self) -> None:
+            pass
+
+    def enter_workspace(self) -> None:
+        # 「可写范围之外」要放在系统临时目录之外：工作区、/tmp 与系统临时目录本来就可写。
+        self.outside = Path.home() / ".aaa-loop-outside.txt"
+        self.addCleanup(lambda: self.outside.unlink(missing_ok=True))
+        self.tmp = Path("/tmp") / "aaa-loop-tmp.txt"
+        self.addCleanup(lambda: self.tmp.unlink(missing_ok=True))
+        sandbox = Path(tempfile.mkdtemp(prefix="aaa-loop-"))
+        self.addCleanup(shutil.rmtree, sandbox, ignore_errors=True)
+        self.workspace = sandbox / "ws"
+        (self.workspace / ".git").mkdir(parents=True)
+        (self.workspace / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+        # 判定用的基准目录必须与工具解析相对路径的目录是同一个。
+        previous = os.getcwd()
+        os.chdir(self.workspace)
+        self.addCleanup(os.chdir, previous)
+
+    def intercept(self, calls, answer, mode=MODE_WRITE):
+        """在工作区内经真实循环跑一轮：返回 (摘要, 发射器, 模型)。"""
+        agent = self.make([*calls, text("done")], tools_for_mode(mode, Settings()))
+        emitter = self.InterceptionEmitter(answer)
+        summary = stream_run(agent, "go", f"s-{len(self._agents)}", emitter=emitter,
+                             judge_base=self.workspace, judge_mode=mode)
+        return summary, emitter, agent.model
+
+    @staticmethod
+    def tool_results(model):
+        """模型最后一次调用收到的工具消息；被拒绝的工具理由只出现在这里。"""
+        if len(model.invocations) < 2:
+            return []
+        return [str(getattr(message, "content", "")) for message in model.invocations[-1]["messages"]
+                if getattr(message, "role", None) == "tool"]
+
+    def test_in_scope_and_non_dangerous_actions_run_without_asking(self) -> None:
+        self.enter_workspace()
+        _, emitter, _ = self.intercept([tool_call("write_file", {"path": "a.txt", "content": "x"})], True)
+        self.assertEqual(emitter.asked, [])
+        self.assertEqual((self.workspace / "a.txt").read_text(), "x")
+
+        victim = self.workspace / "dir"
+        victim.mkdir()
+        (victim / "f.txt").write_text("f", encoding="utf-8")
+        # 参数含空格的命令、不带 force 的删除都不问；删除真的执行了。
+        for argv in (["git", "commit", "-m", "fix bug"], [FORCED, "-r", "dir"]):
+            _, emitter, _ = self.intercept([tool_call("run_shell_command", {"args": argv})], True)
+            self.assertEqual(emitter.asked, [], argv)
+        self.assertFalse(victim.exists())
+
+    def test_reads_run_without_asking_wherever_they_point(self) -> None:
+        self.enter_workspace()
+        (self.workspace / "a.txt").write_text("x", encoding="utf-8")
+        for mode in (MODE_WRITE, MODE_READ):
+            _, emitter, _ = self.intercept([tool_call("read_file", {"path": "a.txt"})], True, mode)
+            self.assertEqual(emitter.asked, [], mode)
+            self.assertIn("x", emitter.results["read_file"])
+        # 工作区外、工作区内的只读子目录，读都不问。
+        for path, expected in (("/etc/hosts", "localhost"), (".git/config", "[core]")):
+            _, emitter, _ = self.intercept([tool_call("read_file", {"path": path})], True)
+            self.assertEqual(emitter.asked, [], path)
+            self.assertIn(expected, emitter.results["read_file"])
+
+    def test_tmp_is_writable_without_asking(self) -> None:
+        self.enter_workspace()
+        _, emitter, _ = self.intercept([tool_call("write_file", {"path": str(self.tmp), "content": "t"})], True)
+        self.assertEqual(emitter.asked, [])
+        self.assertEqual(self.tmp.read_text(), "t")
+
+    def test_readonly_subdirectories_ask_before_writing(self) -> None:
+        self.enter_workspace()
+        _, emitter, _ = self.intercept([tool_call("write_file", {"path": ".git/inside.txt", "content": "g"})], True)
+        self.assertEqual([name for name, _ in emitter.asked], ["write_file"])
+        self.assertIn(".git", emitter.asked[0][1])
+        self.assertEqual((self.workspace / ".git" / "inside.txt").read_text(), "g")
+
+    def test_write_outside_writable_roots_asks_and_rejection_aborts(self) -> None:
+        self.enter_workspace()
+        write = tool_call("write_file", {"path": str(self.outside), "content": "o"})
+        _, emitter, _ = self.intercept([write], True)
+        self.assertEqual([name for name, _ in emitter.asked], ["write_file"])
+        self.assertIn(str(self.outside), emitter.asked[0][1])
+        self.assertEqual(self.outside.read_text(), "o")
+
+        self.outside.unlink()
+        summary, emitter, model = self.intercept([write], False)
+        self.assertFalse(self.outside.exists())
+        # 拒绝即中止：模型不再被调用，本轮以中止收尾，中止只渲染一次。
+        self.assertEqual(len(model.invocations), 1)
+        self.assertTrue(summary.get("aborted"), summary)
+        self.assertTrue(summary.get("cancelled"))
+        self.assertEqual(emitter.events.count("aborted"), 1)
+        self.assertNotIn("cancelled", emitter.events)
+
+    def test_dangerous_commands_ask_and_refusal_aborts(self) -> None:
+        self.enter_workspace()
+        plain_forced = {"args": [FORCED, "-f", "aaa-loop-not-there"]}
+        _, emitter, _ = self.intercept([tool_call("run_shell_command", plain_forced)], True)
+        self.assertEqual([name for name, _ in emitter.asked], ["run_shell_command"])
+        self.assertIn("强制删除", emitter.asked[0][1])
+        # 经 sudo 或脚本解释器包装的同样要问；拒绝后动作不执行，本轮中止。
+        for argv in (plain_forced, {"args": ["sudo", FORCED, "-f", "x"]},
+                     {"args": ["sh", "-x", "-c", FORCED + " -f aaa-loop-not-there"]}):
+            summary, emitter, model = self.intercept([tool_call("run_shell_command", argv)], False)
+            self.assertEqual([name for name, _ in emitter.asked], ["run_shell_command"])
+            self.assertEqual(len(model.invocations), 1)
+            self.assertTrue(summary.get("aborted"), summary)
+
+    def test_full_access_refuses_dangerous_commands_and_continues(self) -> None:
+        self.enter_workspace()
+        dangerous = tool_call("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        summary, emitter, model = self.intercept([dangerous], True, MODE_FULL)
+        # 不问；理由回填给模型，模型接着把本轮跑完。
+        self.assertEqual(emitter.asked, [])
+        self.assertTrue(any("强制删除" in result for result in self.tool_results(model)), self.tool_results(model))
+        self.assertEqual(len(model.invocations), 2)
+        self.assertFalse(summary.get("aborted"))
+        _, emitter, _ = self.intercept([tool_call("run_shell_command", {"args": ["git", "status"]})], True, MODE_FULL)
+        self.assertEqual(emitter.asked, [])
+        _, emitter, _ = self.intercept(
+            [tool_call("write_file", {"path": str(self.outside), "content": "o"})], True, MODE_FULL)
+        self.assertEqual(emitter.asked, [])
+        self.assertEqual(self.outside.read_text(), "o")
 
     class Stub:
         def event(self, kind, **data):
@@ -717,7 +1019,7 @@ class AgentLoopTest(unittest.TestCase):
             def event(self, kind, **data):
                 pass
 
-            def ask_approval(self, name, args, diff=None):
+            def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
                 self.asked.append(name)
                 return True
 
@@ -734,49 +1036,6 @@ class AgentLoopTest(unittest.TestCase):
         fork_users = [m.content for m in agent.model.invocations[1]["messages"] if m.role == "user"]
         self.assertEqual(fork_users, ["go-edited"])
 
-    def test_write_file_hitl_with_diff_review(self) -> None:
-        from agno.tools.workspace import Workspace
-
-        root = Path(tempfile.mkdtemp(prefix="aaa-ws-"))
-        ws = Workspace(root=root, allowed=[], confirm=["write"])
-        agent = self.make([tool_call("write_file", {"path": "n.txt", "content": "hi"}), text("done")], [ws])
-        paused = agent.run("go", session_id="s-ws")
-        requirements = paused.requirements or []
-        self.assertEqual(len(requirements), 1)
-
-        class Yes:
-            def ask_approval(self, name, args, diff=None):
-                self.diff = diff
-                return True
-            def event(self, kind, **data):
-                pass
-            def close(self):
-                pass
-
-        emitter = Yes()
-        approve_requirements(requirements, set(), emitter, review_root=root)
-        self.assertIn("新建 n.txt", emitter.diff)
-        agent.continue_run(
-            run_response=paused, requirements=requirements, session_id="s-ws"
-        )
-        self.assertEqual((root / "n.txt").read_text(encoding="utf-8"), "hi")
-
-        # 拒绝：文件不落盘。
-        root2 = Path(tempfile.mkdtemp(prefix="aaa-ws2-"))
-        ws2 = Workspace(root=root2, allowed=[], confirm=["write"])
-        agent2 = self.make([tool_call("write_file", {"path": "n.txt", "content": "hi"}), text("ok")], [ws2])
-        paused2 = agent2.run("go", session_id="s-ws2")
-        req2 = paused2.requirements or []
-        class No:
-            def ask_approval(self, name, args, diff=None):
-                return False
-            def event(self, kind, **data):
-                pass
-            def close(self):
-                pass
-        approve_requirements(req2, set(), No(), review_root=root2)
-        agent2.continue_run(run_response=paused2, requirements=req2, session_id="s-ws2")
-        self.assertFalse((root2 / "n.txt").exists())
 
 class ExportCommandTest(unittest.TestCase):
     def setUp(self) -> None:

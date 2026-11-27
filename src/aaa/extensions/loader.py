@@ -15,7 +15,7 @@ from typing import Callable, Collection, Dict, List, Optional, Tuple
 
 from agno.tools.function import Function
 
-from ..boundary.policy import resolve_policy
+from ..boundary.policy import MODE_WRITE
 from .bus import SUSPEND_AFTER_FAILURES, EventBus
 from .protocol import (
     CURRENT_PROTOCOL_VERSION,
@@ -137,10 +137,10 @@ def _granted(spec: ToolSpec, capabilities: Collection[str]) -> bool:
 
 
 def _requires_confirmation(spec: ToolSpec, mode: str) -> bool:
-    """`always`/`dangerous` 每次确认；`mode` 跟随当前模式的确认名单——
-    read-only 与 danger-full-access 的名单为空则不问，workspace-write 询问。"""
+    """`always` 每次确认；`mode` 只在 workspace-write 确认——read-only 与 danger-full-access
+    不问（后者的确认名单只为拦下危险命令，与扩展工具无关）。"""
     if spec.confirm == "mode":
-        return bool(resolve_policy(mode).confirm_tools)
+        return mode == MODE_WRITE
     return True
 
 

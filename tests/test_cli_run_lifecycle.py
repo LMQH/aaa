@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
@@ -21,7 +23,14 @@ from agno.run.agent import (
 )
 from fixtures import FakeModel, text
 
-from aaa.cli.run import JsonEmitter, approve_requirements, stream_continue, stream_run
+from aaa.cli.args import parse_args
+from aaa.cli.run import (
+    JsonEmitter,
+    PlainEmitter,
+    approve_requirements,
+    stream_continue,
+    stream_run,
+)
 
 
 class Emitter:
@@ -32,7 +41,7 @@ class Emitter:
     def event(self, kind, **data):
         self.events.append((kind, data))
 
-    def ask_approval(self, name, args, diff=None):
+    def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
         return False
 
     def close(self):
@@ -163,7 +172,7 @@ class LifecycleTests(unittest.TestCase):
                 self.reason = reason
 
         class CancellingEmitter(Emitter):
-            def ask_approval(self, name, args, diff=None):
+            def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
                 handle["cancel_requested"] = True
                 agent.cancel_run(run_id=handle["run_id"])
                 return False
@@ -262,7 +271,7 @@ class LifecycleTests(unittest.TestCase):
 
         state = SimpleNamespace(
             runnable=FailingAgent([]), session_id="session", approved=set(),
-            settings={"memory.user_id": "user", "boundary.command_approval": "always"},
+            settings={"memory.user_id": "user", "cli.confirm_detail": False},
             provider="provider", review_root=lambda: None, memory=None,
         )
         out = io.StringIO()
@@ -310,7 +319,7 @@ class MemoryToolApprovalTest(unittest.TestCase):
         engine = SimpleNamespace(tools=lambda: list(specs), call_tool=lambda *a: "ok")
         return MemoryHost(engine, "fake", Settings())
 
-    def test_declared_confirm_tool_asks_even_under_dangerous_strategy(self):
+    def test_declared_confirm_tool_asks_regardless_of_boundary(self):
         from aaa.memory import MemoryTool
 
         requirement = SimpleNamespace(
@@ -321,7 +330,8 @@ class MemoryToolApprovalTest(unittest.TestCase):
         host = self._memory_host(MemoryTool(name="forget", description="删除", requires_confirmation=True))
         self.addCleanup(host.close)
         emitter = SimpleNamespace(ask_approval=mock.Mock(return_value=True))
-        approve_requirements([requirement], approved, emitter, strategy="dangerous", memory=host)
+        root = Path(tempfile.mkdtemp(prefix="aaa-judge-"))
+        approve_requirements([requirement], approved, emitter, judge_base=root, judge_mode="workspace-write", memory=host)
         emitter.ask_approval.assert_called_once()
         requirement.confirm.assert_called_once()
         self.assertIn("forget:{\"what\": \"blue\"}", approved)
@@ -337,7 +347,7 @@ class MemoryToolApprovalTest(unittest.TestCase):
             confirm=mock.Mock(), reject=mock.Mock(),
         )
         emitter = SimpleNamespace(ask_approval=mock.Mock(return_value=True))
-        approve_requirements([requirement], set(), emitter, strategy="dangerous")
+        approve_requirements([requirement], set(), emitter)
         emitter.ask_approval.assert_called_once()
         requirement.confirm.assert_called_once()
 
@@ -360,11 +370,11 @@ class MemoryToolApprovalTest(unittest.TestCase):
         agent.events = events()
 
         class ApprovingEmitter(Emitter):
-            def ask_approval(self, name, args, diff=None):
+            def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
                 return True
 
         result = stream_continue(
-            agent, "s", "r", fork=True, emitter=ApprovingEmitter(), strategy="dangerous", memory=host,
+            agent, "s", "r", fork=True, emitter=ApprovingEmitter(), memory=host,
         )
         # 一次开启分叉（暂停于确认门），一次批准后续跑。
         emitter_calls = [c for c in agent.calls if c[0] == "continue"]
@@ -383,7 +393,7 @@ class MemoryToolApprovalTest(unittest.TestCase):
         agent = Agent([])
         agent.events = rejecting_events()
         result = stream_continue(
-            agent, "s", "r2", fork=True, emitter=Emitter(), strategy="dangerous", memory=host,
+            agent, "s", "r2", fork=True, emitter=Emitter(), memory=host,
         )
         requirement_rejecting.reject.assert_called_once()
         self.assertEqual(result["content"], "")
@@ -396,7 +406,7 @@ class MemoryToolApprovalTest(unittest.TestCase):
             reject=mock.Mock(side_effect=ValueError("This requirement does not require confirmation")),
         )
         emitter = SimpleNamespace(ask_approval=mock.Mock(return_value=True))
-        approve_requirements([requirement], set(), emitter, strategy="always")
+        approve_requirements([requirement], set(), emitter)
         emitter.ask_approval.assert_called_once()
         requirement.confirm.assert_called_once()
         requirement.reject.assert_not_called()
@@ -442,6 +452,21 @@ class MemoryToolApprovalTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, EXIT_USAGE)
         self.assertIn("记忆工具与现有工具重名", err.getvalue())
         self.assertNotIn("Traceback", err.getvalue())
+
+
+class NonInteractiveShellTest(unittest.TestCase):
+    """非交互没有放行开关：参数不存在，emitter 一律拒绝。"""
+
+    def test_removed_allow_shell_flag_is_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as caught:
+                parse_args("workspace-write", ["--allow-shell", "-p", "hi"])
+        self.assertEqual(2, caught.exception.code)
+        self.assertIn("--allow-shell", err.getvalue())
+
+    def test_plain_emitter_never_approves_shell(self):
+        emitter = PlainEmitter()
+        self.assertFalse(emitter.ask_approval("run_shell_command", {"args": ["rm", "-f", "x"]}))
 
 
 if __name__ == "__main__":

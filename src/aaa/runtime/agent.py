@@ -1,7 +1,7 @@
 """Agent 装配：把 Provider、Tools、Context、Boundary、Memory 与持久化拼成 Agent。"""
 
 from pathlib import Path
-from typing import Any, List, Optional, Protocol, Sequence
+from typing import Any, List, Optional, Protocol, Sequence, Set
 
 from agno.agent import Agent
 from agno.compaction import Compaction
@@ -11,7 +11,15 @@ from agno.models.base import Model
 from agno.skills import Skills
 from agno.tools.function import Function
 
-from ..boundary.policy import MODE_READ, PolicySource, resolve_policy
+from ..boundary.dangerous_command import set_powershell_executable
+from ..boundary.policy import (
+    MODE_FULL,
+    MODE_READ,
+    MODE_WRITE,
+    READONLY_SUBDIRS,
+    PolicySource,
+    resolve_policy,
+)
 from ..config.paths import DATA_DIR, DB_FILE
 from ..context.params import compact_threshold, compaction_budget, history_runs
 from ..extensions.loader import ExtensionRegistry, tool_guard
@@ -20,6 +28,7 @@ from ..memory.host import ActiveMemory, MemoryHost
 from ..model.catalog import Catalog, ModelRef
 from ..plugins import PackSkills
 from ..tools.assemble import build_tools, tool_names
+from ..tools.builtin.powershell import find_powershell
 from .delegation import make_delegation_tools
 from .delegation_registry import DelegationRegistry
 from .prompt import instructions_for, project_instructions
@@ -29,18 +38,25 @@ class SettingsLike(Protocol):
     def get(self, path: str) -> Any: ...
 
 
-def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = resolve_policy) -> list:
+def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = resolve_policy,
+                   changed: Optional[Set[str]] = None) -> list:
     """权限模式与工具能力的合并点。
 
     `policy` 是替换点：默认用 `boundary.resolve_policy`；沙箱或插件可以传入
     自己的实现，返回不同的能力清单与隔离范围，而不用改工具或运行时。
+    `changed` 是批内共享的改动文件收集器（委派汇总用）。
     """
     resolved = policy(mode)
+    # 危险清单解析 PowerShell 脚本用的可执行文件，必须与这里装配出来的是同一个（pwsh 或 powershell）。
+    set_powershell_executable(find_powershell() if "powershell" in resolved.capabilities else None)
     return build_tools(
         resolved.capabilities,
         root=resolved.isolation.file_root,
         cwd=resolved.isolation.command_cwd,
         confirm_tools=resolved.confirm_tools,
+        unrestricted=mode in (MODE_WRITE, MODE_FULL),
+        readonly_dirs=READONLY_SUBDIRS,
+        changed=changed,
         file_caps={
             "max_file_lines": int(settings.get("tools.file_max_lines")),
             "max_file_length": int(settings.get("tools.file_max_length")),
@@ -53,11 +69,10 @@ def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = res
 
 
 def _extension_tools(extra_tools: Optional[List], mode: str) -> list:
-    """合并外部工具：MCP 声明的确认跟随当前模式名单（read-only 与
-    danger-full-access 不问，workspace-write 按审批策略）；安装类工具保持
-    装配时置上的必问标记，不在此改写。"""
+    """合并外部工具：MCP 声明的确认跟随模式（read-only 与 danger-full-access 不问，
+    workspace-write 要问）；安装类工具保持装配时置上的必问标记，不在此改写。"""
     out = list(extra_tools or ())
-    follow_mode = bool(resolve_policy(mode).confirm_tools)
+    follow_mode = mode == MODE_WRITE
     for fn in out:
         if getattr(fn, "name", "").startswith("mcp_"):
             fn.requires_confirmation = follow_mode
@@ -241,9 +256,11 @@ def build_agent(
     if extensions is not None:
         all_tools += extensions.tools_for(resolve_policy(mode).capabilities, mode)
     if delegation is not None:
+        isolation = resolve_policy(mode).isolation
         all_tools += make_delegation_tools(
             delegation, catalog, delegation_models, ModelRef(provider, model_id),
-            lambda: tools_for_mode(mode, settings), settings,
+            lambda changed=None: tools_for_mode(mode, settings, changed=changed), settings,
+            mode=mode, base=isolation.command_cwd,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pty
 import select
@@ -25,15 +26,15 @@ PROMPT_TIMEOUT = 120.0
 class PtyRepl:
     """把 REPL 放进伪终端，按文本等待与发送按键。"""
 
-    def __init__(self, home: Path, work: Path) -> None:
+    def __init__(self, home: Path, work: Path, *, bootstrap: str | None = None) -> None:
         env = os.environ.copy()
         env.pop("ALL_PROXY", None)
         env.pop("all_proxy", None)
         env["HOME"] = str(home)
-        env["PYTHONPATH"] = str(SRC)
+        env["PYTHONPATH"] = os.pathsep.join((str(SRC), str(ROOT / "tests")))
         self.master, slave = pty.openpty()
         self.proc = subprocess.Popen(
-            [PYTHON, "-m", "aaa"],
+            [PYTHON, "-c", bootstrap] if bootstrap else [PYTHON, "-m", "aaa"],
             cwd=str(work),
             env=env,
             stdin=slave,
@@ -81,35 +82,96 @@ class PtyRepl:
         return self.buffer
 
 
-def _home(with_config: bool) -> Path:
+def _home() -> Path:
     home = Path(tempfile.mkdtemp(prefix="aaa-pty-"))
     (home / ".aaa").mkdir(parents=True, exist_ok=True)
-    if with_config:
-        real = Path.home() / ".aaa" / "secret.yaml"
-        (home / ".aaa" / "secret.yaml").write_bytes(real.read_bytes())
-        os.chmod(home / ".aaa" / "secret.yaml", 0o600)
     return home
 
 
 def hitl_case(record) -> None:
-    """P2.11：workspace-write 下真实审批放行一次 shell。"""
+    """P2.11：离线驱动真实 CLI，核对只读子目录的写入审批：批准后落盘，拒绝即中止。"""
     name = "P2.11 HITL 真实确认（PTY）"
-    repl = PtyRepl(_home(True), Path(tempfile.mkdtemp(prefix="aaa-ws-")))
+    home = _home()
+    work = Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    readonly = work / ".git"
+    readonly.mkdir()
+    inside = work / "inside"
+    approved, refused = readonly / "approved.txt", readonly / "refused.txt"
+    secret = home / ".aaa" / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    secret.chmod(0o600)
+    (home / ".aaa" / "config.toml").write_text(
+        '[boundary]\ndefault_mode = "workspace-write"\n', encoding="utf-8",
+    )
+    # 只替换模型回复；Agno 暂停、CLI 渲染、按键和工具执行均走正式路径。
+    # 两轮共用一个脚本队列：无论每轮是否重建 Agent，回放顺序都一致。
+    bootstrap = f"""
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text, tool_call
+
+class Scripted(FakeModel):
+    queue = [
+        tool_call("run_shell_command", {{"args": ["touch", {str(inside)!r}]}}),
+        tool_call("write_file", {{"path": {str(approved)!r}, "content": "approved-content"}}),
+        text("fixture-complete"),
+        tool_call("write_file", {{"path": {str(refused)!r}, "content": "must-not-land"}}),
+        text("fixture-complete"),
+    ]
+
+    def __init__(self):
+        super().__init__([])
+        self.script = self.queue
+
+Catalog.build = lambda *args: Scripted()
+Catalog.title_model = lambda *args: FakeModel([text("HITL")])
+main()
+"""
+    repl = PtyRepl(home, work, bootstrap=bootstrap)
     try:
-        if not repl.wait_for("命令"):
-            record(name, "FAIL", "REPL 未启动")
+        if not repl.wait_for("❯", timeout=10):
+            record(name, "FAIL", f"REPL 未就绪；尾部：{repl.buffer[-300:]!r}")
             return
-        repl.send("/mode workspace-write\r")
-        time.sleep(1)
-        repl.send("运行 echo hitl-ok 并告诉我输出\r")
-        if not repl.wait_for("允许执行"):
-            record(name, "FAIL", f"未出现审批提示；尾部：{repl.buffer[-200:]}")
+        repl.buffer = ""  # 只看这一轮审批面板的输出
+        repl.send("检查文件审批\r")
+        if not repl.wait_for("审批待处理", timeout=10):
+            record(name, "FAIL", f"未出现审批提示；尾部：{repl.buffer[-300:]!r}")
             return
-        repl.send("y\r")
-        if repl.wait_for("hitl-ok", timeout=180):
-            record(name, "PASS", "审批后执行成功")
+        if "本会话总是允许" in repl.buffer:
+            record(name, "FAIL", "需要拦截的动作不应提供「本会话总是允许」")
+            return
+        if not inside.exists() or approved.exists():
+            record(name, "FAIL", "区内命令应已自动执行，只读子目录的写入应仍在等待批准")
+            return
+        time.sleep(0.55)  # 面板揭示后有 500 ms 防误触窗口。
+        repl.send("\r")
+        if not (repl.wait_for("fixture-complete", timeout=10) and approved.is_file()
+                and approved.read_text(encoding="utf-8") == "approved-content"):
+            record(name, "FAIL", f"批准后未写入只读子目录；尾部：{repl.buffer[-300:]!r}")
+            return
+        # 第二轮：同类写入被拒绝，本轮中止，文件不落盘。
+        repl.buffer = ""
+        if not repl.wait_for("Shift+Tab 切换权限", timeout=10):
+            record(name, "FAIL", f"第一轮结束后未回到空闲；尾部：{repl.buffer[-300:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("再检查一次\r")
+        if not repl.wait_for("审批待处理", timeout=10):
+            record(name, "FAIL", f"第二轮未出现审批提示；尾部：{repl.buffer[-300:]!r}")
+            return
+        time.sleep(0.55)
+        repl.send("\x1b")
+        if repl.wait_for("已中止", timeout=10) and not refused.exists():
+            record(name, "PASS", "区内命令自动执行；只读子目录的写入批准后落盘、拒绝即中止")
         else:
-            record(name, "FAIL", f"审批后未见输出；尾部：{repl.buffer[-200:]}")
+            record(name, "FAIL", f"拒绝后应中止且不落盘；尾部：{repl.buffer[-300:]!r}")
     finally:
         repl.close()
 
@@ -117,7 +179,7 @@ def hitl_case(record) -> None:
 def wizard_case(record, api_key: str) -> None:
     """P2.12：首次启动的 /provide 向导走自定义路径并真实探查落盘。"""
     name = "P2.12 /provide 真实向导（PTY）"
-    home = _home(False)
+    home = _home()
     secret = home / ".aaa" / "secret.yaml"
     repl = PtyRepl(home, Path(tempfile.mkdtemp(prefix="aaa-ws-")))
     try:
@@ -185,7 +247,7 @@ def wizard_case(record, api_key: str) -> None:
 def preset_case(record) -> None:
     """P2.13：预置路径一键建渠道——跳过协议与地址，探查失败回落手填。"""
     name = "P2.13 /provide 预置向导（PTY）"
-    home = _home(False)
+    home = _home()
     secret = home / ".aaa" / "secret.yaml"
     repl = PtyRepl(home, Path(tempfile.mkdtemp(prefix="aaa-ws-")))
     try:

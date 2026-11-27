@@ -17,7 +17,7 @@ MCP 桥接：agno 的 MCPTools 只支持异步上下文，而 aaa 的 agent 是�
 这里用一个常驻后台事件循环连接 server，把每个异步 Function 的入口换成
 `run_coroutine_threadsafe(...).result(timeout)` 的同步桥。第三方 MCP 工具
 名字统一加 `mcp_` 前缀，确认标记由 runtime 装配点按当前权限模式名单落
-（read-only 与 danger-full-access 不问，workspace-write 按审批策略）。
+（read-only 与 danger-full-access 不问，workspace-write 每次询问）。
 """
 
 import asyncio
@@ -238,7 +238,7 @@ def _pack_description(pack_dir: Path) -> str:
 class PackSkills(GatedSkills):
     """带技能包视图的技能束：索引里每个包渲染成「名字 + 描述 + 成员名单」。
 
-    names-only（Hermes 式）：包内技能的描述不进索引，但名字全部保留——
+    names-only：包内技能的描述不进索引，但名字全部保留——
     模型不会主动二次发现索引里消失的东西，名字可见即可直接
     `get_skill_instructions(成员名)`。仅在装配点使用，不改 Agno 执行路径。
     """
@@ -350,7 +350,7 @@ def _assemble(entries: Sequence[_SkillEntry]) -> Tuple[Optional[Skills], Dict[st
 def build_skills(skill_dirs) -> Tuple[Optional[Skills], Dict[str, str]]:
     """装配 `agno.skills.Skills`；返回 (技能束, 技能名→来源)。
 
-    发现任意深度（Hermes 语义）：含 `SKILL.md` 的目录是技能且不再下钻；
+    发现任意深度：含 `SKILL.md` 的目录是技能且不再下钻；
     平铺是无包技能，`<根>/<包>/…` 归该包，包目录的 `.disabled` 整包停用，
     技能目录的 `.disabled` 停用单个技能。`skill_dirs` 按 [builtin, user…,
     project] 给出：loader 顺序是优先级的倒序，Agno 同名技能「后者覆盖」，

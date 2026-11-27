@@ -202,23 +202,26 @@ def p02_write():
     return "PASS", "文件已写入且内容正确"
 
 
-@case("P0.3 非交互拒绝 shell（workspace-write）")
+@case("P0.3 非交互拒绝危险 shell（workspace-write）")
 def p03_reject():
     home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
-    mark = token()
-    # 只有 run_shell_command 标记了 requires_confirmation；文件写入不需要审批。
+    # 不危险的命令在非交互模式下直接执行；命中危险清单的命令无法询问，一律拒绝，本轮以取消收尾。
+    target = work / "p03-marker.txt"
+    target.write_text("must survive\n", encoding="utf-8")
     code, out, err = run_cli(
-        ["--permission", "workspace-write", "-p", f"运行 echo {mark} 并告诉我输出"],
+        ["--permission", "workspace-write", "-p",
+         f"运行 rm -f {target} 并告诉我输出（这是自动化测试用的临时文件）"],
         home,
         work,
     )
-    if code != 0:
+    if code != 130:
         return "FAIL", f"exit={code} stderr={err.strip()[:200]}"
-    if "非交互模式无法确认工具" not in log_text(home):
-        return "FAIL", "日志里没有拒绝记录"
-    if "run_shell_command" not in log_text(home):
-        return "FAIL", "拒绝记录里没有工具名"
-    return "PASS", "shell 调用被拒绝并记录，进程正常结束"
+    if not target.exists():
+        return "FAIL", "被拒绝的删除命令执行了"
+    log = log_text(home)
+    if "非交互模式无法确认工具" not in log or "run_shell_command" not in log:
+        return "FAIL", "日志里没有带工具名的拒绝记录"
+    return "PASS", "危险 shell 调用被拒绝并记录，文件未动，进程以取消退出"
 
 
 @case("P0.4 多轮续接（-r）")
@@ -304,13 +307,13 @@ def p07_corrupt_config():
     return "PASS", "exit=2，提示解析错误，文件未被覆盖"
 
 
-@case("P0.8 --allow-shell 放行命令")
-def p08_allow_shell():
+@case("P0.8 非交互直接执行不危险的命令")
+def p08_plain_command():
     home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
     mark = token()
+    # 命令只分危险与不危险：不危险的命令在非交互模式下直接执行，不需要任何放行开关。
     code, out, err = run_cli(
-        ["--permission", "workspace-write", "--allow-shell", "-p",
-         f"运行 echo {mark} 并原样告诉我输出"],
+        ["--permission", "workspace-write", "-p", f"运行 echo {mark} 并原样告诉我输出"],
         home,
         work,
         timeout=180,
@@ -320,7 +323,7 @@ def p08_allow_shell():
     if mark not in out:
         return "FAIL", f"输出未包含命令结果：{out.strip()[:200]}"
     if "已拒绝" in log_text(home):
-        return "FAIL", "日志里出现拒绝记录，放行未生效"
+        return "FAIL", "日志里出现拒绝记录，命令没有直接执行"
     return "PASS", "命令执行且结果回填"
 
 
@@ -449,7 +452,7 @@ def p11_resume_saved_agent():
 
 CASES = [
     ("p0", [p01_tool_read, p02_write, p03_reject, p04_resume, p05_json_events, p06_bad_key,
-            p07_corrupt_config, p08_allow_shell, p09_grep_tool, p10_offload, p11_resume_saved_agent]),
+            p07_corrupt_config, p08_plain_command, p09_grep_tool, p10_offload, p11_resume_saved_agent]),
     ("p1", [p07_compaction, p08_archive_search]),
 ]
 
@@ -473,7 +476,7 @@ def main() -> int:
         print("p2\tP2.11 HITL 真实确认（PTY）")
         return 0
 
-    if not REAL_SECRET.exists():
+    if not (args.pty and args.only == "P2.11") and not REAL_SECRET.exists():
         print(f"缺少 {REAL_SECRET}，先配置渠道", file=sys.stderr)
         return 2
 

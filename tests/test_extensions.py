@@ -12,7 +12,6 @@ from unittest import mock
 from fixtures import FakeModel, text, tool_call
 
 from aaa import plugins as plugins_mod
-from aaa.boundary.policy import APPROVAL_DANGEROUS
 from aaa.config.settings import Settings
 from aaa.extensions import (
     ExtensionRegistry,
@@ -357,7 +356,8 @@ class SessionToolAllowTest(unittest.TestCase):
         from aaa.cli.run import ALWAYS_ALLOW
 
         return SimpleNamespace(
-            ask_approval=lambda name, args, diff=None: asked.append((name, args)) or ALWAYS_ALLOW,
+            ask_approval=lambda name, args, description=None, allow_always=True, mandatory=False:
+                asked.append((name, args)) or ALWAYS_ALLOW,
         )
 
     def test_always_allow_skips_asking_for_rest_of_session(self) -> None:
@@ -378,28 +378,36 @@ class SessionToolAllowTest(unittest.TestCase):
         self.assertEqual(len(asked), 1)
         self.assertEqual(len(confirmed), 2)
 
-    def test_file_review_tools_never_remember_always_allow(self) -> None:
+    def test_judged_asks_never_remember_always_allow(self) -> None:
+        # 需要拦截的询问不提供「本会话总是允许」：即使发射器回了 ALWAYS_ALLOW 也不入会话放行集。
         from aaa.cli.run import approve_requirements
 
-        confirmed, asked, allows = [], [], set()
+        confirmed, asked, allows, approved = [], [], set(), set()
+        root = Path(tempfile.mkdtemp(prefix="aaa-judge-"))
         approve_requirements(
-            [self._requirement("write_file", {"path": "a"}, confirmed)],
-            set(), self._emitter(asked), tool_allows=allows,
+            [self._requirement("run_shell_command", {"args": ["r" + "m", "-f", "x"]}, confirmed)],
+            approved, self._emitter(asked), judge_base=root, judge_mode="workspace-write", tool_allows=allows,
         )
         self.assertEqual(len(confirmed), 1)
         self.assertEqual(allows, set())
+        self.assertEqual(approved, set())
 
-    def test_mcp_tool_follows_dangerous_strategy(self) -> None:
-        # MCP 工具不再设独立外部门：dangerous 策略下未命中危险规则直接放行。
+    def test_mcp_tools_ask_under_workspace_write(self) -> None:
+        # MCP 工具不是可判定的工作区动作：workspace-write 下逐调用询问。
         from aaa.cli.run import approve_requirements
 
         confirmed, asked = [], []
+        emitter = SimpleNamespace(
+            ask_approval=lambda name, args, description=None, allow_always=True, mandatory=False:
+                asked.append(name) or True,
+        )
+        root = Path(tempfile.mkdtemp(prefix="aaa-judge-"))
         approve_requirements(
             [self._requirement("mcp_echo", {"x": 1}, confirmed)],
-            set(), self._emitter(asked), strategy=APPROVAL_DANGEROUS,
+            set(), emitter, judge_base=root, judge_mode="workspace-write",
         )
-        self.assertEqual(asked, [])
-        self.assertEqual(confirmed, [("mcp_echo", {"x": 1})])
+        self.assertEqual(asked, ["mcp_echo"])
+        self.assertEqual(len(confirmed), 1)
 
 
 class ToolGuardTest(unittest.TestCase):
