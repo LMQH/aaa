@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-11-26
+- 更新日期：2026-11-27
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动；内置委派工具在线程中运行独立 Agent、Team 或 Workflow。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`（源码直跑）；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
@@ -18,7 +18,7 @@
 - `runtime/delegation*` — [委派](docs/delegation-design.md)的定义注册、发现、原生执行和确认保存；不承担主会话。
 - `context/params` — 历史轮数、摘要预算与压缩阈值。
 - `insight` — 上下文洞察：只读采集十层构成与 token 估算；`/insight` 渲染，机制见 `src/aaa/insight/DESIGN.md`。
-- `boundary/policy` — 权限模式的能力集合、确认名单与隔离范围；不装配工具。
+- `boundary/policy` — 权限模式的能力集合、确认名单与隔离范围，以及拦截判定 `judge`；`boundary/dangerous_command` 是危险命令清单；不装配工具。
 - `tools/assemble` — 按能力名装配；`builtin/{files,processes,powershell,todos}`、`extensions/weather`。
 - `memory` — 外置协议、发现与宿主；应用持有一个外置实例，内置不属于插件。
 - `../miniviking` — 随 aaa 分发的外置记忆引擎（独立包）：文件树事实源、SQLite 派生索引、LLM 蒸馏与持久任务队列；经 `aaa.memory_engines` 入口点接入，机制见 `src/miniviking/DESIGN.md`。
@@ -26,7 +26,7 @@
 - `sessions/query`、`sessions/index` 与 `sessions/fork` — 会话查询、标题、目录→会话索引与会话分叉。
 - `todo_contract` — TODO 条目契约，tools 与 CLI 共用。
 - `plugins` — 命令模板、技能、MCP 插件的发现与启停；技能包由技能根的分组目录投射（`PACK.md` 描述、`.disabled` 停用）。
-- `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,report,settings_view,usage_stats,diff,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令。
+- `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,report,settings_view,usage_stats,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令。
 - `cli/picker` — 自建选择器与单行输入：`❯` 强调色选中、无底色、输入筛选、Esc 逐级返回。
 - `cli/animations` — 启动动画插件：协议、发现与加载；默认 `default`，可选 `sharingan`。默认动画为 6 行块状 `A` 标识 + 半块 `AAA` 字标，版本贴末行，渐变旋转 + 高光扫过。
 
@@ -40,22 +40,22 @@
 - **记忆查看与切换**：`/memory` 空闲时显示当前记忆引擎并弹出切换菜单；`/memory engine [引擎]` 直达切换（未知引擎拒绝）。运行中只显示状态；关闭时不读旧数据。切换只保存，下次启动生效。
 - **用量账本**：`/usage` 读 `usage.db`；账本从终态 run 增量生成，按 `(渠道, 模型)` 计价，金额入账时冻结。会话分叉复制来的轮次不重复入账。
 - **后台任务**：job 状态只在进程内，有界缓冲；进程退出时 `atexit` 杀掉未结束进程组。
-- **工具与权限**：`boundary` 只授权能力名，`tools.assemble` 装配，数值上限来自配置；`update_user_memory` 由 Agno 内部注册，不受权限模式约束。
+- **工具与权限**：`boundary` 只授权能力名并给出拦截判定，`tools.assemble` 装配，数值上限来自配置；`update_user_memory` 由 Agno 内部注册，不受权限模式约束。
 - **模型/执行体**：模型身份是 `(provider, model_id)`；换模型、权限模式或运行相关配置会重建主 Agent，不改变当前会话 id。
 - **会话恢复**：`-c` 续接当前目录最近的 Agent 会话——先查库内目录索引，索引命中非 Agent 记录时跳过，按 `metadata.cwd` 回落到该目录最近的 Agent 会话；`-r` 按完整 id 或前缀匹配 Agent 会话；`/session` 列出并按更新时间切换 Agent 会话。旧库中已有的 Team 记录不再列出、不可续接，不迁移也不删除。
-- **审批**：`boundary` 声明确认规则与签名，`cli` 负责询问、签名记忆与非交互拒绝；文件改动落盘前显示 diff。
+- **审批**：`boundary` 声明确认规则、拦截判定与签名，`cli` 在暂停处判定并询问、记忆签名、非交互拒绝。需要拦截的动作每次都问，只有批准或中止；拒绝即中止本轮。
 - **取消与续跑**：取消事件不等于完成，不伪造 `cancelled` 终态；非交互 JSON 不新增字段、退出码 130；取消失败要可见且不算取消；`continue_run` 保留 run id、事件 id 与 channel；审批前或审批中被取消都不续跑。
 - **历史**：Agno 原生历史是唯一回放来源；不提供清空上下文的命令，不伪造运行成功或自建回放层。
 - **会话分叉**：`/fork` 回到某一轮之前——当前会话整份复制成新会话，副本只保留目标轮次之前的轮次，原会话不动；同一会话内不做树状导航。
 - **插话与打断**：运行中 Enter = 温和插话——登记「停止后发送」后等工具边界（当前工具结束或新工具发起时）才请求原生取消，取消终态确认后带现场发出；Esc = 立即打断，温和插话挂起时 Esc 升级为立即；Alt+Enter = 排队（FIFO，轮间自动派发；`ESC`+CR 由 prompt_toolkit 原生解析为 `escape`+`enter`，扩展键终端的 `ESC[27;3;13~` 还原为同键序）。Agno 3.1.12 无轮内消息注入挂点，真 steer 待上游装配点。
-- **非交互**：默认拒绝需确认的工具；`--allow-shell` 只放行 `run_shell_command`。
+- **非交互**：无法询问，需要确认的动作一律拒绝；不危险的命令直接执行，危险的被拒并以退出码 130 收尾。
 - **`@文件`**：消息里的 `@路径` 在发送时附加内容——图片走图片通道，文本以 `<file>` 块拼进消息（10 万字符截断）；目录与读不了的路径保留原文并提示，补全逻辑不变。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
 
 ## 待定 / 阻塞
 
 - **沙箱**：本期不做。接入点是 `boundary.Isolation` 的声明与可替换的 `PolicySource`。
-- **隔离强度**：文件工具与 `grep` 受工作区根约束并共用排除路径；相对路径按启动目录解析；shell 的工作目录是启动目录，只有审批，无路径约束。
+- **隔离强度**：文件工具、`grep` 与 `find` 共用排除路径，任何档都生效；`read-only` 的文件根是启动目录，其余两档是整个文件系统；相对路径按启动目录解析，shell 的工作目录是启动目录。`workspace-write` 只拦危险命令与可写范围之外的改动，不解析命令判越界——审批制近似，不是 OS 级隔离；排除路径只约束文件工具，命令不受其约束。
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 的真实渠道验收；压缩与归档检索已在 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准，未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：三处均已用 `scripts/terminal-probe.py` 实测。iTerm2：Shift+Enter `ESC[27;2;13~`、Alt+Enter `ESC[27;3;13~`、Ctrl+Enter `ESC[27;5;13~`、Shift+Tab `ESC[Z`，四者互不混淆，owner 另用物理按键确认换行生效。Terminal.app：不支持扩展键——Shift+Enter 与 Enter 同为 CR、Alt+Enter 为 `ESC`+CR、Ctrl+Enter 无任何字节（被终端吞掉），全程无 CSI u / modifyOtherKeys 序列；外部依据为 fsck.com 终端键盘协议综述（2026-02）与仓库两处笔记，反证源 terminfo.dev（2026-10）同页正文与表格自相矛盾，不采信。另在真实 Terminal.app 窗口里读过未改动的环境（2026-11-25）：`TERM_PROGRAM=Apple_Terminal`、`TERM=xterm-256color`、`COLORTERM=truecolor`，`supports_modified_keys()` 判为 False，白名单依据的环境变量名属实。本机 tmux 3.6a（2026-11-25，脚本模拟外层终端向 tmux 客户端写入 `ESC[27;2;13~`）：默认配置下窗格内只收到裸 `CR`；加上 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` 后原样透传。Omarchy 主机（`thinkbook-omarchy`，tmux 3.8，owner 授权的只读检查）：`~/.config/tmux/tmux.conf` 已设 `extended-keys on` 与 `extended-keys-format csi-u`，外层特性只登记 `xterm-kitty:extkeys`；脚本模拟外层 iTerm2 向 tmux 写入 `ESC[27;2;13~` 或 `ESC[13;2u`，窗格内均收到 `ESC[13;2u`，`cli/key_input.py` 认该形式，兼容。外层为 `xterm-kitty` 时 tmux 起不来（远端没有该 terminfo），只影响从 Mac 以 `TERM=xterm-kitty` ssh 过去的场景。代码事实是 `supports_modified_keys` 用白名单（iTerm2/WezTerm/vscode/ghostty/Windows Terminal/tmux），不含 `Apple_Terminal`。aaa 现在在 tmux 内且未开启 `extended-keys` 时启动会提示怎么修（`key_input.tmux_extended_keys_hint`）。已知限制（只说明、不修）：经 ssh 直连远端时终端类型不随 ssh 传递，Shift+Enter 不可用，见 `docs/commands.md`。未覆盖：WezTerm、ghostty、VS Code、Warp、Windows Terminal 本机未安装（或需 Windows）；「iTerm2 + 本机 tmux」未在真机合测。
@@ -87,14 +87,68 @@
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个，按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品语义先行，架构与模块 `DESIGN.md` 按产品语义逐条复核对齐，范围待拆。
 
+## 权限模型（`workspace-write` 的两类拦截语义；已实施，未提交）
+
+规格 `docs/permissions-design.md`（owner 2026-11-27 批准）已实施在主树：只拦两类动作——命中危险清单的命令、改动可写范围之外的文件，其余一律放行。可写范围是工作区、`/tmp` 与系统临时目录；工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需确认。判定在 `boundary.judge`，询问在 `cli`，工具层没有审批通道。`danger-full-access` 不询问：危险命令直接拒绝，本轮继续。子代理沿用同一规则，没有审批通道就直接拒绝。委派批确认（`workspace-write` 每批一次）、概览/详情两档（`cli.confirm_detail`）与 per-file 变更队列保留。`read-only` 不动；OS 级沙箱在 `docs/memo.md`。
+
+- **对外可见的变化**：需要拦截的动作每次都问，只有批准与拒绝，没有「本会话总是允许」，也不进审批缓存；用户拒绝即中止本轮——界面显示「已中止」，非交互退出码 130。`--allow-shell` 已删除（owner 2026-11-27），非交互只按判定走。`boundary.command_approval` 配置键、`boundary/danger.py` 与 `cli/diff.py` 已删除；旧配置里的 `boundary.command_approval` 会以「未知配置项已忽略」告警一次，直至下次 `/config` 写回。
+- **已知边界**：命令清单是对部分可静态识别动作的预警，不是沙箱；不判断命令写入是否越界，文件工具的排除规则也不约束命令。混合回合里用户拒绝危险命令后，模型可能仍被调用一次，输出丢弃。Windows 的 PowerShell 清单与跨盘路径未在 Windows 实测。
+- **依赖**：新增直接依赖 `tree-sitter`、`tree-sitter-bash`（解析 `sh -c` 脚本里的字面命令），`pyproject.toml` 与 `uv.lock` 已同步；提交时锁文件变更需显式确认。
+- **脚本解析范围**：实现处理了 `sh`、`bash`、`zsh` 的额外选项与参数写法，范围比规格列出的调用形态更宽；独立 QA 仍发现部分静态脚本结构无法识别。owner 2026-11-27 定：到此为止，不再扩面，剩余强度留给沙箱。
+- **已裁决（owner 2026-11-27）**：
+  1. 包装器与脚本解析口径：保持现状，不再新增覆盖，也不写边界清单。
+  2. `danger-full-access` 的文件工具不再走 Agno `Workspace` 的排除路径——`runtime.tools_for_mode` 把放开根的条件从「仅 `workspace-write`」改为两档都放开，工作区顶层 `.git`、`.agents`、`.aws` 随之可读可写，嵌套同名目录仍排除；环境与密钥类排除在任何档都生效（按 `tools/DESIGN.md`，owner 未要求改动）。
+  3. 规则冲突以 Agno 内置规则为准。
+  4. `--allow-shell` 删除。
+  5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
+
 ## 当前验证证据
 
 按工作线分组，只保留最新证据；历史批次在版本控制记录中。
 
+### 权限裁决落地：全权限文件根与 `--allow-shell` 删除（2026-11-27）
+
+- 环境：macOS arm64，项目 `.venv`（Python 3.13，agno 3.1.12）；临时目录充当工作区，不联网。
+- 变更：`runtime.tools_for_mode` 的放开根条件改为 `mode in (MODE_WRITE, MODE_FULL)`——`danger-full-access` 此前落在 Agno `Workspace` 的原生排除分支，读不到也写不了工作区顶层 `.git`，比 `workspace-write` 更严；`--allow-shell` 从 `cli/args.py`、`cli/app.py`、`cli/run.py` 三个入口整体删除（两个非交互 emitter 的放行分支一并去掉）。
+- 命令或人工步骤：`./tests/run.sh`；`uvx --offline ruff==0.17.6 check src tests`；`PYTHONPATH=src .venv/bin/python -m aaa --help` 与 `-m aaa --allow-shell -p hi`；防假验证——把 `unrestricted` 条件改回旧值，新增用例变红。
+- 预期依据：`docs/permissions-design.md`「`danger-full-access`」与「危险清单」；`src/aaa/cli/DESIGN.md` 非交互一条。
+- 结果：离线回归 564 项 OK（skip 1），ruff 全过。新增 `test_tools_scope.py::test_full_access_reaches_workspace_top_readonly_subdirs`：全权限档读 `.git/config`、写 `.git/config` 成功，嵌套 `sub/.git/inner` 仍被排除；改回旧条件该用例失败（`Error: path is excluded from this workspace`）。`--help` 不再列出 `--allow-shell`，传入该参数退出 2。新增 `test_cli_run_lifecycle.py::NonInteractiveShellTest` 两项：参数被拒（退出 2）、`PlainEmitter` 对 shell 一律不批准——补上删除本身的回归守护。
+- 独立 QA（`QaFullAccessDelta`，2m13s，只读，受审修订 HEAD `91d7f3a` + 工作区）：结论 Pass（附 1 条 Low 覆盖缺口）。全权限档 `.git` 读写放行、嵌套仍拒；三档下 `.env`、`*.pem` 均拒绝且列表不显示；`--allow-shell` 代码零残留；防假抽查把它加回去时套件仍全绿，据此提出 D1「删除本身无用例守护」——已补上述两项。残余：`.agents`/`.aws` 未逐项实测（同分支推断等价）；非交互 `--mode json` 不再有 `confirm_approved` 事件，未做真实渠道端到端。
+- 证据位置：本节与 `tests/run.sh` 输出；`tests/test_tools_scope.py`、`tests/test_cli_run_lifecycle.py`。
+- 未覆盖：真实渠道的 P0.2（全权限写入）未重跑；`.agents`、`.aws` 只在装配层断言，未单独起会话走查；非交互 `--mode json` 的 `confirm_approved` 消失属行为收缩，只在文档同步，未做真实渠道端到端。
+
+### 权限规格实施（2026-11-27）
+
+- 环境：macOS arm64，项目 `.venv`（Python 3.13，agno 3.1.12），临时 HOME 与工作目录；终端用例用离线模型夹具，不联网、不碰真实渠道。
+- 命令或人工步骤：`./tests/run.sh`；`.venv/bin/python tests/e2e.py --pty --only P2.11`；`uvx --offline ruff==0.17.6 check src tests`；防假验证——在内存或临时副本里改坏实现，确认对应用例变红；非交互入口离线走查一次（真实 `aaa` 入口、假模型、临时 HOME）。
+- 预期依据：`docs/permissions-design.md` 全部条款；`src/aaa/boundary/DESIGN.md`「拦截规则」。
+- 结果（下列收尾修订前）：离线回归运行 558 项（跳过 1），ruff 全过，终端用例 P2.11 通过：区内命令自动执行，工作区顶层 `.git` 写入批准后落盘，拒绝后显示「已中止」且不落盘，面板不提供「本会话总是允许」。非交互入口：危险命令被拒、文件未动、日志有带工具名的拒绝记录、退出码 130。
+- 独立 QA（`QaPermissionRecheck`，受审指纹 `8a36287f6f4e83b31e2c47a669d7ddcd462d84e021542fa1a55c94e39287b34d`）：Pass，附非阻断项。权限口径待裁决；其余遗留项见下方收尾验收。
+- 证据位置：`tests/test_units.py`、`tests/test_tools_scope.py`、`tests/test_delegation.py`、`tests/pty_cases.py:hitl_case`。
+- 未覆盖：真实渠道的 P0.3、P0.8 已按新规则改写（危险命令被拒；不危险命令直接执行）但未重跑；Windows 的 PowerShell 清单与跨盘路径；真实终端里委派批确认与批后汇总的走查。
+
+### 委派治理吸收三项批次机制（2026-11-27 搬入主树）
+
+- 环境：同上。
+- 命令或人工步骤：`./tests/run.sh`；防假验证同上。
+- 预期依据：`docs/delegation-design.md`「批次治理」；`src/aaa/runtime/DESIGN.md`「委派」。
+- 结果：离线回归 558 项 OK（skip 1）。批量质量门（三种拒绝理由各自可辨、重复 input 放行、单项不设门）、摘要预算（头 75% 尾 25% 按整行对齐、全文落盘、页脚给出回读路径）、实时日志（生命周期与工具调用逐行落盘、只记结果首行、被拒绝的调用同样留痕；建不出来或写失败时停用且不影响委派）、委派批确认的概览/详情两档、需用户确认的第三方工具在子代理里不执行，各有用例。测试把实时日志目录隔离到临时目录。
+- 证据位置：`tests/test_delegation.py`。
+- 未覆盖：实时日志的并发追加写；真实终端里 `tail` 实时日志与批确认面板的走查。
+
+### 权限与委派收尾验收（2026-11-27）
+
+- 环境：macOS arm64，项目 `.venv`，隔离 HOME 与 TMPDIR，禁网；PowerShell 路径使用 POSIX 替身进程，不执行脚本。
+- 步骤：`CloseoutQa` 用 `.venv/bin/python -B -W error::ResourceWarning` 运行 `unittest` 定向用例，并在独立进程中注入回归变体；具体命令与文件 SHA-256 见 [复核报告](agent://CloseoutQa)。
+- 预期依据：`src/aaa/runtime/DESIGN.md`「委派」与 `src/aaa/boundary/DESIGN.md`「拦截规则」。
+- 结果：Pass；5 项通过、无跳过，5 个回归变体均使对应用例失败。长首行与尾部保持分行且正文不超预算；批次目录可写时，实时日志创建失败不影响全文回读；PowerShell 解析子进程使用宿主指定路径。
+- 证据位置：`tests/test_delegation.py`、`tests/test_units.py`；受审 `HEAD` 为 `91d7f3a821f9dde89d4ff24a66c6ee8c1bdd4803`，工作区文件指纹见复核报告。
+- 未覆盖：Windows 真机与原生 PowerShell 解析器；本轮未重跑全量、PTY 或真实渠道。
+
 ### 渠道预置第一批与 GLM 适配（2026-11-26）
 
 - 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；PTY 用临时 HOME，P2.13 以假 key 打真实 moonshot 端点（401 回落手填），P2.12 用本机 deepseek 渠道真实探查。
-- 变更：`/provide` 新建渠道先问「平台」——十三家预置（OpenAI/Anthropic/Gemini/Kimi/Zhipu/Zhipu Coding Plan/Qwen/MiniMax/OpenRouter/SiliconFlow/Ollama/LM Studio/Unsloth）一键落协议与地址，渠道 id 预填、`name` 写预置展示名；「自定义」走原流程。`model/provider.py` 新增 `ProviderPreset`/`PRESETS`/`preset_for`，`API_CLASSES` 增 `moonshot`/`dashscope`/`minimax`/`openrouter`/`siliconflow`/`glm`/`openai`/`anthropic`/`gemini` 九条，表值为惰性加载器（避免启动即导入全部官方 SDK）；官方 SDK `anthropic` 2.14.0 与 `google-genai` 3.6.1 进基础依赖（`uv add`，同 Pi `pi-ai` 的硬依赖做法，owner 2026-11-26 指示），`pyproject.toml` 与 `uv.lock` 同步；`build_model`/`build_title_model` 先解析加载器、再按类签名裁剪构造参数（`Claude`/`Gemini` 不收 `base_url`——端点锁官方，`Gemini` 不收 `max_tokens`）。`glm` 指向新增的 `model/glm.py`（`GLM(OpenAILike)` 最小适配，不覆盖采样与 thinking 参数，`max_tokens` 不设）。智谱按量与订阅分列 `glm` 与 `zhipu-coding-plan` 两条预置——官方 Key 互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效。展示名一律品牌/产品名、不加地区括号（owner 规则：国内品牌 zhipu、国际 z.ai；确需区分时用 id 后缀，当前都不加）；菜单条目只展示「展示名 + 地址」，并按 `group`（厂商直连/聚合平台/本地服务）三节灰条分组展示，导航跳过分隔条、选择与落盘行为不变。本地三家（`ollama`/`lmstudio`/`unsloth`，`local=True`）为本机 OpenAI 兼容服务：Base URL 以默认端口预填可改，Key 默认占位 `local`（Unsloth 需其 Studio 生成的 `sk-unsloth-…`）；`anthropic`/`gemini` 为原生协议，模型探查不适用，照旧回落手填。落盘形状不变。机制并入 `src/aaa/model/DESIGN.md`，用法表进 `docs/extending/models-and-channels.md`；计划文件 `channels-presets-design.md` 按其验收条款删除。
+- 变更：`/provide` 新建渠道先问「平台」——十三家预置（OpenAI/Anthropic/Gemini/Kimi/Zhipu/Zhipu Coding Plan/Qwen/MiniMax/OpenRouter/SiliconFlow/Ollama/LM Studio/Unsloth）一键落协议与地址，渠道 id 预填、`name` 写预置展示名；「自定义」走原流程。`model/provider.py` 新增 `ProviderPreset`/`PRESETS`/`preset_for`，`API_CLASSES` 增 `moonshot`/`dashscope`/`minimax`/`openrouter`/`siliconflow`/`glm`/`openai`/`anthropic`/`gemini` 九条，表值为惰性加载器（避免启动即导入全部官方 SDK）；官方 SDK `anthropic` 2.14.0 与 `google-genai` 3.6.1 进基础依赖（`uv add`，owner 2026-11-26 指示），`pyproject.toml` 与 `uv.lock` 同步；`build_model`/`build_title_model` 先解析加载器、再按类签名裁剪构造参数（`Claude`/`Gemini` 不收 `base_url`——端点锁官方，`Gemini` 不收 `max_tokens`）。`glm` 指向新增的 `model/glm.py`（`GLM(OpenAILike)` 最小适配，不覆盖采样与 thinking 参数，`max_tokens` 不设）。智谱按量与订阅分列 `glm` 与 `zhipu-coding-plan` 两条预置——官方 Key 互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效。展示名一律品牌/产品名、不加地区括号（owner 规则：国内品牌 zhipu、国际 z.ai；确需区分时用 id 后缀，当前都不加）；菜单条目只展示「展示名 + 地址」，并按 `group`（厂商直连/聚合平台/本地服务）三节灰条分组展示，导航跳过分隔条、选择与落盘行为不变。本地三家（`ollama`/`lmstudio`/`unsloth`，`local=True`）为本机 OpenAI 兼容服务：Base URL 以默认端口预填可改，Key 默认占位 `local`（Unsloth 需其 Studio 生成的 `sk-unsloth-…`）；`anthropic`/`gemini` 为原生协议，模型探查不适用，照旧回落手填。落盘形状不变。机制并入 `src/aaa/model/DESIGN.md`，用法表进 `docs/extending/models-and-channels.md`；计划文件 `channels-presets-design.md` 按其验收条款删除。
 - 命令与步骤：`uvx ruff==0.17.6 check <改动文件>`；`./tests/run.sh`；`tests/e2e.py --pty --only P2.13` 与 `--only P2.12`。
 - 预期依据：`src/aaa/model/DESIGN.md`「渠道预置」节；`tests/test_channels_presets.py`。
 - 结果：ruff 全过；离线回归 531 项 OK（skip 1）。新增 `tests/test_channels_presets.py` 18 项：表不变量（十三家、id 唯一合法、`api` 已注册、`base_url` 形状按 `local` 区分、展示名无地区括号）、官方三家端点、本地三家端点与协议、缺 SDK 时得到含包名与「安装」提示的 RuntimeError、`preset_for` 命中与未知、`zhipu-coding-plan` 命名（旧 id `glm-coding-plan` 不保留）、`glm` 映射到 aaa 适配类、`glm` 与 `zhipu-coding-plan` 端点分立且协议同类、每个预置 `build_model` 构造出对应类（十三家全部真构造，含 Claude/Gemini 签名裁剪）、GLM 是 OpenAILike 且不带附加默认、预置路径协议菜单未出现且产出字段等于预置、本地预置 Base URL 与 Key 以默认值预填、自定义路径仍问协议与地址、平台菜单按三组灰条分节（直连/聚合/本地/自定义四节、组序与成员断言）、渠道 id 预填默认值。PTY：P2.13 预置路径 PASS（按表内下标动态定位 Kimi → 假 key → 401 回落手填 → 落盘 `api=moonshot`、`base_url` 正确、`name=Kimi`、默认 `kimi/moonshot-v1-8k`、权限 0600）；P2.12 自定义路径在平台菜单（十三项）之后照常 PASS（真实探查 deepseek）。
@@ -116,12 +170,12 @@
 ### find 工具接入（2026-11-26）
 
 - 环境：macOS arm64，`.venv` Python 3.13，agno 3.1.12；工作区含并行线未提交改动。
-- 变更：内置工具新增 `find`——按 glob 模式找文件，直接挂 Agno `CodingTools`（只摘 find，其余工具与自带指引全部关闭，`add_instructions=False`），边界用其自带的 `base_dir` 限定（`restrict_to_base_dir=True`），不接入 Workspace 排除规则。`boundary/policy.py` 新增能力名 `find` 并加入三档预设（只读，不进任何确认名单）；`runtime/prompt.py` files 段触发器与 `prompts/files.md` 指引同步（`list_files` 回归纯列目录，`find` 接管按名找文件，并说明其不做排除过滤）。
+- 变更：内置工具新增 `find`——按 glob 模式找文件，是 `WorkspaceTools` 自带实现，与文件工具共用排除规则与豁免项并跳过符号链接。`boundary/policy.py` 新增能力名 `find` 并加入三档预设（只读）；`runtime/prompt.py` files 段触发器与 `prompts/files.md` 指引同步（`list_files` 回归纯列目录，`find` 接管按名找文件）。
 - 命令与步骤：`uvx ruff==0.17.6 check <改动文件>`；`./tests/run.sh`。
 - 预期依据：`src/aaa/tools/DESIGN.md`「文件与检索」表与可见性表；`tests/test_units.py::PolicyTest`。
 - 结果：ruff 全过；离线回归 507 项 OK（skip 1）。新增 `tests/test_tools_scope.py::test_find_matches_by_glob_in_every_mode`：三档均装配、`*.py` 顶层匹配、`**/*.py` + `path` 子目录匹配、不进确认名单；`test_units.py` read-only 能力集断言同步为含 `find`。
 - 证据位置：本节与 `tests/run.sh` 输出。
-- 未覆盖：`find` 的交互式端到端走查（未起真实会话调用）；`CodingTools.find` 对符号链接与越界 glob 的行为直接复用 Agno 实现，未在 aaa 侧加测。
+- 未覆盖：`find` 的交互式端到端走查（未起真实会话调用）。
 
 ### /mcp 命令（2026-11-26）
 
@@ -142,11 +196,12 @@
 - 结果：ruff 全过；离线回归 487 项 OK（skip 1，12 秒）。新增断言：`test_mcp_tool_confirmation_follows_mode`（三档模式下 MCP 标记 False/True/False）、`test_mcp_tool_follows_dangerous_strategy`（dangerous 下未命中危险规则自动放行）；`SessionToolAllowTest` 原「本会话总是允许」路径在 `always` 策略下行为不变；记忆引擎声明确认的路径不受影响。
 - 证据位置：本节与 `tests/run.sh` 输出；`tests/test_agent_build.py`、`tests/test_extensions.py`、`tests/test_units.py`。
 - 未覆盖：真实 MCP server 的交互式审批走查（用例与既有 toy MCP 单测同路径，未单独立 PTY 用例）；Windows。
+- 后续（2026-11-27）：审批策略随权限规格实施废除；MCP 与编程扩展工具的确认改为 `always` 在任何模式下每次询问、`mode` 只在 `workspace-write` 询问，见 `src/aaa/extensions/DESIGN.md`。
 
 ### 技能包（目录即包，2026-11-25）
 
 - 环境：macOS arm64，`.venv` Python 3.13。单测用临时目录；界面走查用 PTY（默认 80 列）、临时 HOME、合成技能（平铺 1 个 + `lark-cli` 包内 2 个，附 `PACK.md`）与指向 `127.0.0.1:9` 的假渠道。
-- 变更：撤 TOML 声明式包。发现改 Hermes 语义——任意深度，含 `SKILL.md` 的目录即技能且不再下钻（点目录、符号链接目录、技能支持目录不进）；`<根>/<包>/…` 归包，包名取根下第一段；`PACK.md` 给包描述；`.disabled` 支持技能与包两级停用。索引 names-only（`PackSkills`：包条目 = 名字 + 描述 + 成员名单，包内技能描述省略、名字保留；read-only 变体 `without_scripts()` 保留包视图并收起脚本工具）。信任指纹与发现共用遍历：嵌套技能文件与 `PACK.md` 全部进指纹。`GatedSkills` 由 `PackSkills` 取代，TOML 读写、`SKILL_PACKS_FILE` 与 `packs_file` 装配参数移除。
+- 变更：撤 TOML 声明式包。发现改为目录即包的语义——任意深度，含 `SKILL.md` 的目录即技能且不再下钻（点目录、符号链接目录、技能支持目录不进）；`<根>/<包>/…` 归包，包名取根下第一段；`PACK.md` 给包描述；`.disabled` 支持技能与包两级停用。索引 names-only（`PackSkills`：包条目 = 名字 + 描述 + 成员名单，包内技能描述省略、名字保留；read-only 变体 `without_scripts()` 保留包视图并收起脚本工具）。信任指纹与发现共用遍历：嵌套技能文件与 `PACK.md` 全部进指纹。`GatedSkills` 由 `PackSkills` 取代，TOML 读写、`SKILL_PACKS_FILE` 与 `packs_file` 装配参数移除。
 - 命令与步骤：`uvx ruff==0.17.6 check src tests`；`./tests/run.sh`（484 项 OK，skip 1）；`tests/test_skill_packs.py` 18 项；PTY 里 `/skills`、`/insight`、`/plugin` → 回车停用 → 重启 → `/skills`、`/insight` → `/plugin lark-cli` 启用 → 重启 → `/skills`。
 - 预期依据：`docs/extending/skills.md`「技能包」一节，`src/aaa/runtime/DESIGN.md` 装配节的技能条。
 - 结果：ruff 全过，484 项 OK。单测覆盖：递归发现（平铺与包内并存、支持目录与点目录不误判、符号链接不下钻）、两级停用、跨根同名优先级不变、names-only 渲染（包条目含描述与成员名单、包内描述省略、成员正文可读、无包技能保持完整条目）、read-only 保留包视图并收脚本工具、信任指纹含嵌套文件与 `PACK.md`、`/plugin` 切包写 `.disabled`、`/skills` 带 `[包名]`。PTY：初始 `/skills` 列出平铺与包内技能（`[lark-cli]` 标签）；`/plugin` 停用 `lark-cli` 提示重启生效；重启后 `/skills` 只剩平铺技能；启用后恢复。

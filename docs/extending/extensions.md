@@ -61,9 +61,9 @@ def my_tool(query: str) -> str:
     return "..."
 ```
 
-- 工具名固定为 `ext_<扩展名>_<name>`；前缀只用于识别来源，不设独立审批门，与内置工具同走当前审批策略。用户可在审批时选「本会话总是允许」按工具名放行。
+- 工具名固定为 `ext_<扩展名>_<name>`；前缀只用于识别来源，不设独立审批门。带确认标记的调用一律询问，用户可在审批时选「本会话总是允许」按工具名放行。
 - `capability`：填 boundary 能力名（`read`/`write`/`shell`…）则跟随该能力在各权限模式的存在性；自定义名（建议 `ext/<扩展名>/<工具>`）默认 `workspace-write` 以上可得，`read_safe=True` 才全模式可得。
-- `confirm`：`always` 恒进入审批循环，最终是否询问由当前审批策略判定；`mode` 跟随当前模式的确认名单（read-only 与 danger-full-access 不问，workspace-write 询问）。
+- `confirm`：`always` 在任何模式下每次询问；`mode` 只在 `workspace-write` 询问（read-only 与 danger-full-access 不问）。两者都可选「本会话总是允许」。
 
 ## 事件
 

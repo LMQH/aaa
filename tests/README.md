@@ -70,12 +70,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -m unittest test
 |---|---|---|---|
 | P0.1 | 真实工具调用 | read-only，临时工作目录放 `data.txt`，要求模型读取 | 输出包含文件标记 |
 | P0.2 | 真实写入 | `danger-full-access`，要求写 `out.txt` | 文件存在且含标记 |
-| P0.3 | 非交互拒绝 shell | `workspace-write`，要求执行 `echo` | 日志含「非交互模式无法确认工具」与 `run_shell_command`；进程正常结束 |
+| P0.3 | 非交互拒绝危险 shell | `workspace-write`，要求用 `rm -f` 删除一个测试文件 | 退出码 130；文件仍在；日志含「非交互模式无法确认工具」与 `run_shell_command` |
 | P0.4 | 多轮续接 | json 模式第一轮埋标记并取 `session_id`，`-r` 追问 | 续接后答出标记 |
 | P0.5 | JSON 事件流 | 要求列目录 | 出现 `tool_start`；`result` 带 `session_id` 与非零 `tokens` |
 | P0.6 | 错误路径 | 临时配置换成坏 key | 退出码非 0；日志含 `ERROR` |
 | P0.7 | 损坏配置不被覆盖 | 把 `secret.yaml` 写成非法 YAML 后启动 | 退出码 2；提示解析错误；文件字节不变 |
-| P0.8 | `--allow-shell` 放行 | `workspace-write` + `--allow-shell`，要求执行 `echo` | 命令执行、结果回填；日志无拒绝记录 |
+| P0.8 | 非交互直接执行不危险的命令 | `workspace-write`，要求执行 `echo` | 命令执行、结果回填；日志无拒绝记录 |
 | P0.9 | grep 工具 | read-only，要求用 grep 找 `build_agent` 定义位置（Agno `CodingTools`） | 答出 `src/app.py`（正则检索闭环） |
 | P0.10 | 大结果卸载可回读 | read-only，1500 行文件，要求读最后一行 | 会话库出现 `<result id=` 与 `read_result`；答出末行标记 |
 

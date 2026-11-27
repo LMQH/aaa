@@ -24,5 +24,7 @@
 | `从任务到目标的Goal设计方法.md` | Harrison Chase《Goal Engineering》：目标设计以便于人工反馈为核心约束，含 Actively AI 案例 | LangChain 官方博客（2026-11-14） |
 | `PersonalAgent与BusinessAgent架构差异调研.md` | 两种形态的四条结构性差异与十维对照；Agno（身份/存储/外壳强、执行缝缺）、Pi Core（镜像互补）、Hermes（多实例≠多租户）三条技术线的租户化距离与选型含义 | agno 3.1.12 源码复核 + Pi 源码快照 + omp 19.0.0 发布说明 + Hermes 官方文档（2026-11-19） |
 | `佐助写轮眼进化历程.md` | 《火影忍者》佐助三勾玉→万花筒→永恒万花筒的契机、经历与能力差别整理（非技术参考） | 原作主线整理（2026-11-18） |
+| [`hermes-delegation.md`](hermes-delegation.md) | Hermes `delegate_task` 全景深读：spawn/list/steer/stop 四模式、子代理构造与工具剥离、leaf/orchestrator 递归、批量并行 join、整批后台派发与 completion 回注、live transcript、摘要预算与 spill、output_schema 契约、worktree 写隔离、心跳与配置面；与 aaa 现状逐维对照 | 本机 Hermes 源码 HEAD 直读（2026-11-26） |
+| [`codex-workspace-write.md`](codex-workspace-write.md) | Codex workspace-write 的拦截语义（源码级）：可读可写范围、文件写审批、命令审批、危险命令清单、无内置默认规则 | GitHub `openai/codex` 提交 `f229915` 直读（2026-11-27） |
 
 新增调研：按主题建文件，开头一段写结论与置信度，并把条目补进本表。

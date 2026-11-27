@@ -43,7 +43,7 @@ transport = "streamable-http"
 ## 运行期行为
 
 - 工具名统一加 `mcp_` 前缀（超过 64 字符会截断）；来源可据此识别。
-- MCP 工具的确认跟随权限模式：read-only 与 danger-full-access 不询问；workspace-write 按当前审批策略（`boundary.command_approval`，默认 `always` 每次询问）。
+- MCP 工具的确认跟随权限模式：read-only 与 danger-full-access 不询问；workspace-write 每次询问，可选「本会话总是允许」。
 - 连接失败的插件只记日志，不阻断启动；失败名单会在启动日志中出现。
 - 连接与单次调用的超时共用 `extensions.mcp_timeout`（默认 120 秒），可用 `/config extensions.mcp_timeout <秒>` 调整。该键为即时档：值立即保存；已建立的 MCP 工具在下次重建 Agent（如切换模型）或重启后采用新值。
 
@@ -62,4 +62,4 @@ transport = "streamable-http"
 
 1. `/plugin` 里看不到：检查目录名与 `extension.toml` 文件名，以及 TOML 是否有 `[mcp]` 且含 `command`/`url`。
 2. 看到但工具不可用：看启动日志里的连接失败名单；常见原因是命令不存在、凭据缺失、网络不可达。
-3. 工具存在但每次都被打断：确认在 `workspace-write` 且审批策略为 `always`（默认）时发生；换 `dangerous` 策略或 `danger-full-access` 模式后 MCP 调用不再询问。
+3. 工具存在但每次都被打断：`workspace-write` 下 MCP 工具每次询问；选「本会话总是允许」后本会话不再询问，换 `danger-full-access` 模式后不询问。

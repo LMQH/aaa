@@ -47,16 +47,15 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `--permission <模式>` | 本次运行的权限模式，取值同 `/mode` |
 | `-c`、`--continue` | 续接当前目录最近可续聊的 Agent 会话 |
 | `-r`、`--resume <ID>` | 按 id 或前缀续接 Agent 会话 |
-| `--allow-shell` | 非交互模式下自动放行 `run_shell_command`（默认拒绝）；与 `--permission workspace-write` 搭配使用 |
 | `--trust-repo` | 始终信任当前仓库的项目级可执行扩展（启动动画、记忆引擎、MCP 扩展），跳过交互确认 |
 
 - `--model` 只影响本次运行，不改写默认模型。
 - `-c` 与 `-r` 互斥。
-- 退出码：`0` 成功，`1` 运行失败或被中断，`2` 用法/配置问题，`130` 被 Ctrl-C 取消。
+- 退出码：`0` 成功，`1` 运行失败或被中断，`2` 用法/配置问题，`130` 本轮被取消（Ctrl-C，或需要确认的动作被拒绝）。
 
 ### JSON 事件
 
-`--mode json` 逐行输出，类型为 `model_start`、`content`、`tool_start`、`tool_done`、`tool_error`、`error`、`cancelled`、`confirm_required`、`confirm_approved`（带 `--allow-shell` 时），末行 `result`（含 `session_id`、`content`、`tokens`、`duration_s`、`error`）。每个事件带对应字段（`tool`、`args`、`duration_s`、`text`、`message`）。
+`--mode json` 逐行输出，类型为 `model_start`、`content`、`tool_start`、`tool_done`、`tool_error`、`error`、`cancelled`、`confirm_required`，末行 `result`（含 `session_id`、`content`、`tokens`、`duration_s`、`error`）。每个事件带对应字段（`tool`、`args`、`duration_s`、`text`、`message`）。
 
 ### 委派
 
@@ -136,34 +135,35 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 | 模式 | 文件工具 | Shell |
 |---|---|---|
-| `read-only`（默认） | 读、列目录、搜索 | 无 |
-| `workspace-write` | 上行 + 写、编辑、移动 | 有，执行前确认 |
-| `danger-full-access` | 上行 + 删除 | 有，无需确认 |
+| `read-only`（默认） | 读、列目录、搜索，限于启动目录 | 无 |
+| `workspace-write` | 上行，范围不限；写入只有落在可写范围之外才确认 | 有，只有命中危险清单才确认 |
+| `danger-full-access` | 上行 + 删除，不确认 | 有，危险命令直接拒绝 |
 
 `/mode` 不带参数时弹选择菜单，带参数时校验取值。
 
 ### 执行确认
 
-`workspace-write` 下模型请求 shell 命令时，本轮暂停并逐个询问：
+`workspace-write` 只拦两类动作，其余直接执行：
+
+- 命中危险清单的命令，如带强制选项的删除（`rm -f`），包括经 `sudo`、`env`、`sh -c` 等包装的形式。
+- 改动可写范围之外的文件。可写范围是启动目录、`/tmp` 与系统临时目录；启动目录下的 `.git`、`.agents`、`.aws` 可读，改动需要确认。
 
 ```
-  ? run_shell_command {"args": ["ls", "-la"]}
+  · run_shell_command：强制删除（rm 带强制选项）
 审批待处理：↑↓ 选择，Enter 确认，Esc 拒绝。
 ```
 
 - 审批出现后 ↑↓/Enter/Esc 直接作用于审批，不需要 F2；挂载 500ms 后确认键才生效，防止误放行。
 - 草稿仍可输入；草稿非空时按 Enter 表示「拒绝并发送这条消息」，不会误批准。
-- 确认选中「批准」才放行；「拒绝」、Esc 与输入不可用都按拒绝处理。
-- 同一「工具 + 参数」在本会话内批准一次后不再询问；换参数或换命令会重新询问。
-- 拒绝会把拒绝结果回填给模型，本轮继续而不是报错。
+- 这类确认每次都问，只有「批准」与「拒绝」；「拒绝」、Esc 与输入不可用都按拒绝处理，本轮随即中止，动作不执行。
+- 其余需要确认的操作（安装插件或技能、外置记忆工具、扩展声明的工具）可选「本会话总是允许」，或对同一「工具 + 参数」在本会话内批准一次；拒绝把拒绝结果回填给模型，本轮继续而不是报错。
 - 非交互模式（`-p` / `--mode json`）无法提问，一律拒绝。
-- 文件改动（write/edit/move）落盘前显示 diff：行级红绿，配对行的变化片段加强底色。
+- `danger-full-access` 不询问：危险命令直接拒绝，理由回填给模型，本轮继续。
+- 委派批次在 `workspace-write` 下每批确认一次，确认内容分两档，可经 `/config cli.confirm_detail` 切换（默认概览：入口名、任务数、声明的工具名与输入摘录）。
 
 ## `/todos`：任务清单
 
 工具写入的清单按阶段分组展示；`[x]` 完成、`[>]` 进行中、`[ ]` 待办，编号为全局编号。同一会话最多一个进行中任务。
-
-审批策略可经 `/config boundary.command_approval` 调整：`always`（默认，每条都问）/ `dangerous`（只问命中危险规则的命令，其余自动放行）。
 
 ## `/usage`：用量与花费
 

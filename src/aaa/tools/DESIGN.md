@@ -2,7 +2,7 @@
 
 ## 边界与目标
 
-模型可调用的工具本体，按两个域组织：`builtin/`（文件、检索、进程、任务清单）与 `extensions/`（天气）。`assemble.build_tools` 只接受「能力名清单 + 文件根 + 需确认工具名 + 数值上限」，**不 import `boundary`**——权限模式与能力清单的合并由 `runtime.tools_for_mode` 完成。工具失败必须变成可读结果回填给模型，不能把异常抛穿进程。
+模型可调用的工具本体，按两个域组织：`builtin/`（文件、检索、进程、任务清单）与 `extensions/`（天气）。`assemble.build_tools` 只接受「能力名清单 + 文件根 + 需确认工具名 + 数值上限」与三个装配参数（`changed` 改动收集器、`unrestricted`、`readonly_dirs`），**不 import `boundary`**——权限模式与能力清单的合并由 `runtime.tools_for_mode` 完成。工具失败必须变成可读结果回填给模型，不能把异常抛穿进程。
 
 能力名是本模块与调用方唯一的共享词汇：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `find` / `shell` / `powershell`。新增能力就在这里加一个键，不在 `boundary` 里写分支。
 
@@ -22,18 +22,20 @@ tools/
 
 ## 工具清单（模型可见 16 个）
 
-### 文件与检索（`builtin/files.py` + Agno `CodingTools`）
+### 文件与检索（`builtin/files.py`）
 
 | 工具 | 作用 | 约束 |
 |---|---|---|
 | `read_file` | 读文件，带行号 | 单文件上限 `tools.file_max_lines` 行 / `tools.file_max_length` 字节（默认 2000 / 200KB） |
 | `list_files` | 列目录，可按 `pattern` 递归 | 剪枝 `.git`、`node_modules` 等 |
 | `grep` | 正则检索，带行号 | 与文件工具是同一个 `WorkspaceTools`：共用排除规则，默认从启动目录搜起；Python 正则，不起子进程 |
-| `find` | 按 glob 模式找文件，如 `**/*.json` | 来自 Agno `CodingTools`（只摘 find 装配，自带指引关闭）；边界是其自带的 `base_dir` 限定，不走 Workspace 排除规则 |
+| `find` | 按 glob 模式找文件，如 `**/*.json` | 与文件工具是同一个 `WorkspaceTools`：共用排除规则与豁免项，默认从启动目录找起 |
 | `write_file` | 新建或整体覆盖 | 父目录自动创建 |
 | `edit_file` | 精确文本替换 | 只允许唯一匹配，多处匹配报错 |
-| `move_file` | 移动或重命名 | 限定工作区根 |
+| `move_file` | 移动或重命名 | 源与目标都经同一路径解析 |
 | `delete_file` | 删除 | 仅 `danger-full-access` 可见 |
+
+三个写类工具不判权限：能不能写由宿主在调用前的暂停处决定（规则见 `src/aaa/boundary/DESIGN.md`），工具层只执行排除规则。
 
 ### 受管进程（`builtin/processes.py`）
 
@@ -79,9 +81,10 @@ tools/
 ## 计划
 
 - **图片读取**：`read_file` 支持图片（jpg/png 等）作为附件送入多模态模型。已立项择期实现；实现前 `read_file` 保持纯文本。
-- **workspace-write 越界转审批与 per-file 变更队列**：文件工具越界由硬拒转 HITL 审批；写路径挂按 realpath 键的 per-file 串行队列（参考 Pi `file-mutation-queue`），治理委派批内的并行交错写。权威口径见 `docs/permissions-design.md`。
 
 ## 拥有者与不变量
+
+- **工作区根、排除规则与 per-file 变更队列**：文件与检索类工具的根由装配给出——`read-only` 是启动目录，其余两档是文件系统锚点。根放开时（`unrestricted`）工具层只执行排除规则，能不能写由宿主在调用前的暂停处判定；排除规则在任何档都生效，放开根时唯一的例外是工作区顶层的只读子目录可读（`readonly_dirs`）。`write_file` / `edit_file` / `move_file` 走按 realpath 键的 per-file 串行队列（shell 改文件绕过队列，属固有边界），成功改动登记进批内共享的改动收集器（委派汇总用）。
 
 - `weather`：wttr.in 纯文本接口，无 API Key、无额外依赖；任何异常都返回 `Error: …` 文本。
 - `todos`：状态存在 `run_context.session_state["todos"]`，随会话写库；条目形如 `{"text", "done"}`。
@@ -92,15 +95,15 @@ tools/
 - 输出超出上限时截断并加 `[output truncated]`；返回前按 `tail` 取末尾行。默认上限高于 Agno 卸载阈值，让超限结果以「信封 + 可回读全文」的形态进上下文。
 - 退出码非零时优先返回 stderr，其次 stdout，两者皆空时返回 `Error: exit code N`。
 - 后台 job id 必须是 8 位十六进制，直接用于路径拼接前先校验，防穿越。
-- 相对路径按启动目录解析，命令也在启动目录执行；根只决定文件工具的边界，三档里只有 `danger-full-access` 的根是文件系统锚点（POSIX 的 `/`、Windows 的盘符根），Windows 上该档接受带盘符的绝对路径与其他盘符。`build_tools(cwd=…)` 把根与启动目录分开传。
-- `grep` 与文件工具共用 Workspace 的排除规则与豁免项，跳过符号链接、二进制与超过 1 MB 的文件，单次检索 30 秒封顶。`WorkspaceTools` 依赖 Agno `Workspace._resolve` 与 `_is_excluded`，Agno 升级时由 `tests/test_tools_scope.py` 拦截变化。
+- 相对路径按启动目录解析，命令也在启动目录执行；根决定文件工具能触达的范围——`read-only` 的根是启动目录，其余两档是文件系统锚点（POSIX 的 `/`、Windows 的盘符根），Windows 上这两档接受带盘符的绝对路径与其他盘符。`build_tools(cwd=…)` 把根与启动目录分开传。
+- `grep` 与 `find` 和文件工具共用 Workspace 的排除规则与豁免项，并跳过符号链接；`grep` 另跳过二进制与超过 1 MB 的文件，单次检索 30 秒封顶。`WorkspaceTools` 依赖 Agno `Workspace._resolve`、`_is_excluded` 与 `_component_excluded`，Agno 升级时由 `tests/test_tools_scope.py` 拦截变化。
 
 ## 对外接口
 
 - `weather_tool(timeout_seconds)` 按配置超时返回工具函数（`get_weather` 是它的默认实例）；`todo_add / todo_start / todo_list / todo_done` 依赖 `run_context` 注入。
 - `ProcessTools(base_dir, requires_confirmation_tools=[...], …上限)`；`PowerShellTools(requires_confirmation_tools=[...])` 仅在存在可执行文件时由装配点创建。
-- `build_tools(capabilities, *, root, cwd=None, confirm_tools=(), file_caps=None, weather_timeout=None, shell_timeout=None, shell_output_bytes=None, shell_tail=None)`：本模块唯一对外装配入口；`cwd` 省略时同 `root`。
-- `workspace_tool(root, capabilities, file_caps=None, confirm=(), base=None)`：文件类与检索类工具，`grep` 随 `grep` 能力装配在同一个工具对象上。Workspace 在装配 `edit` 时强制附带一句英文 edit 说明，构造参数覆盖不了，与中文指引并存。
+- `build_tools(capabilities, *, root, cwd=None, confirm_tools=(), changed=None, file_caps=None, weather_timeout=None, shell_timeout=None, shell_output_bytes=None, shell_tail=None, unrestricted=False, readonly_dirs=())`：本模块唯一对外装配入口；`cwd` 省略时同 `root`。
+- `workspace_tool(root, capabilities, file_caps=None, base=None, changed=None, unrestricted=False, readonly_dirs=())`：文件类与检索类工具，`grep`、`find` 随各自能力装配在同一个工具对象上。Workspace 在装配 `edit` 时强制附带一句英文 edit 说明，构造参数覆盖不了，与中文指引并存。
 - `tool_names(tools)`：用于判断哪些命令提示适用；提示词资源由 `runtime` 维护。
 - 失败语义：所有工具都以文本返回错误，不抛异常——模型据此自行继续或说明。
 
