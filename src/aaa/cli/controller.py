@@ -8,6 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from .errors import display_message
 from .run import format_tool
 from .ui import GLYPH
 
@@ -215,7 +216,7 @@ class Controller:
                 mark = GLYPH['ok'] if kind == "tool_done" else GLYPH['fail']
                 print(f"\n  {mark} {data['tool']} {data['duration']:.1f}s {data.get('error') or ''}")
             elif kind == "error":
-                print(f"\n  {GLYPH['fail']} {data.get('message') or 'run error'}")
+                print(f"\n  {GLYPH['fail']} {display_message(data.get('message'), data.get('error_type'), data.get('error_id'))}")
             elif kind == "cancelled":
                 print(f"\n  {GLYPH['fail']} 已取消")
         if self.phase == "starting" and self.handle["run_id"]:

@@ -70,6 +70,7 @@ from .commands import (
     show_memory_status,
 )
 from .controller import Controller
+from .errors import display_message, identify_exc
 from .git_status import read_status
 from .key_input import (
     create_cli_input,
@@ -156,6 +157,21 @@ def _judge_scope(state: AppState) -> tuple:
 def _fail(message: str) -> None:
     print(message, file=sys.stderr)
     raise SystemExit(EXIT_USAGE)
+
+
+def _emit_startup_error(
+    options: Options, message: str,
+    error_type: Optional[str], error_id: Optional[str] = None,
+) -> None:
+    """`--mode json` 下把启动致命错误写成与运行错误同形状的一行。"""
+    if options.output != "json":
+        return
+    print(json.dumps({
+        "type": "error",
+        "message": message,
+        "error_type": error_type,
+        "error_id": error_id,
+    }, ensure_ascii=False), flush=True)
 
 
 def read_message(options: Options) -> Optional[str]:
@@ -287,6 +303,8 @@ def run_once(
             "duration_s": round(float(summary.get("duration", 0) or 0), 3),
             "error": bool(summary.get("error")),
             "cancelled": bool(summary.get("cancelled")),
+            "error_type": summary.get("error_type"),
+            "error_id": summary.get("error_id"),
         }, ensure_ascii=False), flush=True)
     if summary.get("cancelled") or summary.get("interrupted"):
         return EXIT_CANCELLED
@@ -385,12 +403,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     try:
         config = load_config(settings)
     except ConfigError as exc:
-        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
+        error_type, error_id = identify_exc(exc)
+        logger.error("config error: error_type=%s error_id=%s message=%s",
+                     error_type, error_id, exc)
+        _emit_startup_error(options, str(exc), error_type, error_id)
+        print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
+              file=sys.stderr)
         print("修好配置文件后再启动；程序不会覆盖它。", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
     if config is None:
         if not options.interactive:
-            print("尚未配置渠道，先运行 aaa 进入配置向导。", file=sys.stderr)
+            message = "尚未配置渠道，先运行 aaa 进入配置向导。"
+            logger.error("config error: error_type=ConfigError error_id=None message=%s", message)
+            _emit_startup_error(options, message, "ConfigError")
+            print(message, file=sys.stderr)
             raise SystemExit(EXIT_USAGE)
         print("首次启动，先完成渠道配置。")
         try:
@@ -408,7 +434,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     try:
         state = AppState.start(config, settings, trusted=trusted)
     except MemoryEngineError as exc:
-        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
+        error_type, error_id = identify_exc(exc)
+        logger.error("startup error: error_type=%s error_id=%s message=%s",
+                     error_type, error_id, exc)
+        _emit_startup_error(options, str(exc), error_type, error_id)
+        print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
+              file=sys.stderr)
         print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
     try:

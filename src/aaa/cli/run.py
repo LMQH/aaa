@@ -32,6 +32,7 @@ from ..runtime.delegation import (
     parent_run_id,
     save_approvals,
 )
+from .errors import display_message, identify_event, identify_exc
 from .render import MarkdownStream, sanitize
 from .ui import GLYPH, UI_STYLE, StatusLine
 
@@ -149,7 +150,7 @@ class HumanEmitter:
         elif kind == "tool_error":
             self._line(f"  {GLYPH['fail']} {data['tool']} {data['duration']:.1f}s · {data.get('error') or 'error'}")
         elif kind == "error":
-            self._line(f"  {GLYPH['fail']} {data.get('message') or 'run error'}")
+            self._line(f"  {GLYPH['fail']} {display_message(data.get('message'), data.get('error_type'), data.get('error_id'))}")
         elif kind == "warning":
             self._line(f"  {GLYPH['dot']} {data['message']}")
         elif kind == "cancelled":
@@ -192,8 +193,10 @@ class PlainEmitter:
         elif kind == "tool_error":
             logger.warning("tool failed: %s · %s", data["tool"], data.get("error"))
         elif kind == "error":
-            logger.error("run error: %s", data.get("message"))
-            print(f"run error: {data.get('message') or 'run error'}", file=sys.stderr)
+            logger.error("run error: error_type=%s error_id=%s message=%s",
+                         data.get("error_type"), data.get("error_id"), data.get("message"))
+            print(display_message(data.get("message"), data.get("error_type"), data.get("error_id")),
+                  file=sys.stderr)
         elif kind == "aborted":
             print(f"aborted: {data.get('message') or ''}", file=sys.stderr)
 
@@ -499,7 +502,7 @@ def _drain(
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
     tool_start: Dict[str, float] = {}
-    summary: Dict = {}
+    summary: Dict = {"error_type": None, "error_id": None}
     memory_run_token = None
     run_id: Optional[str] = None
     pieces: list = []
@@ -588,9 +591,14 @@ def _drain(
                         if usage is not None:
                             summary["usage"] = usage
                 elif isinstance(event, agent_events.RunErrorEvent):
-                    logger.error("run error: %s", event.content or "run error")
+                    error_type, error_id = identify_event(event)
+                    logger.error("run error: error_type=%s error_id=%s message=%s",
+                                 error_type, error_id, event.content or "run error")
                     summary["error"] = True
-                    render.event("error", message=event.content)
+                    summary["error_type"] = error_type
+                    summary["error_id"] = error_id
+                    render.event("error", message=event.content,
+                                 error_type=error_type, error_id=error_id)
                 elif isinstance(event, agent_events.RunCancelledEvent):
                     logger.warning("run cancelled")
                     summary["cancelled"] = True
@@ -606,7 +614,8 @@ def _drain(
                 agent.cancel_run(run_id=run_id)
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True
-                render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成")
+                render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
+                             error_type=None, error_id=None)
                 break
 
             # 旧事件流留着不关：它的收尾清理会清掉本 run 的取消标志。保持引用到本轮结束，
@@ -620,7 +629,8 @@ def _drain(
                                            delegate_describer=_describer_for(agent, DELEGATE_TOOL))
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True
-                render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成")
+                render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
+                             error_type=None, error_id=None)
                 break
             if aborted:
                 # 用户拒绝了需要拦截的动作：先打取消标志再续跑，本轮以取消收尾，模型不再继续。
@@ -644,16 +654,25 @@ def _drain(
             try:
                 agent.cancel_run(run_id=run_id)
             except Exception as exc:
-                logger.exception("cancel request failed")
-                render.event("error", message=f"取消请求失败：{exc}")
+                error_type, error_id = identify_exc(exc)
+                logger.exception("cancel request failed: error_type=%s error_id=%s",
+                                 error_type, error_id)
+                render.event("error", message=f"取消请求失败：{exc}",
+                             error_type=error_type, error_id=error_id)
         summary["error"] = True
         summary["interrupted"] = True
-        render.event("error", message="已中断事件消费；无法确认运行已取消")
+        summary["error_type"] = "KeyboardInterrupt"
+        summary["error_id"] = None
+        render.event("error", message="已中断事件消费；无法确认运行已取消",
+                     error_type="KeyboardInterrupt", error_id=None)
     except Exception as exc:
-        logger.exception("run failed")
+        error_type, error_id = identify_exc(exc)
+        logger.exception("run failed: error_type=%s error_id=%s", error_type, error_id)
         emit_run_failed({"error": str(exc)})
         summary["error"] = True
-        render.event("error", message=str(exc))
+        summary["error_type"] = error_type
+        summary["error_id"] = error_id
+        render.event("error", message=str(exc), error_type=error_type, error_id=error_id)
     finally:
         save_approvals.reset(save_token)
         parent_run_id.reset(parent_token)
@@ -664,11 +683,13 @@ def _drain(
             summary.get("cancelled") or summary.get("error") or completed
         ):
             summary["error"] = True
-            render.event("error", message="已请求取消，但未收到运行终态")
+            render.event("error", message="已请求取消，但未收到运行终态",
+                         error_type=None, error_id=None)
         if not completed and not summary.get("cancelled") and not summary.get("error"):
             # 流自然结束却没有终态事件：不能当作成功，也不能自动派发队列。
             summary["error"] = True
-            render.event("error", message="运行未收到终态事件；结果不可确认")
+            render.event("error", message="运行未收到终态事件；结果不可确认",
+                         error_type=None, error_id=None)
         if pieces and (summary.get("cancelled") or summary.get("interrupted") or (
             handle is not None and handle.get("cancel_requested") and not completed
         )):

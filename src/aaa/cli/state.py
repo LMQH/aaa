@@ -27,6 +27,7 @@ from ..runtime.agent import build_agent
 from ..runtime.delegation_registry import DelegationRegistry
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
+from .errors import display_message, identify_exc
 from .render import sanitize
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
@@ -58,9 +59,10 @@ def _open_memory(settings: Settings) -> ActiveMemory:
                 closer.close()
             except Exception:
                 pass
+        error_type, error_id = identify_exc(exc)
         reason = str(exc) if isinstance(exc, MemoryEngineError) else type(exc).__name__
-        message = f"{sanitize(reason)}；本次以记忆关闭状态启动。"
-        logging.getLogger(__name__).warning("%s", message)
+        message = f"{sanitize(display_message(reason, error_type, error_id, fallback='启动失败'))}；本次以记忆关闭状态启动。"
+        logging.getLogger(__name__).warning("%s error_type=%s error_id=%s", message, error_type, error_id)
         print(message, file=sys.stderr)
         return None
     return host
@@ -75,9 +77,10 @@ def _open_knowledge(settings: Settings):
         try:
             return open_builtin(settings)
         except (Exception, SystemExit) as exc:
+            error_type, error_id = identify_exc(exc)
             reason = str(exc) if isinstance(exc, KnowledgeEngineError) else type(exc).__name__
-            message = f"{sanitize(reason)}；本次以知识库关闭状态启动。"
-            logging.getLogger(__name__).warning("%s", message)
+            message = f"{sanitize(display_message(reason, error_type, error_id, fallback='启动失败'))}；本次以知识库关闭状态启动。"
+            logging.getLogger(__name__).warning("%s error_type=%s error_id=%s", message, error_type, error_id)
             print(message, file=sys.stderr)
             return None
     host = None
@@ -101,9 +104,10 @@ def _open_knowledge(settings: Settings):
                 closer.close()
             except Exception:
                 pass
+        error_type, error_id = identify_exc(exc)
         reason = str(exc) if isinstance(exc, KnowledgeEngineError) else type(exc).__name__
-        message = f"{sanitize(reason)}；本次以知识库关闭状态启动。"
-        logging.getLogger(__name__).warning("%s", message)
+        message = f"{sanitize(display_message(reason, error_type, error_id, fallback='启动失败'))}；本次以知识库关闭状态启动。"
+        logging.getLogger(__name__).warning("%s error_type=%s error_id=%s", message, error_type, error_id)
         print(message, file=sys.stderr)
         return None
     return host

@@ -124,7 +124,8 @@ class LifecycleTests(unittest.TestCase):
         result = stream_run(agent, "hello", "s", emitter=emitter, handle=handle)
         self.assertTrue(result["error"])
         self.assertFalse(result.get("cancelled", False))
-        self.assertIn(("error", {"message": "cancel failed"}), emitter.events)
+        self.assertIn(("error", {"message": "cancel failed",
+                                 "error_type": "RuntimeError", "error_id": None}), emitter.events)
         self.assertTrue(emitter.closed)
 
     def test_cancel_before_approval_does_not_continue_or_approve(self):
@@ -259,7 +260,8 @@ class LifecycleTests(unittest.TestCase):
                 result = invoke(FailingAgent([]), emitter)
                 self.assertTrue(result["error"])
                 self.assertEqual(result["content"], "")
-                self.assertIn(("error", {"message": message}), emitter.events)
+                self.assertIn(("error", {"message": message,
+                                         "error_type": "RuntimeError", "error_id": None}), emitter.events)
                 self.assertTrue(emitter.closed)
 
     def test_initial_run_failure_produces_json_result_and_failure_exit(self):
@@ -281,10 +283,14 @@ class LifecycleTests(unittest.TestCase):
             code = run_once(state, "hi", "json")
         records = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual(code, 1)
-        self.assertEqual(records[0], {"type": "error", "message": "start failed"})
+        self.assertEqual(records[0], {
+            "type": "error", "message": "start failed",
+            "error_type": "RuntimeError", "error_id": None,
+        })
         self.assertEqual(records[-1], {
             "type": "result", "session_id": "session", "content": "", "tokens": 0,
             "duration_s": 0.0, "error": True, "cancelled": False,
+            "error_type": "RuntimeError", "error_id": None,
         })
 
     def test_tool_projection_distinguishes_calls_and_preserves_json_protocol(self):
@@ -309,6 +315,94 @@ class LifecycleTests(unittest.TestCase):
             {"type", "tool", "args"}, {"type", "tool", "args"},
             {"type", "tool", "duration_s"}, {"type", "tool", "duration_s", "error"},
         ])
+
+
+    def test_real_rate_limit_event_reports_generic_provider_type(self):
+        from agno.agent import Agent as RealAgent
+        from agno.exceptions import ModelRateLimitError
+        from fixtures import FakeModel
+
+        class Boom(FakeModel):
+            def __init__(self, error):
+                super().__init__([])
+                self.error = error
+
+            def invoke(self, **kwargs):
+                raise self.error
+
+            def invoke_stream(self, **kwargs):
+                raise self.error
+
+        emitter = Emitter()
+        result = stream_run(
+            RealAgent(model=Boom(ModelRateLimitError("429 Too Many Requests")), telemetry=False),
+            "hello", "s", emitter=emitter,
+        )
+        self.assertTrue(result["error"])
+        self.assertEqual(result["error_type"], "model_provider_error")
+        self.assertIsNone(result["error_id"])
+        errors = [data for kind, data in emitter.events if kind == "error"]
+        self.assertEqual(errors[0]["message"], "429 Too Many Requests")
+        self.assertEqual(errors[0]["error_type"], "model_provider_error")
+        self.assertIsNone(errors[0]["error_id"])
+
+    def test_real_auth_event_keeps_specific_type(self):
+        from agno.agent import Agent as RealAgent
+        from agno.exceptions import ModelAuthenticationError
+        from fixtures import FakeModel
+
+        class Boom(FakeModel):
+            def __init__(self, error):
+                super().__init__([])
+                self.error = error
+
+            def invoke(self, **kwargs):
+                raise self.error
+
+            def invoke_stream(self, **kwargs):
+                raise self.error
+
+        result = stream_run(
+            RealAgent(model=Boom(ModelAuthenticationError("invalid api key")), telemetry=False),
+            "hello", "s", emitter=Emitter(),
+        )
+        self.assertTrue(result["error"])
+        self.assertEqual(result["error_type"], "model_authentication_error")
+        self.assertIsNone(result["error_id"])
+
+
+class StartupErrorJsonTest(unittest.TestCase):
+    def test_config_error_emits_json_line_and_exits_2(self):
+        from aaa.cli.app import main
+        from aaa.config.loader import ConfigError
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("aaa.cli.app.load_config", side_effect=ConfigError("broken config")):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["--mode", "json", "hi"])
+        self.assertEqual(ctx.exception.code, 2)
+        records = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(records, [{
+            "type": "error", "message": "broken config",
+            "error_type": "ConfigError", "error_id": None,
+        }])
+        self.assertIn("配置错误：broken config", err.getvalue())
+
+    def test_missing_config_emits_json_line_and_exits_2(self):
+        from aaa.cli.app import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                mock.patch("aaa.cli.app.load_config", return_value=None):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["--mode", "json", "hi"])
+        self.assertEqual(ctx.exception.code, 2)
+        records = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(records, [{
+            "type": "error", "message": "尚未配置渠道，先运行 aaa 进入配置向导。",
+            "error_type": "ConfigError", "error_id": None,
+        }])
 
 
 class MemoryToolApprovalTest(unittest.TestCase):

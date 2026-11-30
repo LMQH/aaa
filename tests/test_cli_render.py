@@ -117,6 +117,32 @@ class ToolStatusTest(unittest.TestCase):
         self.assertIn(GLYPH["fail"], output.getvalue())
         self.assertNotIn(GLYPH["ok"], output.getvalue())
 
+    def test_error_event_uses_chinese_label(self):
+        import contextlib
+        import io
+
+        from aaa.cli.run import HumanEmitter
+
+        cases = (
+            ("invalid api key", "model_authentication_error", None,
+             "渠道鉴权失败", "invalid api key"),
+            ("429 Too Many Requests", "model_provider_error", None,
+             "上游渠道错误：429 Too Many Requests", None),
+            ("boom", "model_provider_error", None, "上游渠道错误：boom", None),
+            ("start failed", "RuntimeError", None, "运行失败：start failed", None),
+        )
+        for message, error_type, error_id, expected, absent in cases:
+            with self.subTest(message=message):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    emitter = HumanEmitter()
+                    emitter.event("error", message=message,
+                                  error_type=error_type, error_id=error_id)
+                    emitter.close()
+                self.assertIn(expected, output.getvalue())
+                if absent:
+                    self.assertNotIn(absent, output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
