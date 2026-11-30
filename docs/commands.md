@@ -78,6 +78,9 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/memory engine [引擎]` | 直达切换：关闭、内置或一个外置引擎，重启生效 |
 | `/memory config [键] [值]` | 当前外置引擎的配置面：无参进菜单，键＋值直达修改（重启生效） |
 | `/memory embedding [install]` | 嵌入增强安装与状态：install 后台安装增强包，权重下次启动自动下载 |
+| `/knowledge` | 查看知识库引擎并切换（空闲时弹菜单，重启生效） |
+| `/knowledge engine [引擎]` | 直达切换：关闭、内置或一个外置知识引擎，重启生效 |
+| `/knowledge add <路径>` | 入库文件或目录：确认一次，交给当前引擎处理（内置走 Agno，外置交插件） |
 | `/session` | 会话操作菜单：切换/搜索/重命名/删除；`/session <id>` 直接切换；`rename`/`delete`/`search` 子命令直达 |
 | `/todos` | 按阶段展示完整任务清单（全局编号） |
 | `/export [路径]` | 导出当前会话为 Markdown（无参时确认预填路径） |
@@ -101,6 +104,15 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 - `/memory embedding [install]`：嵌入增强的安装与状态；install 后台执行（约 50MB，需要网络），模型权重在下次启动自动经镜像下载。
 - 选择与配置只保存，重启后生效。运行中可以查看，修改需空闲；不迁移数据。
 
+## `/knowledge`：知识库查看与切换
+
+- `/knowledge`：空闲时显示当前来源与内置索引路径，并弹出引擎菜单（关闭 / 内置 / 外置引擎）。Esc/Ctrl-C 取消不改动；运行中只显示状态。
+- `/knowledge engine [引擎]`：直达切换，可用 `off`、`builtin` 或 `external:<id>`；未知引擎拒绝且不改动。
+- `/knowledge add <文件或目录>`：确认一次后交给当前引擎。内置调用 `knowledge.embed_base_url` 的嵌入服务并写入索引，重复入库按内容去重；外置把路径原样转给插件的 `insert`，切块、嵌入与去重由插件自管。
+- 知识库是主动检索面：模型按需调用 `search_knowledge_base`，结果带出处；没有每轮自动注入，也不会写入会话历史。
+- 内置引擎用 LanceDB + OpenAI 兼容嵌入端点，索引按嵌入模型分目录；换模型即重建。缺少 `knowledge.embed_base_url` 时启动即关闭并提示。
+- `knowledge.vector_db` 可选择内置 lancedb 或已安装的知识库存储后端，换库即换索引目录。
+- 选择只保存，重启后生效；切换不迁移数据。
 
 ## `/provide`：渠道编辑
 

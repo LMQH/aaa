@@ -6,6 +6,7 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
 
 from .. import trust as trust_mod
+from ..knowledge import engine_ids as knowledge_engine_ids
 from ..memory import engine_ids
 from . import usage_stats
 from .ui import COMMANDS, ICONS
@@ -23,6 +24,16 @@ MEMORY_ARGUMENTS = [("engine", "切换记忆引擎"), ("config", "引擎配置")
 def memory_choices(extra_dir=None) -> dict[str, str]:
     return {"off": "关闭", "builtin": "内置"} | {
         f"external:{engine_id}": f"外置：{engine_id}" for engine_id in engine_ids(extra_dir)
+    }
+
+
+# /knowledge 之后的子命令与引擎 id 补全。
+KNOWLEDGE_ARGUMENTS = [("engine", "切换知识库引擎"), ("add", "入库文件或目录")]
+
+
+def knowledge_choices(extra_dir=None) -> dict[str, str]:
+    return {"off": "关闭", "builtin": "内置"} | {
+        f"external:{engine_id}": f"外置：{engine_id}" for engine_id in knowledge_engine_ids(extra_dir)
     }
 
 
@@ -85,6 +96,22 @@ class SlashCompleter(Completer):
                 prefix = parts[1]
                 extra = trust_mod.trusted_project_dir(self.settings, "memory_engines")
                 for value, label in memory_choices(extra).items():
+                    if value.startswith(prefix):
+                        yield Completion(value, start_position=-len(prefix), display_meta=label)
+            return
+
+        if text.startswith("/knowledge "):
+            parts = text[len("/knowledge "):].split(" ", 1)
+            sub = parts[0]
+            if len(parts) == 1:
+                for value, description in KNOWLEDGE_ARGUMENTS:
+                    if value.startswith(sub):
+                        yield Completion(value, start_position=-len(sub), display_meta=description)
+                return
+            if sub == "engine":
+                prefix = parts[1]
+                extra = trust_mod.trusted_project_dir(self.settings, "knowledge_engines")
+                for value, label in knowledge_choices(extra).items():
                     if value.startswith(prefix):
                         yield Completion(value, start_position=-len(prefix), display_meta=label)
             return

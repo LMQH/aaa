@@ -116,7 +116,7 @@ def collect(state: Any) -> Insight:
     memory = getattr(state, "memory", None)
 
     instructions = system_instructions(
-        state.mode, tools, memory,
+        state.mode, tools, memory, getattr(state, "knowledge", None),
         project_max_chars=int(state.settings.get("project.instructions_max_chars")),
     )
     blocks_text = extension_prompt_blocks(

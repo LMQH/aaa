@@ -1,5 +1,6 @@
 """Agent 装配：把 Provider、Tools、Context、Boundary、Memory 与持久化拼成 Agent。"""
 
+import logging
 from pathlib import Path
 from typing import Any, List, Optional, Protocol, Sequence, Set
 
@@ -36,6 +37,9 @@ from .prompt import instructions_for, project_instructions
 
 class SettingsLike(Protocol):
     def get(self, path: str) -> Any: ...
+
+
+logger = logging.getLogger("aaa.runtime")
 
 
 def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = resolve_policy,
@@ -189,13 +193,30 @@ def _host_instructions(memory: MemoryHost, instructions: str) -> str:
     return memory.instructions(_with_memory_guidance(memory, instructions))
 
 
+def _knowledge_context(knowledge: Any) -> str:
+    """知识库的静态说明块；失败不阻断装配，只记日志。"""
+    builder = getattr(knowledge, "build_context", None)
+    if not callable(builder):
+        return ""
+    try:
+        return str(builder() or "").strip()
+    except Exception as exc:
+        logger.warning("知识库说明块生成失败：%s", type(exc).__name__)
+        return ""
+
+
 def system_instructions(
-    mode: str, tools: list, memory: ActiveMemory, *, project_max_chars: int = 0
+    mode: str, tools: list, memory: ActiveMemory, knowledge: Any = None, *,
+    project_max_chars: int = 0,
 ) -> str:
     """系统提示词正文（技能索引由 Agno skills 注入，不在这里）；build_agent 与 /insight 同源。"""
     instructions = instructions_for(mode, tool_names(tools), project_instructions(project_max_chars))
     if isinstance(memory, MemoryHost):
         instructions = _host_instructions(memory, instructions)
+    if knowledge is not None:
+        block = _knowledge_context(knowledge)
+        if block:
+            instructions = f"{instructions}\n\n{block}"
     return instructions
 
 
@@ -234,6 +255,7 @@ def build_agent(
     *,
     skills: Optional[Skills] = None,
     memory: ActiveMemory = None,
+    knowledge: Any = None,
     delegation: Optional[DelegationRegistry] = None,
     delegation_models: Sequence[ModelRef] = (),
     extensions: Optional[ExtensionRegistry] = None,
@@ -271,7 +293,7 @@ def build_agent(
     model_instance = catalog.build(provider, model_id)
     db = _session_db()
     instructions = system_instructions(
-        mode, all_tools, memory,
+        mode, all_tools, memory, knowledge,
         project_max_chars=int(settings.get("project.instructions_max_chars")),
     )
     blocks_text = extension_prompt_blocks(
@@ -302,6 +324,11 @@ def build_agent(
         tools=all_tools,
         skills=skills_for_mode(skills, mode),
         tool_hooks=tool_hooks,
+        # 知识库：检索工具由 Agno 原生注入；说明块已并入 instructions，避免重复。
+        knowledge=knowledge,
+        add_knowledge_to_context=False,
+        search_knowledge=knowledge is not None,
+        add_search_knowledge_instructions=False,
         **memory_options,
         # 内置记忆沿用会话库；外置引擎不接触该库。
         db=db,

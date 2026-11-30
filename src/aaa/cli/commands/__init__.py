@@ -7,6 +7,7 @@ export、extensions（/plugin /skills /panel /mcp）、usage、settings（/confi
 
 from .channel import API_LABELS, CHANNEL_ID_PATTERN, NEW_CHANNEL, configure
 from .dispatch import handle_command
+from .knowledge import knowledge_choices, show_knowledge_status
 from .memory import memory_choices, show_memory_status
 from .settings import _animation_items, set_setting
 from .shared import _ask_menu, _format_value
@@ -22,7 +23,9 @@ __all__ = [
     "_todos_command",
     "configure",
     "handle_command",
+    "knowledge_choices",
     "memory_choices",
     "set_setting",
+    "show_knowledge_status",
     "show_memory_status",
 ]

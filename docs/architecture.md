@@ -36,6 +36,7 @@ src/aaa/
 ├── boundary/    # 权限策略：模式→能力清单、确认规则、文件根（不装配工具）
 ├── tools/       # 工具域与装配：builtin/（文件、检索、进程、待办）、extensions/（天气）
 ├── memory/      # 外置记忆协议、插件发现、召回/观察/工具；内置记忆只读投影
+├── knowledge/   # 知识库：内置 Agno Knowledge（LanceDB + 兼容嵌入端点）与外置检索协议
 ├── usage/       # 用量与花费：读 Agno metrics，写独立账本 usage.db
 ├── sessions/    # 会话查询、命名、标题、分叉、目录→会话索引
 └── cli/         # 入口、参数、命令、状态、渲染、事件消费
@@ -46,17 +47,18 @@ src/miniviking/  # 随 aaa 分发的外置记忆引擎：文件树事实源 + SQ
 依赖方向单向，下层不 import 上层：
 
 ```text
-cli     → runtime, model, boundary, config, context, sessions, usage, memory
-runtime → model, boundary, config, context, tools, memory
+cli     → runtime, model, boundary, config, context, sessions, usage, memory, knowledge
+runtime → model, boundary, config, context, tools, memory, knowledge
 sessions→ model, config
 usage   → config, model
 config  → model, boundary
 memory  → config.paths
+knowledge → config.paths
 model / context / boundary / tools → 本包内无依赖
 todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用）
 ```
 
-`boundary` 与 `tools` 互不 import：前者声明能力和隔离，后者按能力名装配；两者由 `runtime.tools_for_mode` 合并。`memory` 定义外置记忆协议、发现与召回/观察宿主。应用启动时选定记忆引擎，外置实例由应用持有，执行体装配和 `/memory` 复用，不向插件传入 Agno 对象。`miniviking` 是与 `aaa` 并列、同一 wheel 分发的外置引擎：只 import `aaa.memory` 的公开协议，`aaa` 核心不 import 它；经 `aaa.memory_engines` 入口点接入。`usage` 只读 Agno db 与 metrics、只写独立 `usage.db`，不参与执行路径。
+`boundary` 与 `tools` 互不 import：前者声明能力和隔离，后者按能力名装配；两者由 `runtime.tools_for_mode` 合并。`memory` 定义外置记忆协议、发现与召回/观察宿主。应用启动时选定记忆引擎，外置实例由应用持有，执行体装配和 `/memory` 复用，不向插件传入 Agno 对象。`miniviking` 是与 `aaa` 并列、同一 wheel 分发的外置引擎：只 import `aaa.memory` 的公开协议，`aaa` 核心不 import 它；经 `aaa.memory_engines` 入口点接入。`knowledge` 与 `memory` 按数据来源与权威分立：记忆是对话中涌现、被动召回的事实；知识是用户语料、只能主动检索并带出处。内置知识库直接装配 Agno `Knowledge`（向量库与嵌入端点均可切换），外置引擎由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，不建立轮前注入通路。`usage` 只读 Agno db 与 metrics、只写独立 `usage.db`，不参与执行路径。
 
 模型构造入口是 `model.catalog.build`；主 Agent 构造入口是 `runtime.agent.build_agent`。主 Agent 接入当前记忆引擎：内置使用 Agno 原生 `MemoryManager`，外置不启用内置记忆。默认关闭；外置加载失败也以关闭启动。
 

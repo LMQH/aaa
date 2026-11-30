@@ -23,10 +23,11 @@ from typing import Callable, Dict, Optional, Sequence, Set
 
 from .config.paths import TRUST_FILE
 
-KINDS = ("animations", "memory_engines", "extensions", "skills")
+KINDS = ("animations", "memory_engines", "knowledge_engines", "extensions", "skills")
 KIND_LABELS = {
     "animations": "启动动画",
     "memory_engines": "记忆引擎",
+    "knowledge_engines": "知识引擎",
     "extensions": "MCP 扩展",
     "skills": "技能（含可执行脚本）",
 }
@@ -42,7 +43,7 @@ def _kind_files(project: Dict[str, Path], kind: str) -> list[Path]:
     base = project[kind]
     if not base.is_dir():
         return []
-    if kind in ("animations", "memory_engines"):
+    if kind in ("animations", "memory_engines", "knowledge_engines"):
         return sorted(p for p in base.glob("*.py") if p.is_file())
     if kind == "skills":
         from . import plugins

@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-11-27
+- 更新日期：2026-11-30
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动；内置委派工具在线程中运行独立 Agent、Team 或 Workflow。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`（源码直跑）；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
@@ -22,6 +22,7 @@
 - `boundary/policy` — 权限模式的能力集合、确认名单与隔离范围，以及拦截判定 `judge`；`boundary/dangerous_command` 是危险命令清单；不装配工具。
 - `tools/assemble` — 按能力名装配；`builtin/{files,processes,powershell,todos}`、`extensions/weather`。
 - `memory` — 外置协议、发现与宿主；应用持有一个外置实例，内置不属于插件。
+- `knowledge` — 知识库：内置 Agno `Knowledge`（LanceDB + OpenAI 兼容嵌入端点，索引按嵌入模型分目录）与外置检索协议（`search(SearchQuery)`）；只做主动检索，没有轮前注入。
 - `../miniviking` — 随 aaa 分发的外置记忆引擎（独立包）：文件树事实源、SQLite 派生索引、LLM 蒸馏与持久任务队列；经 `aaa.memory_engines` 入口点接入，机制见 `src/miniviking/DESIGN.md`。
 - `usage` — 读 Agno metrics，写独立 `usage.db` 账本。
 - `sessions/query`、`sessions/index` 与 `sessions/fork` — 会话查询、标题、目录→会话索引与会话分叉。
@@ -39,6 +40,7 @@
 - **生效方式**：`runtime` 当场重建 Agent；`immediate` 下次使用生效；`restart` 下次启动生效。非法值拒绝并保持原值；文件中的非法值回落默认并告警。
 - **记忆**：内置、外置、关闭互斥。外置只接收独立数据目录，自管配置、模型与存储；启动失败以关闭运行。重建主 Agent 不切来源、不重建外置实例。随包引擎 `miniviking` 走同一外置契约：默认继承 aaa 默认模型做后台蒸馏，模型不可用退化为机械摘要；数据在 `~/.aaa/memory/miniviking/`。
 - **记忆查看与切换**：`/memory` 空闲时显示当前记忆引擎并弹出切换菜单；`/memory engine [引擎]` 直达切换（未知引擎拒绝）。运行中只显示状态；关闭时不读旧数据。切换只保存，下次启动生效。
+- **知识库**：`/knowledge` 查看来源并切换（`off` / `builtin` / `external:<id>`），重启生效，默认关闭。检索只由模型主动调用 `search_knowledge_base` 触发，说明块并入系统提示词、`add_knowledge_to_context` 关闭；内置缺嵌入端点时启动即关闭并提示。`/knowledge add <路径>` 入库：确认一次后交给当前引擎——内置走 Agno 原生 `insert`，外置转给插件的 `insert`。外置引擎必须实现 `search` 与 `insert`（可选 `close`），切块、嵌入与去重自管。存储后端可切换：用户目录 `~/.aaa/knowledge_stores/<id>.py` 或入口点 `aaa.knowledge_stores`，插件直接实现 Agno `VectorDb`，经 `knowledge.vector_db` 选择，重启生效。
 - **用量账本**：`/usage` 读 `usage.db`；账本从终态 run 增量生成，按 `(渠道, 模型)` 计价，金额入账时冻结。会话分叉复制来的轮次不重复入账。
 - **后台任务**：job 状态只在进程内，有界缓冲；进程退出时 `atexit` 杀掉未结束进程组。
 - **工具与权限**：`boundary` 只授权能力名并给出拦截判定，`tools.assemble` 装配，数值上限来自配置；`update_user_memory` 由 Agno 内部注册，不受权限模式约束。
@@ -104,6 +106,20 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 知识库首版（2026-11-30）
+
+- 环境：macOS arm64，项目 `.venv`（Python 3.13，agno 3.1.12）；离线，LanceDB 落临时目录，不连嵌入服务。
+- 变更：新增 `knowledge/`（协议、发现、宿主、内置构造、存储后端发现 `stores`）；外置引擎协议含必需 `insert(path)`，`/knowledge add` 按来源分派（内置 Agno 原生 `insert`，外置经宿主转插件），启动校验 `search` 与 `insert` 都在；`build_agent` 接入 `Agent(knowledge=…)`（`add_knowledge_to_context=False`、`add_search_knowledge_instructions=False`）；`system_instructions` 合并知识说明块；`state` 启动/重建/退出持有实例；`/knowledge` 命令与补全；信任类别与项目目录加入 `knowledge_engines`；配置键 `knowledge.*`；依赖 `lancedb`、`pyarrow`（`uv add`，锁文件同步）。存储插件：插件实现 Agno `VectorDb`，索引落 `builtin/<模型>-<维度>/<id>/`。
+- 命令或人工步骤：`./tests/run.sh`；`uvx --offline ruff check src tests`；真实链路——本机 llama.cpp 起 OpenAI 兼容嵌入服务（Q8 GGUF，512 维），临时 HOME 下入库 `docs/finance.md`、`docs/hr.md`，再用默认渠道 `deepseek/deepseek-flash` 以 `--mode json` 提问两次；外置入库——临时 HOME 下写 `knowledge_engines/demo.py`（`search` + `insert` 写标记文件）与 `noadd.py`（只有 `search`），`_open_knowledge` 构造宿主后调 `insert` 并检查标记与隔离目录。
+- 预期依据：本文件「关键约定·知识库」、`src/aaa/knowledge/DESIGN.md`、`docs/extending/knowledge-engines.md`。
+- 结果：离线回归 **620 项 OK（skip 1）**，ruff 全过；`tests/test_knowledge.py` 30 项。
+  - 嵌入：`curl /v1/embeddings` 批量两条返回 2×512；`search("差旅报销上限")` 命中 `finance.md`。
+  - 入库：单文件 `insert` 与 `/knowledge add` 同一代码路径均成功；新进程复检「年假」命中 `hr.md`，跨文档排序正确；目录入库的确认文案显示文件数。
+  - 存储插件：临时 HOME 下 `~/.aaa/knowledge_stores/demo.py` 被 `store_ids()` 发现（`lancedb`、`demo`），`resolve_store` 返回 `LanceDb`，`/config knowledge.vector_db` 描述列出 `demo`；非 `VectorDb` 返回、未知 id、非法文件名分别被拒绝或忽略。
+  - 外置入库：`external:demo` 构造出 `KnowledgeHost`，`insert` 收到真实路径并把记录写进 `~/.aaa/knowledge/external-demo/`；`external:noadd` 提示「缺少 insert」并按知识库关闭启动。
+  - 真实渠道：两次运行的 JSON 事件均含 `tool_start: search_knowledge_base`；回答分别给出「每人每月 8000 元 / finance.md」「满一年 10 天、满三年 15 天 / hr.md」，未写到的档位明确说文档未提及。
+- 未覆盖：外置知识引擎的真实召回与真实入库（只验到转发与标记写入）；Windows；入库的用量归因（嵌入成本不进 `usage.db`）；目录入库的大规模性能；存储插件的真实入库与检索（只验到构造），入口点形态未实测。
 
 ### 模型能力字典与读图（2026-11-27）
 

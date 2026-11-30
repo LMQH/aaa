@@ -9,6 +9,7 @@ from .channel import configure
 from .export import _export_command
 from .extensions import _mcp_command, _panel_command, _plugin_command, _skills_command
 from .insight import _insight_command
+from .knowledge import _knowledge_command
 from .memory import _memory_command
 from .models import _models_command
 from .session import _session_command, _session_menu
@@ -162,6 +163,10 @@ def handle_command(state: AppState, text: str) -> bool:
             return True
         state.set_model(result.ref.provider, result.ref.model_id)
         print(f"{GLYPH['ok']} Model: {result.ref.display}")
+        return True
+
+    if text.split(None, 1)[:1] == ["/knowledge"]:
+        _knowledge_command(state, text[len("/knowledge"):].strip())
         return True
 
     if text.split(None, 1)[:1] == ["/memory"]:

@@ -10,12 +10,14 @@ aaa 的开放面分两类：**加文件的插件**与**改配置的自定义**�
 | 斜杠命令 | `~/.aaa/commands/<name>.md` | Markdown 提示词模板 | 下次启动 | 纯文本 |
 | MCP 扩展 | `~/.aaa/extensions/<name>/extension.toml` | TOML 的 `[mcp]` 段 | 下次启动 | 外部工具，每次执行都审批 |
 | 外置记忆引擎 | `~/.aaa/memory_engines/<id>.py` 或 entry point `aaa.memory_engines` | 工厂接收独立数据目录；可声明工具与提示块 | 通过 `/memory` 菜单选择，重启生效 | 受信任的进程内代码 |
+| 外置知识引擎 | `~/.aaa/knowledge_engines/<id>.py` 或 entry point `aaa.knowledge_engines` | 工厂接收独立数据目录；实现 `search(SearchQuery)` 与 `insert(path)` | 通过 `/knowledge` 菜单选择，重启生效 | 受信任的进程内代码 |
+| 知识库存储后端 | `~/.aaa/knowledge_stores/<id>.py` 或 entry point `aaa.knowledge_stores` | 工厂接收索引目录与嵌入器；直接实现 Agno `VectorDb` | 通过 `knowledge.vector_db` 选择，重启生效 | 受信任的进程内代码 |
 | 技能 | `~/.agents/skills/<name>/SKILL.md` | frontmatter + 正文，可含 `references/` 与 `scripts/` | 下次启动 | 文本 + 脚本执行面（见 `skills.md`） |
 | 技能包 | 技能根下的分组目录（`<根>/<包>/<技能名>/`），描述在包目录 `PACK.md` | 目录即包；包目录 `.disabled` 整包停用 | 下次启动 | 只决定装不装配，不含可执行内容（见 `skills.md`） |
 | 编程式扩展 | `~/.aaa/extensions/<name>/`：`extension.toml` + `extension.py` | `activate(ctx)` 注册工具/事件/拦截/提示词块/面板/命令 | 下次启动 | 进程内代码，需仓库信任（项目级）；见 `extensions.md` |
 | 渠道与模型 | `~/.aaa/secret.yaml` | YAML v2 | 重启 | 含密钥，文件权限 0600 |
 | 配置项 | `~/.aaa/config.toml` | 经 `/config` 修改 | 逐键不同 | — |
-| 项目级扩展 | 仓库根 `.aaa/`：`commands`、`skills`、`extensions`、`animations`、`memory_engines` | 同用户级格式，另加仓库根 `AGENTS.md` | 下次启动 | 文本自动；代码类需仓库信任（`/trust`） |
+| 项目级扩展 | 仓库根 `.aaa/`：`commands`、`skills`、`extensions`、`animations`、`memory_engines`、`knowledge_engines` | 同用户级格式，另加仓库根 `AGENTS.md` | 下次启动 | 文本自动；代码类需仓库信任（`/trust`） |
 
 技能目录在 `~/.agents/skills/`，其余都在 `~/.aaa/` 下。
 
@@ -39,6 +41,7 @@ aaa 的开放面分两类：**加文件的插件**与**改配置的自定义**�
 | 斜杠命令 | `/help` 或补全菜单出现该命令 |
 | MCP 扩展与技能包 | `/plugin` 列出，`●` 为启用、`○` 为停用 |
 | 记忆引擎 | `/memory` 显示当前引擎并提供切换菜单 |
+| 知识引擎 | `/knowledge` 显示当前来源并提供切换菜单 |
 | 技能 | `/skills` 列出名字与 description，带来源与技能包 |
 | 渠道与模型 | `/model` 能看到该渠道下的模型 |
 | 配置项 | `/config <键>` 回显当前值 |
@@ -61,6 +64,7 @@ aaa 的开放面分两类：**加文件的插件**与**改配置的自定义**�
 - 编程式扩展是 **Python 代码**，在进程内执行；项目级需仓库信任，注册的工具名字加 `ext_` 前缀，确认规则由扩展声明（恒进入审批循环或跟随模式）；其工具拦截器可拒绝调用（只能收紧）；
 - 启动动画是 **Python 代码**，在启动时于本进程执行，没有审批环节；
 - 外置记忆引擎是 **Python 代码**，仅在选中后于进程启动时加载，无沙箱；不接管 Agent 循环。
+- 外置知识引擎同样是 **Python 代码**，只在选中后加载；检索与入库都由它执行，不接管执行循环。
 - 渠道与模型含**密钥**，文件权限固定 0600，解析失败时程序报错退出而不是覆盖。
 
 ## 各类型文档
@@ -70,6 +74,7 @@ aaa 的开放面分两类：**加文件的插件**与**改配置的自定义**�
 - [MCP 扩展](mcp-extensions.md)
 - [技能](skills.md)
 - [记忆引擎](memory-engine.md)
+- [知识引擎](knowledge-engines.md)
 - [渠道与模型](models-and-channels.md)
 - [配置项](settings.md)
 - [项目级扩展](project-extensions.md)

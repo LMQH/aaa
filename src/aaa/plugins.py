@@ -96,6 +96,7 @@ def project_dirs(start: Optional[Path] = None) -> Dict[str, Path]:
         "extensions": base / "extensions",
         "animations": base / "animations",
         "memory_engines": base / "memory_engines",
+        "knowledge_engines": base / "knowledge_engines",
         "agents_md": root / "AGENTS.md",
     }
 

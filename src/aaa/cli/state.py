@@ -4,7 +4,7 @@ import logging
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from agno.agent import Agent
 from agno.session import AgentSession
@@ -16,6 +16,8 @@ from ..config.loader import save_config
 from ..config.paths import DELEGATIONS_DIR, MODEL_CATALOG_CACHE, SKILLS_DIRS
 from ..config.settings import Settings, save
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
+from ..knowledge import KnowledgeEngineError, KnowledgeHost, open_builtin
+from ..knowledge import get_engine as get_knowledge_engine
 from ..memory import MemoryEngineError, MemoryHost, get_engine
 from ..memory.host import ActiveMemory
 from ..model import capabilities
@@ -64,6 +66,49 @@ def _open_memory(settings: Settings) -> ActiveMemory:
     return host
 
 
+def _open_knowledge(settings: Settings):
+    """按 knowledge.source 构造内置或外置知识库；失败关闭降级，不覆盖保存的选择。"""
+    source = settings.get("knowledge.source")
+    if source == "off":
+        return None
+    if source == "builtin":
+        try:
+            return open_builtin(settings)
+        except (Exception, SystemExit) as exc:
+            reason = str(exc) if isinstance(exc, KnowledgeEngineError) else type(exc).__name__
+            message = f"{sanitize(reason)}；本次以知识库关闭状态启动。"
+            logging.getLogger(__name__).warning("%s", message)
+            print(message, file=sys.stderr)
+            return None
+    host = None
+    engine = None
+    try:
+        if not source.startswith("external:"):
+            raise KnowledgeEngineError(f"未知知识引擎：{source}")
+        engine_id = source.removeprefix("external:")
+        extra_dir = trust.trusted_project_dir(settings, "knowledge_engines")
+        engine = get_knowledge_engine(
+            engine_id, Path(settings.get("knowledge.data_root")).expanduser(), extra_dir=extra_dir
+        )
+        host = KnowledgeHost(engine, engine_id, settings)
+        for name in ("search", "insert"):
+            if not callable(getattr(engine, name, None)):
+                raise KnowledgeEngineError(f"外置知识引擎 {engine_id} 缺少 {name}")
+    except (Exception, SystemExit) as exc:
+        closer = host if host is not None else engine
+        if closer is not None and callable(getattr(closer, "close", None)):
+            try:
+                closer.close()
+            except Exception:
+                pass
+        reason = str(exc) if isinstance(exc, KnowledgeEngineError) else type(exc).__name__
+        message = f"{sanitize(reason)}；本次以知识库关闭状态启动。"
+        logging.getLogger(__name__).warning("%s", message)
+        print(message, file=sys.stderr)
+        return None
+    return host
+
+
 @dataclass
 class AppState:
     """一次进程内的全部可变状态：配置、模型、权限与当前会话执行体。"""
@@ -78,6 +123,7 @@ class AppState:
     session_id: str
     completer: SlashCompleter
     memory: ActiveMemory = None
+    knowledge: Any = None
     context_tokens: Optional[int] = None
     # 本会话内已批准的工具调用签名（工具名 + 参数）；同一命令不再重复询问。
     approved: Set[str] = field(default_factory=set)
@@ -162,14 +208,17 @@ class AppState:
             ],
         )
         memory = _open_memory(settings)
+        knowledge = _open_knowledge(settings)
         try:
             runnable = build_agent(
                 catalog, provider, model_id, mode, settings, extra_tools=extra_tools, skills=skills,
-                memory=memory, delegation=delegation, delegation_models=scope,
+                memory=memory, knowledge=knowledge, delegation=delegation, delegation_models=scope,
             )
         except BaseException:
             if isinstance(memory, MemoryHost):
                 memory.close()
+            if isinstance(knowledge, KnowledgeHost):
+                knowledge.close()
             raise
 
         state = cls(
@@ -181,6 +230,7 @@ class AppState:
             mode=mode,
             runnable=runnable,
             memory=memory,
+            knowledge=knowledge,
             session_id=session_id,
             completer=completer,
             plugin_commands=commands,
@@ -201,6 +251,11 @@ class AppState:
         memory, self.memory = self.memory, None
         if isinstance(memory, MemoryHost):
             memory.close()
+
+    def close_knowledge(self) -> None:
+        knowledge, self.knowledge = self.knowledge, None
+        if isinstance(knowledge, KnowledgeHost):
+            knowledge.close()
 
     @property
     def model_ref(self) -> ModelRef:
@@ -238,6 +293,7 @@ class AppState:
         self.runnable = build_agent(
             self.catalog, self.provider, self.model_id, self.mode, self.settings,
             extra_tools=self.extra_tools, skills=self.plugin_skills, memory=self.memory,
+            knowledge=self.knowledge,
             delegation=self.delegation, delegation_models=self.scope(),
             extensions=self.extension_registry,
         )

@@ -63,7 +63,12 @@ from . import picker
 from . import renderers as renderers_mod
 from . import report as report_panel
 from .args import Options, parse_args
-from .commands import configure, handle_command, show_memory_status
+from .commands import (
+    configure,
+    handle_command,
+    show_knowledge_status,
+    show_memory_status,
+)
 from .controller import Controller
 from .git_status import read_status
 from .key_input import (
@@ -410,6 +415,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         _run_application(state, options, project=project, trusted=trusted)
     finally:
         state.close_memory()
+        state.close_knowledge()
         clear_credentials(state.runnable)
 
 
@@ -1103,6 +1109,8 @@ def _run_application(
                     run_report(text)
                 elif text == "/memory":
                     show_memory_status(state)
+                elif text == "/knowledge":
+                    show_knowledge_status(state)
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
                     if queue_only:
                         controller.enqueue(text)

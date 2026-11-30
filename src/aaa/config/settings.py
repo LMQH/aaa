@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..boundary.policy import MODES
-from .paths import CONFIG_FILE, MEMORY_DATA_ROOT
+from .paths import CONFIG_FILE, KNOWLEDGE_DATA_ROOT, MEMORY_DATA_ROOT
 
 # 生效方式：
 #   runtime   —— 改完立即重建 Agent（模型、上下文、工具、记忆）
@@ -33,6 +33,13 @@ UI_THEMES = ("default", "contrast", "neon")
 
 def _themes() -> Tuple[str, ...]:
     return UI_THEMES
+
+
+def _knowledge_vector_dbs() -> Tuple[str, ...]:
+    """可用存储后端：内置 lancedb 与发现的插件；只列名字，不加载插件。"""
+    from ..knowledge.builtin import vector_db_ids
+
+    return vector_db_ids()
 
 
 @dataclass(frozen=True)
@@ -79,6 +86,27 @@ KEYS: Tuple[Key, ...] = (
         minimum=0.1, maximum=60, apply=APPLY_IMMEDIATE),
     Key("memory.list_limit", 10, "int", "`/memory` 列表每页条数",
         minimum=1, maximum=100, apply=APPLY_IMMEDIATE),
+    Key("knowledge.source", "off", "str", "知识库引擎（通过 /knowledge 管理）", apply=APPLY_RESTART),
+    Key("knowledge.data_root", str(KNOWLEDGE_DATA_ROOT), "str", "知识库数据根目录",
+        apply=APPLY_RESTART),
+    Key("knowledge.vector_db", "lancedb", "str", "内置知识库的向量存储",
+        choices=_knowledge_vector_dbs, apply=APPLY_RESTART),
+    Key("knowledge.embed_base_url", "", "str",
+        "嵌入端点（OpenAI 兼容 /v1/embeddings，如本地 BGE 服务）", apply=APPLY_RESTART),
+    Key("knowledge.embed_model", "bge-small-zh-v1.5", "str", "嵌入模型名",
+        apply=APPLY_RESTART),
+    Key("knowledge.embed_api_key_env", "AAA_KNOWLEDGE_API_KEY", "str",
+        "读取嵌入密钥的环境变量（本地服务可留空）", apply=APPLY_RESTART),
+    Key("knowledge.embed_dimensions", 512, "int", "嵌入维度（换模型即换索引目录）",
+        minimum=1, apply=APPLY_RESTART),
+    Key("knowledge.embed_timeout", 30.0, "float", "嵌入请求超时（秒）",
+        minimum=0.1, maximum=300, apply=APPLY_RESTART),
+    Key("knowledge.search_limit", 5, "int", "每次检索返回条数",
+        minimum=1, maximum=50, apply=APPLY_IMMEDIATE),
+    Key("knowledge.search_chars", 6_000, "int", "检索结果字符预算",
+        minimum=200, maximum=50_000, apply=APPLY_IMMEDIATE),
+    Key("knowledge.search_timeout", 10.0, "float", "检索超时（秒）",
+        minimum=0.1, maximum=120, apply=APPLY_IMMEDIATE),
     Key("context.history_runs", 15, "int", "保留的尾轮数", minimum=1, maximum=200),
     Key("context.compaction_budget", 10_000, "int", "压缩后保留的 token 预算", minimum=0),
     Key("context.threshold_ratio", 0.85, "float", "压缩阈值占窗口的比例", minimum=0.1, maximum=0.99),
@@ -225,7 +253,7 @@ class Settings:
         return seen
 
     def keys_of(self, group: str) -> List[Key]:
-        return [key for key in KEYS if key.group == group and key.path != "memory.source"]
+        return [key for key in KEYS if key.group == group and key.path not in ("memory.source", "knowledge.source")]
 
     def describe(self, path: str) -> str:
         key = BY_PATH[path]

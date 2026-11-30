@@ -24,3 +24,6 @@ EXTENSIONS_DIR = HOME_DIR / "extensions"
 ANIMATIONS_DIR = HOME_DIR / "animations"
 SKILLS_DIRS = (Path.home() / ".agents" / "skills",)
 MEMORY_ENGINES_DIR = HOME_DIR / "memory_engines"
+KNOWLEDGE_DATA_ROOT = HOME_DIR / "knowledge"
+KNOWLEDGE_ENGINES_DIR = HOME_DIR / "knowledge_engines"
+KNOWLEDGE_STORES_DIR = HOME_DIR / "knowledge_stores"
