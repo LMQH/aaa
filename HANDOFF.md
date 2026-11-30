@@ -20,7 +20,7 @@
 - `context/params` — 历史轮数、摘要预算与压缩阈值。
 - `insight` — 上下文洞察：只读采集十层构成与 token 估算；`/insight` 渲染，机制见 `src/aaa/insight/DESIGN.md`。
 - `boundary/policy` — 权限模式的能力集合、确认名单与隔离范围，以及拦截判定 `judge`；`boundary/dangerous_command` 是危险命令清单；不装配工具。
-- `tools/assemble` — 按能力名装配；`builtin/{files,processes,powershell,todos}`、`extensions/weather`。
+- `tools/assemble` — 按能力名装配；`builtin/{files,processes,powershell,todos}`。
 - `memory` — 外置协议、发现与宿主；应用持有一个外置实例，内置不属于插件。
 - `knowledge` — 知识库：内置 Agno `Knowledge`（LanceDB + OpenAI 兼容嵌入端点，索引按嵌入模型分目录）与外置检索协议（`search(SearchQuery)`）；只做主动检索，没有轮前注入。
 - `../miniviking` — 随 aaa 分发的外置记忆引擎（独立包）：文件树事实源、SQLite 派生索引、LLM 蒸馏与持久任务队列；经 `aaa.memory_engines` 入口点接入，机制见 `src/miniviking/DESIGN.md`。
@@ -106,6 +106,24 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 网页搜索（2026-11-30）
+
+- 环境：macOS arm64，项目 `.venv`，Python 3.13.12；`uv lock` 与 `uv sync` 仅访问 PyPI。
+- 变更：`tools.web_search`（默认 `off`，重启生效）接入 12 家搜索服务：`keenable`、`baidu`（免密钥）、`exa`、`tavily`、`serply`、`searchapi`、`sofya`、`perplexity`、`parallel`、`valyu`、`oxylabs`（以上经由 Agno 客户端）、`deepseek`（Agno 无对应工具包，按官方 Search API 直接实现）；统一为单一 `web_search` 工具（能力名 `web_search`，三档声明、默认 off），经 Agno 原生确认暂停后发送查询，结果收敛为标题、链接、摘要，失败不换服务。依赖：`agno[exa,tavily]`、`baidusearch`、`pycountry`、`parallel-web`、`valyu`、`oxylabs`（`uv.lock` 已同步）。
+- 命令或步骤：`uv lock --default-index https://pypi.org/simple`；`uv sync --frozen --extra embedding`；`uvx --offline ruff check src tests scripts`；`./tests/run.sh`；`Settings().describe("tools.web_search")`。
+- 预期依据：`src/aaa/tools/DESIGN.md`「网页搜索」；默认不暴露工具，批准后才向所选服务发送查询，12 家返回同一形状，失败报错并给出凭据提示。
+- 结果：全量 **639 项 OK（skip 1）**，ruff 全过；配置描述列出 `off` 与 12 家服务；各服务客户端模块导入通过；独立代码审查发现的错误字符串误判、exa 摘要恒空、摘要/条数无上限、凭据提示误归因均已修复并补回归。
+- 未覆盖：12 家均未用真实密钥调用，结果字段按 Agno 3.1.12 源码收敛、未对真实响应核对；`keenable`/`baidu` 的免密钥端点与限流未实测。
+- 证据位置：本次验证输出；`tests/test_web_search.py`。
+
+### 默认工具移除天气查询（2026-11-30）
+
+- 环境：macOS arm64，项目 `.venv`，Python 3.13.12；离线。
+- 命令或步骤：`PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_tools_scope.ToolScopeTests test_units.ToolsTest test_units.SettingsTest`；另用默认 `Settings` 装配三档工具并检查工具名与配置键。
+- 预期依据：`src/aaa/tools/DESIGN.md`「可见性」；三档均无天气工具，原有文件检索与任务清单仍可装配，工具配置不再列出天气超时。
+- 结果：22 项回归通过，三档装配断言通过。
+- 证据位置：本次执行输出；回归入口见 `tests/test_tools_scope.py`、`tests/test_units.py`。
 
 ### 知识库首版（2026-11-30）
 

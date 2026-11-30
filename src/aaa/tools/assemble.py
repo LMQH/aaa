@@ -14,7 +14,6 @@ from .builtin.files import workspace_tool
 from .builtin.powershell import PowerShellTools, find_powershell
 from .builtin.processes import ProcessTools
 from .builtin.todos import todo_add, todo_done, todo_list, todo_start
-from .extensions.weather import WEATHER_TIMEOUT_SECONDS, weather_tool
 
 
 def build_tools(
@@ -25,7 +24,6 @@ def build_tools(
     confirm_tools: Collection[str] = (),
     changed: Optional[Set[str]] = None,
     file_caps: Optional[Dict[str, int]] = None,
-    weather_timeout: Optional[int] = None,
     shell_timeout: Optional[int] = None,
     shell_output_bytes: Optional[int] = None,
     shell_tail: Optional[int] = None,
@@ -43,12 +41,11 @@ def build_tools(
         changed: 跨工具实例共享的改动文件收集器（委派批内汇总用）；省略时不收集。
         unrestricted: 为真时文件工具的读写不受工作区根限制，能否写入由宿主在暂停处判定；排除规则照常生效。
         readonly_dirs: `unrestricted` 下仍可读的工作区顶层只读子目录（写入由宿主在暂停处判定）。
-        file_caps / weather_timeout / shell_timeout / shell_output_bytes /
+        file_caps / shell_timeout / shell_output_bytes /
         shell_tail: 数值上限，来自 `config.toml`；省略时用各模块默认值。
     """
     confirms = set(confirm_tools)
     tools: list = [
-        weather_tool(weather_timeout or WEATHER_TIMEOUT_SECONDS),
         todo_add, todo_list, todo_done, todo_start,
     ]
     tools.append(

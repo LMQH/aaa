@@ -31,6 +31,13 @@ def _modes() -> Tuple[str, ...]:
 UI_THEMES = ("default", "contrast", "neon")
 
 
+def _web_search_providers() -> Tuple[str, ...]:
+    """可选的网页搜索服务；只列名字，不加载搜索客户端。"""
+    from ..tools.builtin.web_search import PROVIDERS
+
+    return ("off", *PROVIDERS)
+
+
 def _themes() -> Tuple[str, ...]:
     return UI_THEMES
 
@@ -122,11 +129,12 @@ KEYS: Tuple[Key, ...] = (
     Key("model.default_context_window", 1_000_000, "int", "渠道未声明窗口时的默认值", minimum=1_000),
     Key("tools.shell_timeout", 120, "int", "shell 超时（秒）", minimum=1),
     Key("tools.shell_output_bytes", 1_000_000, "int", "shell 输出字节上限", minimum=100),
-    Key("tools.weather_timeout", 10, "int", "天气查询超时（秒）", minimum=1),
     Key("tools.shell_tail", 100, "int", "shell 返回的末尾行数", minimum=1),
     Key("tools.file_max_lines", 2_000, "int", "文件工具行数上限", minimum=1),
     Key("tools.file_max_length", 200_000, "int", "文件工具字符上限", minimum=1),
     Key("tools.file_max_image_bytes", 5_000_000, "int", "read_file 读图片的字节上限", minimum=1),
+    Key("tools.web_search", "off", "str", "公开网页搜索服务",
+        choices=_web_search_providers, apply=APPLY_RESTART),
     Key("images.max_per_request", 5, "int",
         "单次请求携带的图片张数预算，超出从最早的开始以占位文本替换；渠道/模型可覆盖",
         minimum=1, apply=APPLY_IMMEDIATE),

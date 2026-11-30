@@ -27,6 +27,7 @@ MODES = [MODE_READ, MODE_WRITE, MODE_FULL]
 CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND = "read", "list", "grep", "find"
 CAP_WRITE, CAP_EDIT, CAP_MOVE, CAP_DELETE = "write", "edit", "move", "delete"
 CAP_SHELL, CAP_POWERSHELL = "shell", "powershell"
+CAP_WEB_SEARCH = "web_search"
 
 # ── 拦截规则 ────────────────────────────────────────────────────────────────
 # 判定结论：放行（allow），或需要拦截（confirm）——有审批通道就问用户，没有就拒绝。
@@ -140,7 +141,7 @@ def resolve_policy(mode: str, base: Optional[Path] = None) -> ModePolicy:
     base = Path(base) if base is not None else Path.cwd()
     if mode == MODE_READ:
         return ModePolicy(
-            capabilities=frozenset({CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND}),
+            capabilities=frozenset({CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WEB_SEARCH}),
             confirm_tools=frozenset(),
             isolation=Isolation(file_root=base, command_cwd=base),
         )
@@ -151,7 +152,7 @@ def resolve_policy(mode: str, base: Optional[Path] = None) -> ModePolicy:
         return ModePolicy(
             capabilities=frozenset(
                 {CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WRITE, CAP_EDIT, CAP_MOVE,
-                 CAP_SHELL, CAP_POWERSHELL}
+                 CAP_SHELL, CAP_POWERSHELL, CAP_WEB_SEARCH}
             ),
             confirm_tools=JUDGED_TOOLS,
             isolation=Isolation(file_root=Path("/"), command_cwd=base),
@@ -161,7 +162,7 @@ def resolve_policy(mode: str, base: Optional[Path] = None) -> ModePolicy:
         return ModePolicy(
             capabilities=frozenset(
                 {CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WRITE, CAP_EDIT, CAP_MOVE,
-                 CAP_DELETE, CAP_SHELL, CAP_POWERSHELL}
+                 CAP_DELETE, CAP_SHELL, CAP_POWERSHELL, CAP_WEB_SEARCH}
             ),
             confirm_tools=SHELL_TOOLS,
             isolation=Isolation(file_root=Path("/"), command_cwd=base),

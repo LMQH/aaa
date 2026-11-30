@@ -7,7 +7,7 @@
 ## 拥有者与不变量
 
 - 模式是封闭三档：`read-only`（默认）、`workspace-write`、`danger-full-access`；`MODES` 是唯一来源，`cli/args` 的 `--permission` 与 `/mode` 都从它取值。
-- 能力名（`read` / `list` / `grep` / `find` / `write` / `edit` / `move` / `delete` / `shell` / `powershell`）的词汇与实现归 `tools`；本模块只做「模式 → 能力」授权。
+- 能力名（`read` / `list` / `grep` / `find` / `write` / `edit` / `move` / `delete` / `shell` / `powershell` / `web_search`）的词汇与实现归 `tools`；本模块只做「模式 → 能力」授权。
 - `read-only`：`read`/`list`/`grep`/`find`，没有写与命令。
 - `workspace-write`：再加 `write`/`edit`/`move`/`shell`/`powershell`；写类与命令类先挂确认暂停，由宿主在暂停处逐调用判定（见「拦截规则」），其余自动放行。
 - `danger-full-access`：再加 `delete`；命令类仍先暂停，只为拦下危险命令，其余动作不拦。

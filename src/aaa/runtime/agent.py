@@ -30,6 +30,7 @@ from ..model.catalog import Catalog, ModelRef, vision_of, window_of
 from ..plugins import PackSkills
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
+from ..tools.builtin.web_search import build_web_search
 from .delegation import make_delegation_tools
 from .delegation_registry import DelegationRegistry
 from .prompt import instructions_for, project_instructions
@@ -54,7 +55,7 @@ def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = res
     resolved = policy(mode)
     # 危险清单解析 PowerShell 脚本用的可执行文件，必须与这里装配出来的是同一个（pwsh 或 powershell）。
     set_powershell_executable(find_powershell() if "powershell" in resolved.capabilities else None)
-    return build_tools(
+    tools = build_tools(
         resolved.capabilities,
         root=resolved.isolation.file_root,
         cwd=resolved.isolation.command_cwd,
@@ -68,11 +69,14 @@ def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = res
             "max_file_length": int(settings.get("tools.file_max_length")),
             "max_image_bytes": int(settings.get("tools.file_max_image_bytes")),
         },
-        weather_timeout=int(settings.get("tools.weather_timeout")),
         shell_timeout=int(settings.get("tools.shell_timeout")),
         shell_output_bytes=int(settings.get("tools.shell_output_bytes")),
         shell_tail=int(settings.get("tools.shell_tail")),
     )
+    if "web_search" in resolved.capabilities:
+        if (search := build_web_search(str(settings.get("tools.web_search")))) is not None:
+            tools.append(search)
+    return tools
 
 
 def _extension_tools(extra_tools: Optional[List], mode: str) -> list:

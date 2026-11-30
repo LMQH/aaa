@@ -177,7 +177,7 @@ class PolicyTest(unittest.TestCase):
     def test_declarations_and_isolation(self) -> None:
         base = Path("/tmp/base")
         read = resolve_policy(MODE_READ, base)
-        self.assertEqual(read.capabilities, frozenset({"read", "list", "grep", "find"}))
+        self.assertEqual(read.capabilities, frozenset({"read", "list", "grep", "find", "web_search"}))
         self.assertEqual(read.confirm_tools, frozenset())
         self.assertEqual(read.isolation.file_root, base)
 

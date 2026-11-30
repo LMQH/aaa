@@ -55,7 +55,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ### JSON 事件
 
-`--mode json` 逐行输出，类型为 `model_start`、`content`、`tool_start`、`tool_done`、`tool_error`、`error`、`cancelled`、`confirm_required`，末行 `result`（含 `session_id`、`content`、`tokens`、`duration_s`、`error`）。每个事件带对应字段（`tool`、`args`、`duration_s`、`text`、`message`）。
+`--mode json` 逐行输出，类型为 `model_start`、`content`、`tool_start`、`tool_done`、`tool_error`、`error`、`cancelled`、`confirm_required`，末行 `result`（含 `session_id`、`content`、`tokens`、`duration_s`、`error`、`cancelled`、`error_type`、`error_id`）。每个事件带对应字段（`tool`、`args`、`duration_s`、`text`、`message`）。`error` 事件与 `result` 另带 `error_type`、`error_id`，缺失时为 `null`；标识沿用 Agno 的失败分类或异常类名，属诊断字段，不承诺跨版本稳定。启动阶段的致命错误（配置损坏、记忆引擎选择失败）也先输出一行 `error`，再以退出码 2 结束。
 
 ### 委派
 
@@ -95,6 +95,14 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/exit` | 退出；空输入处 Ctrl-D 等价 |
 
 非斜杠输入交给模型；消息里的 `@路径` 在发送时附加文件：图片走图片通道，文本以 `<file>` 块拼进消息（上限 10 万字符，超出截断），目录与读不了的路径原样保留并提示。运行中的取消用 Esc，Ctrl-C 不清行外不终止运行。排队命令在下一轮重走同一分派器，不会被当作普通文本发给模型。命令清单（本表与补全菜单）按你的使用频次排序——次数多在前，同次数按字母 A→Z；频次记在本地 `~/.aaa/command_usage.json`，缺失或损坏时回退字母序。
+
+## 网页搜索
+
+默认关闭。用 `/config tools.web_search <服务>` 选择一家，重启生效；改回 `off` 可关闭。
+
+可选 12 家：`keenable`、`baidu`（免密钥）、`exa`、`tavily`、`serply`、`searchapi`、`sofya`、`perplexity`、`parallel`、`valyu`、`oxylabs`、`deepseek`（需各自密钥，见 `src/aaa/tools/DESIGN.md`）。
+
+开启后可让主 Agent 搜索公开网页，结果包含标题、链接和摘要。查询经现有工具审批后才会发给所选服务；不要在搜索词里放项目机密。非交互模式不能批准搜索，失败也不会自动换服务。
 
 ## `/memory`：记忆引擎查看、切换与配置
 

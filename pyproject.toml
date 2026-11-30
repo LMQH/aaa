@@ -23,7 +23,7 @@ classifiers = [
 dependencies = [
   # 只列 src/ 直接 import 的包；其余由 agno 的元数据提供。
   # agno 的 openai / sqlalchemy / aiosqlite 都在 extra 里，裸 agno== 装不出可用环境。
-  "agno[openai,sqlite]==3.1.12",
+  "agno[exa,openai,sqlite,tavily]==3.1.12",
   # 压缩阈值按本地 token 计数；缺失时降级为字符数/4，中文低估 1.7–3×
   "tiktoken==0.14.0",
   "pyyaml==6.0.3",
@@ -40,6 +40,12 @@ dependencies = [
   "tree-sitter-bash>=0.25.1",
   "lancedb>=0.41.0",
   "pyarrow>=26.0.1",
+  # 网页搜索：Agno 搜索工具包的可选客户端
+  "baidusearch>=1.0.3",
+  "pycountry>=26.2.16",
+  "parallel-web>=1.5.0",
+  "valyu>=2.14.1",
+  "oxylabs>=3.0.0",
 ]
 
 [project.entry-points."aaa.memory_engines"]
