@@ -26,7 +26,7 @@ dependencies = [
   "agno[exa,openai,sqlite,tavily]==3.1.12",
   # 压缩阈值按本地 token 计数；缺失时降级为字符数/4，中文低估 1.7–3×
   "tiktoken==0.14.0",
-  "pyyaml==6.0.3",
+  "pyyaml==6.0.4",
   "prompt_toolkit==3.0.53",
   "questionary==2.1.1",
   "mcp>=2.1.0,<3.0.0",
