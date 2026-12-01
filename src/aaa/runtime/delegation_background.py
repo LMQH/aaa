@@ -1,0 +1,131 @@
+"""Observe Agno background runs and route their terminal records to the CLI."""
+
+import asyncio
+import json
+import logging
+from contextvars import Context
+from pathlib import Path
+from time import monotonic
+from uuid import uuid4
+
+from agno.db.sqlite import SqliteDb
+from agno.run.base import RunStatus
+from agno.run.concurrency import set_background_max_concurrency
+
+from ..config.paths import DELEGATION_RUNS_FILE
+
+logger = logging.getLogger(__name__)
+_TERMINAL = {RunStatus.completed, RunStatus.error, RunStatus.cancelled}
+
+
+def _user_key(owner: tuple[str, str]) -> str:
+    return json.dumps(owner, ensure_ascii=False, separators=(",", ":"))
+
+
+class BackgroundDelegation:
+    """Agno owns execution and storage; only delivery interest is process-local."""
+
+    def __init__(self, settings, path: Path = DELEGATION_RUNS_FILE):
+        set_background_max_concurrency(int(settings.get("delegation.background_max_parallel")))
+        self.settings = settings
+        self.path = path
+        self.loop = None
+        self.notify = None
+        self._db = None
+        self._watchers = {}
+        self._closed = False
+        self._cancels = set()
+
+    def _database(self):
+        if self._db is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._db = SqliteDb(db_file=str(self.path))
+        return self._db
+
+    def attach(self, loop, notify):
+        self.loop, self.notify = loop, notify
+
+    def submit(self, owner, metadata, runnable, text, finish):
+        """Called by the existing synchronous foreground worker; wait for the native receipt only."""
+        return Context().run(
+            asyncio.run_coroutine_threadsafe,
+            self._submit(owner, metadata, runnable, text, finish), self.loop,
+        ).result()
+
+    async def _submit(self, owner, metadata, runnable, text, finish):
+        if self._closed:
+            raise RuntimeError("后台委派已关闭")
+        runnable.db = self._database()
+        receipt = await runnable.arun(
+            text, background=True, stream=False, session_id=uuid4().hex,
+            user_id=_user_key(owner), metadata=metadata,
+        )
+        run_id = receipt.run_id
+        if self._closed:
+            await self._request_cancel(runnable, run_id)
+        else:
+            task = self.loop.create_task(self._observe(owner, runnable, run_id, metadata, finish))
+            self._watchers[run_id] = (owner, runnable, task)
+        return run_id
+
+    @staticmethod
+    async def _request_cancel(runnable, run_id):
+        try:
+            await runnable.acancel_run(run_id)
+        except Exception:
+            logger.exception("请求取消后台委派失败：%s", run_id)
+
+    async def _observe(self, owner, runnable, run_id, metadata, finish):
+        timeout = float(self.settings.get("delegation.timeout"))
+        started = None
+        timed_out = False
+        warned = False
+        interval = float(self.settings.get("delegation.cancel_poll"))
+        try:
+            while True:
+                try:
+                    output = await asyncio.to_thread(self._db.get_run, run_id)
+                except Exception:
+                    if not warned:
+                        warned = True
+                        logger.exception("读取后台委派状态失败：%s", run_id)
+                        self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
+                    await asyncio.sleep(interval)
+                    continue
+                if output and output.status in _TERMINAL:
+                    result = finish(output)
+                    if timed_out:
+                        result["stop_requested"] = "timeout"
+                    self.notify(owner, result)
+                    return
+                if output and output.status == RunStatus.running and started is None:
+                    started = monotonic()
+                if started is not None and not timed_out and monotonic() - started >= timeout:
+                    timed_out = True
+                    await self._request_cancel(runnable, run_id)
+                await asyncio.sleep(interval)
+        except Exception:
+            logger.exception("读取后台委派结果失败：%s", run_id)
+            self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
+        finally:
+            self._watchers.pop(run_id, None)
+
+    def cancel_owner(self, owner=None):
+        for run_id, (current, runnable, watcher) in tuple(self._watchers.items()):
+            if owner is None or current == owner:
+                watcher.cancel()
+                request = self.loop.create_task(self._request_cancel(runnable, run_id))
+                self._cancels.add(request)
+                request.add_done_callback(self._cancels.discard)
+
+    async def close(self):
+        self._closed = True
+        self.cancel_owner()
+        await asyncio.gather(*self._cancels)
+
+    def results(self, owner, batch_id=None):
+        if not self.path.is_file():
+            return []
+        runs = self._database().get_runs(user_id=_user_key(owner), sort_by="created_at", sort_order="asc")
+        return [run for run in runs if run.status in _TERMINAL
+                and (batch_id is None or (run.metadata or {}).get("batch_id") == batch_id)]

@@ -9,6 +9,7 @@ from ...config.paths import DB_FILE
 from ...sessions import index
 from ...sessions.query import find_session, list_sessions, session_label
 from .. import picker
+from ..render import sanitize
 from ..state import AppState
 from ..ui import GLYPH
 from .shared import _ask_value, _confirm, _menu
@@ -26,10 +27,14 @@ def _session_menu(state: AppState) -> None:
         picker.Item("search", "搜索会话…"),
         picker.Item("rename", "重命名当前会话…"),
         picker.Item("delete", "删除会话…"),
+        picker.Item("results", "查看后台委派结果"),
     ]
     while True:
         action = _menu(state, "会话操作", actions, subtitle="Esc 返回输入")
         if action in (picker.BACK, picker.ABORT):
+            return
+        if action == "results":
+            _show_delegation_results(state, "")
             return
         if action == "switch":
             sessions = list_sessions(state.runnable, limit=int(state.settings.get("sessions.list_limit")))
@@ -107,11 +112,29 @@ def _session_menu(state: AppState) -> None:
             return
 
 
+def _show_delegation_results(state: AppState, batch_id: str) -> None:
+    background = state.background_delegation
+    runs = background.results(state.delegation_owner, batch_id or None) if background else []
+    if not runs:
+        print("本会话没有匹配的后台委派结果。")
+        return
+    for run in runs:
+        metadata = run.metadata
+        status = {"COMPLETED": "已完成", "ERROR": "失败", "CANCELLED": "已取消"}
+        label = status[getattr(run.status, "value", run.status)]
+        print(sanitize(f"{metadata['batch_id']}/{metadata['index'] + 1} {metadata['ref']} · {label}"))
+        if batch_id and run.content is not None:
+            print(sanitize(str(run.content)))
+
+
 def _session_command(state: AppState, argument: str) -> None:
-    """/session <子命令|id>：rename / delete / search / 直达。"""
+    """/session <子命令|id>：切换会话或查看后台结果。"""
     parts = argument.split(None, 1)
     sub = parts[0] if parts else ""
     rest = parts[1].strip() if len(parts) > 1 else ""
+    if sub == "results":
+        _show_delegation_results(state, rest)
+        return
 
     if sub == "rename":
         if not rest:

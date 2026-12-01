@@ -139,6 +139,8 @@ KEYS: Tuple[Key, ...] = (
         "单次请求携带的图片张数预算，超出从最早的开始以占位文本替换；渠道/模型可覆盖",
         minimum=1, apply=APPLY_IMMEDIATE),
     Key("delegation.max_parallel", 4, "int", "单批委派并发上限", minimum=1),
+    Key("delegation.background_max_parallel", 32, "int", "后台委派并发上限",
+        minimum=1, apply=APPLY_RESTART),
     Key("delegation.timeout", 300.0, "float", "单项委派请求取消前的等待秒数", minimum=0.1),
     Key("delegation.cancel_poll", 0.05, "float", "委派等待时检查取消的间隔秒数", minimum=0.01),
     Key("delegation.summary_max_chars", 4000, "int", "单任务结果进入主会话的字符预算，超出则截断并落盘全文",

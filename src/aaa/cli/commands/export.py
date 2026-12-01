@@ -31,6 +31,12 @@ def _export_command(state: AppState, argument: str) -> None:
             (str(m.content) for m in messages
              if getattr(m, "role", "") == "user" and m.content), None
         )
+        metadata = getattr(run, "metadata", None) or {}
+        if metadata.get("aaa_background_wake"):
+            lines.extend(["## background delegation", ""])
+            user = None
+        elif metadata.get("aaa_delegation_delivery"):
+            user = getattr(getattr(run, "input", None), "input_content", None)
         if user:
             lines.append("## user")
             lines.append(user.strip())

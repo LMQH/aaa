@@ -262,6 +262,7 @@ def build_agent(
     knowledge: Any = None,
     delegation: Optional[DelegationRegistry] = None,
     delegation_models: Sequence[ModelRef] = (),
+    background_delegation=None,
     extensions: Optional[ExtensionRegistry] = None,
 ) -> Agent:
     """构造 Agent 实例：Provider + Tools + 会话持久化 + 原生压缩 + 记忆。
@@ -291,6 +292,7 @@ def build_agent(
             delegation, catalog, delegation_models, ModelRef(provider, model_id),
             lambda changed=None, vision=None: tools_for_mode(mode, settings, changed=changed, vision=vision),
             settings, mode=mode, base=isolation.command_cwd,
+            background_runner=background_delegation,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
 

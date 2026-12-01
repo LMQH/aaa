@@ -82,6 +82,94 @@ class PtyRepl:
         return self.buffer
 
 
+def background_delegation_case() -> None:
+    """真实 CLI：子任务未完成时可继续输入，终态自动回流且重启后可查。"""
+    import re
+
+    with tempfile.TemporaryDirectory(prefix="aaa-bg-pty-") as directory:
+        root = Path(directory)
+        home, work = root / "home", root / "work"
+        work.mkdir()
+        (home / ".aaa").mkdir(parents=True)
+        secret = home / ".aaa" / "secret.yaml"
+        secret.write_text(json.dumps({
+            "version": 2,
+            "default": {"provider": "offline", "model": "fixture"},
+            "providers": {"offline": {
+                "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+                "api_key": "offline", "models": [{"id": "fixture"}],
+            }},
+        }), encoding="utf-8")
+        secret.chmod(0o600)
+        bootstrap = """
+import asyncio
+from pathlib import Path
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text, tool_call
+
+class Model(FakeModel):
+    def __init__(self):
+        super().__init__([])
+        self.step = 0
+
+    def invoke(self, **kwargs):
+        msg = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        if "start-background" in msg:
+            self.step += 1
+            if self.step == 1:
+                return tool_call("register_delegation", {"definition": {
+                    "entry": "worker", "definitions": {"worker": {"kind": "agent", "instructions": "work"}},
+                }})
+            if self.step == 2:
+                return tool_call("delegate_task", {"tasks": [{"ref": "worker", "input": "held-child"}],
+                                                   "background": True})
+            return text("dispatch-returned")
+        if "foreground-input" in msg:
+            return text("foreground-complete")
+        if "BG-FIXTURE-RESULT" in msg:
+            return text("automatic-delivery-complete")
+        raise AssertionError(msg)
+
+    async def ainvoke(self, **kwargs):
+        async with asyncio.timeout(6):
+            while not Path("release").exists():
+                await asyncio.sleep(.02)
+        return text("BG-FIXTURE-RESULT")
+
+Catalog.build = lambda *args: Model()
+Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
+"""
+        repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
+        try:
+            assert repl.wait_for("❯", 5), repl.buffer[-1200:]
+            repl.buffer = ""
+            repl.send("start-background\r")
+            assert repl.wait_for("dispatch-returned", 5), repl.buffer[-1600:]
+            repl.buffer = repl.buffer.partition("dispatch-returned")[2]
+            assert repl.wait_for("Shift+Tab 切换权限", 5), repl.buffer[-1600:]
+            repl.buffer = ""
+            repl.send("foreground-input\r")
+            assert repl.wait_for("foreground-complete", 5), repl.buffer[-1600:]
+            repl.buffer = repl.buffer.partition("foreground-complete")[2]
+            assert repl.wait_for("Shift+Tab 切换权限", 5), repl.buffer[-1600:]
+            (work / "release").touch()
+            assert repl.wait_for("automatic-delivery-complete", 5), repl.buffer[-1600:]
+            match = re.search(r"后台任务 ([a-f0-9]+)/1 已完成", repl.buffer)
+            assert match, repl.buffer[-1600:]
+            batch = match[1]
+        finally:
+            repl.close()
+        repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain(['-c'])\n")
+        try:
+            assert repl.wait_for("❯", 5), repl.buffer[-1200:]
+            repl.send(f"/session results {batch}\r")
+            assert repl.wait_for("BG-FIXTURE-RESULT", 5), repl.buffer[-1600:]
+            assert "automatic-delivery-complete" not in repl.buffer, repl.buffer[-1600:]
+        finally:
+            repl.close()
+
+
 def _home() -> Path:
     home = Path(tempfile.mkdtemp(prefix="aaa-pty-"))
     (home / ".aaa").mkdir(parents=True, exist_ok=True)

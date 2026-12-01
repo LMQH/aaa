@@ -25,7 +25,12 @@ def _ordered_runs(runnable, session_id: str) -> list:
 
 
 def _user_text(run) -> Optional[str]:
-    """这一轮的用户原话：取消息里最后一条纯文本的 user 消息，没有再用 `run.input`。"""
+    """这一轮的用户原话；后台自动轮没有用户输入。"""
+    metadata = getattr(run, "metadata", None) or {}
+    if metadata.get("aaa_background_wake"):
+        return None
+    if metadata.get("aaa_delegation_delivery"):
+        return getattr(getattr(run, "input", None), "input_content", None)
     for message in reversed(getattr(run, "messages", None) or []):
         content = getattr(message, "content", None)
         if getattr(message, "role", None) == "user" and isinstance(content, str) and content.strip():

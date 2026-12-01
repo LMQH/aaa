@@ -251,7 +251,7 @@ def _run_batch(tasks, parent_id, settings, prepare, logs_root: Path):
 
 def make_delegation_tools(
     registry: DelegationRegistry, catalog, models, default_model, build_tools, settings,
-    mode: str = MODE_READ, base=None,
+    mode: str = MODE_READ, base=None, background_runner=None,
 ):
     def model_ref(spec):
         if "model" not in spec:
@@ -345,19 +345,70 @@ def make_delegation_tools(
         return encode({"entries": registry.discover(_owner(run_context)),
                        "models": [ref.display for ref in models], "tools": sorted(names)})
 
-    def delegate_task(tasks: list[dict], run_context: RunContext) -> str:
-        """Synchronously run registered entries. Each task supplies {ref, input}; input is text. Results retain input order, even on partial failure. changed_files lists workspace files the batch actually modified; live_logs lists per-task transcript paths, in input order, for reading while the batch runs."""
+    def delegate_task(tasks: list[dict], run_context: RunContext, background: bool = False) -> str:
+        """Run registered entries supplied as {ref, input}. By default wait for results in input order. In an interactive session, background=true returns native run IDs without waiting for completion."""
         owner = _owner(run_context)
         if not isinstance(tasks, list) or not tasks:
             return encode({"error": "tasks 必须是非空数组"})
         gate = _validate_batch_tasks(tasks)
         if gate:
             return encode({"error": f"批量派发被质量门拒绝：{gate}"})
+        parent_id = parent_run_id.get() or run_context.run_id
+        if background:
+            if background_runner is None or background_runner.loop is None:
+                return encode({"error": "后台委派仅在交互会话可用"})
+            if not all(owner) or not parent_id or is_cancelled(parent_id):
+                return encode({"error": "主会话不可继续派发"})
+            directory, writers = create_live_transcripts(tasks, LOGS_ROOT)
+            budget = int(settings.get("delegation.summary_max_chars"))
+            rows = []
+
+            def submit(index, task, row, writer):
+                reasons = []
+                changed = set() if mode == MODE_WRITE else None
+                runnable = prepare(owner, task["ref"], reasons, changed, writer)
+                if writer:
+                    writer.event("submitted")
+
+                def finish(output):
+                    content = str(output.content) if output.content is not None else ""
+                    status = getattr(output.status, "value", output.status).lower()
+                    if writer:
+                        writer.event(status, content[:200])
+                    return {
+                        **row, "status": status, "run_id": output.run_id,
+                        "changed_files": sorted(changed) if changed else [],
+                        "refusals": list(dict.fromkeys(reasons)),
+                        **_budgeted_summary(content, budget, directory / f"task-{index}.summary.md"),
+                    }
+
+                return background_runner.submit(owner, row, runnable, task["input"], finish)
+
+            for index, (task, writer) in enumerate(zip(tasks, writers)):
+                row = {"batch_id": directory.name, "index": index, "parent_run_id": parent_id,
+                       "ref": task.get("ref") if isinstance(task, dict) else None}
+                if writer:
+                    row["live_log"] = str(writer.path)
+                try:
+                    if (not isinstance(task, dict) or task.keys() != {"ref", "input"}
+                            or not isinstance(task["input"], str)):
+                        raise ValueError("每项须包含 ref 与文本 input")
+                    if is_cancelled(parent_id):
+                        raise ValueError("主会话已请求取消")
+                    run_id = submit(index, task, row, writer)
+                    rows.append({**row, "run_id": run_id, "status": "submitted"})
+                except ValueError as exc:
+                    rows.append({**row, "status": "error", "reason": str(exc)})
+                except Exception:
+                    _logger.exception("后台委派派发失败")
+                    rows.append({**row, "status": "error", "reason": "派发失败；详见本地日志"})
+            status = "submitted" if any(row["status"] == "submitted" for row in rows) else "error"
+            return encode({"status": status, "batch_id": directory.name, "tasks": rows})
         changed: set[str] = set() if mode == MODE_WRITE else None
         try:
             # 结果保持「任务行」语义；批级字段（改动汇总/批摘要/实时日志）挂在外层，不挤进行行。
             results = _run_batch(
-                tasks, parent_run_id.get() or run_context.run_id, settings,
+                tasks, parent_id, settings,
                 lambda ref, reasons, writer: prepare(owner, ref, reasons, changed, writer),
                 logs_root=LOGS_ROOT,
             )
@@ -425,5 +476,7 @@ def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) ->
 def _make_describer(registry: DelegationRegistry):
     def describe(args, detail: bool = False) -> str:
         tasks = (args or {}).get("tasks") or []
+        if (args or {}).get("background"):
+            return "后台派发（批次提交后继续对话）\n" + describe_batch(registry, tasks, detail)
         return describe_batch(registry, tasks, detail)
     return describe

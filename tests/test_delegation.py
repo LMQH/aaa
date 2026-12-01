@@ -1,5 +1,6 @@
 """Offline native Agno round trips through aaa delegation tools."""
 
+import asyncio
 import json
 import re
 import unittest
@@ -13,7 +14,13 @@ from unittest import mock
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.run import RunContext
+from agno.run.background import await_background_runs
+from agno.run.base import RunStatus
 from agno.run.cancel import is_cancelled
+from agno.run.concurrency import (
+    get_background_max_concurrency,
+    set_background_max_concurrency,
+)
 from agno.tools.function import Function
 from fixtures import FakeModel, text, tool_call
 
@@ -24,6 +31,7 @@ from aaa.model.catalog import ModelRef, Resolved
 from aaa.runtime import delegation as delegation_mod
 from aaa.runtime.agent import tools_for_mode
 from aaa.runtime.delegation import make_delegation_tools
+from aaa.runtime.delegation_background import BackgroundDelegation
 from aaa.runtime.delegation_registry import DelegationRegistry
 
 
@@ -63,6 +71,50 @@ def delegate(*refs):
 
 def delegate_tasks(inputs, ref="worker"):
     return tool_call("delegate_task", {"tasks": [{"ref": ref, "input": value} for value in inputs]})
+
+
+class BackgroundLimitTest(unittest.IsolatedAsyncioTestCase):
+    async def test_limit_applies_on_start_and_change_waits_for_restart(self):
+        entered = [asyncio.Event(), asyncio.Event()]
+        release = [asyncio.Event(), asyncio.Event()]
+
+        class HeldModel(FakeModel):
+            def __init__(self, index):
+                super().__init__([text(f"result-{index}")])
+                self.index = index
+
+            async def ainvoke(self, **kwargs):
+                entered[self.index].set()
+                await release[self.index].wait()
+                return self.invoke(**kwargs)
+
+        settings = Settings({"delegation.background_max_parallel": 1})
+        with TemporaryDirectory() as directory:
+            db = SqliteDb(db_file=str(Path(directory) / "runs.db"))
+            BackgroundDelegation(settings, Path(directory) / "runs.db")
+            settings.set("delegation.background_max_parallel", 2)
+            agents = [Agent(model=HeldModel(index), db=db, telemetry=False) for index in range(2)]
+            try:
+                first = await agents[0].arun("first", background=True, session_id="first")
+                await asyncio.wait_for(entered[0].wait(), 2)
+                second = await agents[1].arun("second", background=True, session_id="second")
+                self.assertEqual(second.status, RunStatus.pending)
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(entered[1].wait(), 0.1)
+                release[0].set()
+                await asyncio.wait_for(entered[1].wait(), 2)
+                release[1].set()
+                await await_background_runs(timeout=2)
+                self.assertEqual(db.get_run(first.run_id).status, RunStatus.completed)
+                self.assertEqual(db.get_run(second.run_id).status, RunStatus.completed)
+                BackgroundDelegation(settings, Path(directory) / "runs.db")
+                self.assertEqual(get_background_max_concurrency(), 2)
+                self.assertEqual(settings.get("delegation.max_parallel"), 4)
+            finally:
+                release[0].set()
+                release[1].set()
+                set_background_max_concurrency(None)
+                db.db_engine.dispose()
 
 
 class DelegationTest(unittest.TestCase):

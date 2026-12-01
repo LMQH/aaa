@@ -29,6 +29,7 @@
 ## 委派
 
 - `delegate_task` 在 `workspace-write` 挂确认暂停：每批经用户确认一次，确认内容按概览/详情两档展示（`cli.confirm_detail`）；拒绝则整批不执行。`read-only` 与 `danger-full-access` 不弹确认。
+- `background=true` 只在交互会话启用。Agno 原生后台运行负责排队、并发和终态；aaa 只观察结果、保留发起会话归属并交给 CLI。`delegation.background_max_parallel` 默认 32，重启生效，与同步委派的 `delegation.max_parallel` 独立。后台子运行使用独立 SQLite 库。
 - 子代理沿用主会话的拦截规则，但没有审批通道：写类与命令类工具（`JUDGED_TOOLS`）挂 `_guard` 钩子并去掉确认暂停，调 `boundary.judge` 判定——放行的直接执行，需要拦截的直接拒绝并把理由回填主 Agent；读类工具一律放行。需要用户确认的第三方工具子任务不执行、原因回填。
 - 批内子代理的写路径挂共享的改动收集器；批结果的外层带 `changed_files`（`workspace-write` 下本批实际改动的文件）与一行批摘要，结果行保持「任务行」语义。
 - 批量质量门：两项及以上的批量在派出任何子任务之前校验——占位的 input（`todo`、`task N`）、未展开的模板占位、不足 8 个字符的 input 整批拒绝并给出改写指引；同一 input 重复提交有意放行。

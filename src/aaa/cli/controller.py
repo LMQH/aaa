@@ -85,6 +85,41 @@ class Controller:
         self.after_stop: Optional[tuple] = None
         self.current_text: Optional[str] = None
         self.tool_calls: list = []
+        self.background_results = []
+        self.background_paused = False
+        self.start_background = None
+
+    def receive_background(self, owner, result):
+        if self.shutdown or owner != self.state.delegation_owner:
+            return
+        status = {"completed": "已完成", "error": "失败", "cancelled": "已取消",
+                  "unavailable": "结果读取失败"}[result["status"]]
+        print(f"{GLYPH['dot']} 后台任务 {result['batch_id']}/{result['index'] + 1} {status}")
+        if result["status"] in ("completed", "error"):
+            self.background_results.append((owner, result))
+            self._wake_background()
+        self.redraw()
+
+    def _wake_background(self):
+        if (self.background_results and self.start_background is not None
+                and not self.busy and not self.shutdown and not self.background_paused
+                and (not self.queue or self.queue_paused)):
+            results = self._take_background()
+            if results:
+                self.start_background(results)
+
+    def background_on_input(self):
+        if not self.background_paused:
+            return None
+        return self._take_background()
+
+    def _take_background(self):
+        pending, self.background_results = self.background_results, []
+        return [result for owner, result in pending if owner == self.state.delegation_owner]
+
+    def clear_background(self):
+        self.background_results.clear()
+        self.background_paused = False
 
     @property
     def busy(self):
@@ -96,7 +131,7 @@ class Controller:
         except Exception:
             logger.exception("interactive redraw failed")
 
-    def start(self, worker, text=None):
+    def start(self, worker, text=None, *, user_turn=False):
         self.token += 1
         token = self.token
         handle = {"run_id": None, "cancel_requested": False, "cancel_gentle": False, "cancel_native": False}
@@ -108,10 +143,10 @@ class Controller:
         self.phase = "starting"
         self.done.clear()
         emitter = InteractiveEmitter(self.loop, self.deliver, token, self.session_id)
-        self.loop.create_task(self._run(worker, emitter, handle, token))
+        self.loop.create_task(self._run(worker, emitter, handle, token, user_turn))
         self.redraw()
 
-    async def _run(self, worker, emitter, handle, token):
+    async def _run(self, worker, emitter, handle, token, user_turn):
         summary = {"error": True}
         try:
             try:
@@ -132,6 +167,9 @@ class Controller:
             if token == self.token:
                 if summary.get("error") or summary.get("cancelled") or summary.get("interrupted") or handle["cancel_requested"]:
                     self.queue_paused = True
+                    self.background_paused = True
+                elif user_turn:
+                    self.background_paused = False
                 self.answer(False)
                 self.handle = None
                 self.phase = "idle"
@@ -170,6 +208,9 @@ class Controller:
                     logger.exception("queued command dispatch failed")
                     print(f"{GLYPH['fail']} 队列已暂停：{exc}")
             self.redraw()
+            if self.busy:
+                return
+        self._wake_background()
 
     def deliver(self, token, kind, data, session_id=None):
         if (token != self.token or not self.busy or

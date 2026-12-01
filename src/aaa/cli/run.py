@@ -389,6 +389,8 @@ def stream_run(
     images: Optional[List] = None,
     memory: Optional[MemoryHost] = None,
     tool_allows: Optional[Set[str]] = None,
+    delegation_results: Optional[list[dict]] = None,
+    background_wake: bool = False,
 ) -> Dict:
     """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。
 
@@ -400,14 +402,22 @@ def stream_run(
     """
     render = emitter or HumanEmitter()
     approved = approved if approved is not None else set()
-    metadata = {"channel": channel} if channel else None
+    metadata = {"channel": channel} if channel else {}
+    context = {}
+    if delegation_results:
+        safe_results = json.dumps(delegation_results, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+        context = {"dependencies": {"aaa_delegation_results": safe_results}, "add_dependencies_to_context": True}
+        metadata["aaa_delegation_delivery"] = True
+    if background_wake:
+        metadata["aaa_background_wake"] = True
+    metadata = metadata or None
     if memory is not None:
         user_id = user_id or memory.user_id
     return _drain(
         agent,
         lambda: agent.run(
             text, session_id=session_id, user_id=user_id, stream=True, stream_events=True,
-            metadata=metadata, images=images,
+            metadata=metadata, images=images, **context,
         ),
         session_id, approved, render, user_id, judge_base, judge_mode, confirm_detail, handle,
         metadata=metadata,

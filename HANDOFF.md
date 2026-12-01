@@ -2,7 +2,7 @@
 
 - 更新日期：2026-11-30
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动；内置委派工具在线程中运行独立 Agent、Team 或 Workflow。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`（源码直跑）；发布门已就绪，尚未发版。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动；委派支持同步批次和交互式原生后台执行。后台的排队、并发和终态由 Agno 管理；aaa 将结果交回发起会话。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
 ## 代码结构
@@ -89,6 +89,24 @@
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个，按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品语义先行，架构与模块 `DESIGN.md` 按产品语义逐条复核对齐，范围待拆。
+
+## 异步委派验证
+
+- 日期与环境：2026-12-01，macOS arm64、项目 `.venv`、Agno 3.1.12；离线假模型、临时 HOME/SQLite。
+- 验证：`PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_delegation test_cli_controller test_cli_run_lifecycle test_session_fork`；同环境执行 `pty_cases.background_delegation_case()`。
+- 预期依据：`docs/delegation-design.md` 调用边界、`src/aaa/runtime/DESIGN.md` 委派条。
+- 结果与证据：定向 69 项通过；PTY 中子任务阻塞期间前台能完成下一轮，子任务释放后自动回流，重启可查且不重投。证据入口：`tests/pty_cases.py`、`tests/test_cli_controller.py`。
+- 独立 QA：[NativeDeliveryQa](agent://NativeDeliveryQa) 在基线 `342baf6ca4833b20775184a549e5ba581d4eadcb` 加工作树（内容指纹 `3b885707a86e45bdcea6155892666a2a8ddc6e512053fb73273e38eff438dfca`）通过 PTY 主路径；其后退出快捷键修改由最终定向回归和 PTY 走查覆盖主路径，未单独实测该按键。
+- 真实渠道（2026-12-01，TokenHub `tokenhub.aioperations.info` / `deepseek-flash`，使用 OMP 当前 key、临时 HOME）：主轮无渠道错误；后台委派完成并发出通知；重启（`-c`）后 `/session results <批次>` 显示真实子任务结果，列表可见，未自动重投。独立子运行库 `agno_runs` 记录 `COMPLETED`、`metadata.batch_id` 与归属 `user_id` 与会话索引一致。
+- 未覆盖：Windows、运行中的同步工具能否及时退出；取消是原生请求，不承诺强停。
+
+### 后台委派并发配置
+
+- 日期与环境：2026-12-01，macOS arm64、项目 `.venv`、Agno 3.1.12；离线假模型和临时 SQLite。
+- 验证：`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_units.SettingsTest test_delegation.BackgroundLimitTest`。
+- 预期依据：`src/aaa/runtime/DESIGN.md` 委派条。
+- 结果：7 项通过；验证默认值、无效值、重启生效及上限为 1 时后台任务排队，同步上限保持独立。
+- 证据位置：`tests/test_units.py`、`tests/test_delegation.py`。
 
 ## 权限模型（`workspace-write` 的两类拦截语义；已实施，未提交）
 

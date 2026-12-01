@@ -40,6 +40,35 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
                 await self.changed.wait()
         await asyncio.wait_for(wait(), 2)
 
+    async def test_background_result_waits_when_busy_and_does_not_wake_after_escape(self):
+        owner = ("user", "s1")
+        self.state.delegation_owner = owner
+        delivered = []
+        self.controller.start_background = delivered.append
+        release = threading.Event()
+        self.controller.start(lambda emitter, handle: (release.wait(2), {})[1], user_turn=True)
+        result = {"batch_id": "batch", "index": 0, "status": "completed", "content": "child output"}
+        self.controller.receive_background(owner, result)
+        self.assertEqual(delivered, [])
+        self.controller.cancel()
+        release.set()
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        self.assertEqual(delivered, [])
+        self.assertEqual(self.controller.background_on_input(), [result])
+        self.controller.receive_background(owner, result)
+        self.state.delegation_owner = ("user", "fork")
+        self.assertEqual(self.controller.background_on_input(), [])
+
+    async def test_background_result_cannot_wake_a_different_session(self):
+        self.state.delegation_owner = ("user", "s2")
+        delivered = []
+        self.controller.start_background = delivered.append
+        result = {"batch_id": "batch", "index": 0, "status": "completed", "content": "child output"}
+        self.controller.receive_background(("user", "s1"), result)
+        self.assertEqual(delivered, [])
+        self.controller.receive_background(("user", "s2"), result)
+        self.assertEqual(delivered, [[result]])
+
     async def test_success_dispatches_fifo_without_losing_remaining_items(self):
         release = threading.Event()
         self.controller.start(lambda emitter, handle: (release.wait(), {})[1])

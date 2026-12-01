@@ -684,6 +684,15 @@ class SettingsTest(unittest.TestCase):
         unknown = Settings({"nope.key": 1})
         self.assertTrue(any("未知配置项" in warning for warning in unknown.warnings))
 
+    def test_background_delegation_limit(self) -> None:
+        settings = Settings()
+        self.assertEqual(settings.get("delegation.background_max_parallel"), 32)
+        self.assertEqual(settings.set("delegation.background_max_parallel", 1).apply, settings_mod.APPLY_RESTART)
+        with self.assertRaises(ValueError):
+            settings.set("delegation.background_max_parallel", 0)
+        self.assertEqual(settings.get("delegation.background_max_parallel"), 1)
+        self.assertEqual(settings.get("delegation.max_parallel"), 4)
+
     def test_confirm_detail_defaults_and_choices(self) -> None:
         self.assertFalse(Settings().get("cli.confirm_detail"))
         accepted = Settings({"cli.confirm_detail": True})

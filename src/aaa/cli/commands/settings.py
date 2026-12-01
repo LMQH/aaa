@@ -40,10 +40,14 @@ def set_setting(state: AppState, path: str, raw: str) -> tuple:
         available = set(animations.discover(_animation_dirs(state)))
         if raw not in available:
             return False, f"未知动画：{raw}（可用：{'、'.join(sorted(available))}）"
+    background = getattr(state, "background_delegation", None) if path == "memory.user_id" else None
+    old_owner = state.delegation_owner if background is not None else None
     try:
         state.settings.set(path, raw)
     except ValueError as exc:
         return False, str(exc)
+    if background is not None and state.delegation_owner != old_owner:
+        background.cancel_owner(old_owner)
     return True, _apply_setting(state, path)
 
 

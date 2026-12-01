@@ -24,6 +24,7 @@ from ..model import capabilities
 from ..model.catalog import Catalog, ModelRef, from_config
 from ..model.provider import Channel, ChannelModel
 from ..runtime.agent import build_agent
+from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
@@ -146,13 +147,15 @@ class AppState:
     extension_registry: ExtensionRegistry = field(default_factory=ExtensionRegistry)
     extra_tools: List = field(default_factory=list)
     delegation: DelegationRegistry = field(default_factory=lambda: DelegationRegistry(DELEGATIONS_DIR))
+    background_delegation: Optional[BackgroundDelegation] = None
     # 项目级扩展的加载摘要；仅交互启动时打印一行。
     project_note: str = ""
     # 交互报告收集器：非 None 时命令把（文本, 样式）追加到这里而不是打印。
     report_lines: Optional[List] = None
 
     @classmethod
-    def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset()) -> "AppState":
+    def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset(),
+              *, interactive: bool = False) -> "AppState":
         """按归一后的配置构造主 Agent，发现扩展点。`trusted` 是已确认的仓库信任类别。"""
         catalog = from_config(config, settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
@@ -204,6 +207,7 @@ class AppState:
 
         session_id = new_session_id(settings)
         delegation = DelegationRegistry(DELEGATIONS_DIR)
+        background_delegation = BackgroundDelegation(settings) if interactive else None
         completer = SlashCompleter(
             [ref.display for ref in scope], settings,
             extra_commands=[
@@ -217,6 +221,7 @@ class AppState:
             runnable = build_agent(
                 catalog, provider, model_id, mode, settings, extra_tools=extra_tools, skills=skills,
                 memory=memory, knowledge=knowledge, delegation=delegation, delegation_models=scope,
+                background_delegation=background_delegation,
             )
         except BaseException:
             if isinstance(memory, MemoryHost):
@@ -247,6 +252,7 @@ class AppState:
             extension_registry=registry,
             extra_tools=extra_tools,
             delegation=delegation,
+            background_delegation=background_delegation,
             project_note=project_note,
         )
         return state
@@ -273,11 +279,17 @@ class AppState:
         """当前模型的上下文窗口；不缓存，避免与配置分叉。"""
         return self.catalog.window(self.provider, self.model_id)
 
+    @property
+    def delegation_owner(self) -> tuple[str, str]:
+        return str(self.settings.get("memory.user_id")), self.session_id
+
     def select_session(self, session: AgentSession | None) -> None:
         """新建或续接 Agent 会话。"""
         session_id = session.session_id if session is not None else new_session_id(self.settings)
         if session_id == self.session_id:
             return
+        if self.background_delegation is not None:
+            self.background_delegation.cancel_owner(self.delegation_owner)
         self.session_id = session_id
         self.approved.clear()
         self.context_tokens = None
@@ -291,6 +303,8 @@ class AppState:
         except Exception:
             self.mode = previous
             raise
+        if mode != previous and self.background_delegation is not None:
+            self.background_delegation.cancel_owner(self.delegation_owner)
 
     def rebuild_runnable(self) -> None:
         """按当前设置重建主 Agent。"""
@@ -299,6 +313,7 @@ class AppState:
             extra_tools=self.extra_tools, skills=self.plugin_skills, memory=self.memory,
             knowledge=self.knowledge,
             delegation=self.delegation, delegation_models=self.scope(),
+            background_delegation=self.background_delegation,
             extensions=self.extension_registry,
         )
         self.completer = SlashCompleter(

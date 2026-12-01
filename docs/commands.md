@@ -81,7 +81,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/knowledge` | 查看知识库引擎并切换（空闲时弹菜单，重启生效） |
 | `/knowledge engine [引擎]` | 直达切换：关闭、内置或一个外置知识引擎，重启生效 |
 | `/knowledge add <路径>` | 入库文件或目录：确认一次，交给当前引擎处理（内置走 Agno，外置交插件） |
-| `/session` | 会话操作菜单：切换/搜索/重命名/删除；`/session <id>` 直接切换；`rename`/`delete`/`search` 子命令直达 |
+| `/session` | 会话操作菜单；`/session <id>` 直接切换，`/session results [批次 ID]` 查看后台委派结果 |
 | `/todos` | 按阶段展示完整任务清单（全局编号） |
 | `/export [路径]` | 导出当前会话为 Markdown（无参时确认预填路径） |
 | `/redo` | 重新生成最后一轮已完成的回复 |
@@ -213,6 +213,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 ## `/session` 与 `/new`
 
 - `/session` 空闲时弹会话操作菜单（切换/搜索/重命名/删除）；切换按更新时间倒序列出 Agent 会话，选中续聊。直达路径：`/session <id 或前缀>` 续聊，`rename`/`delete`/`search` 子命令直达（运行中不可用）。
+- `/session results [批次 ID]` 查看当前会话的后台委派结果，运行中亦可只读查看。后台任务不占用主会话；正常空闲时结果会开启新一轮，主动打断后不自动唤醒。切换会话会请求取消尚未结束的旧任务；已完成结果留在原会话，重启后仍可查看。
 - `/new` 新建 Agent 会话，不修改已有记录。
 - `-c` 续聊当前目录最近的会话；`-r <id 或前缀>` 续聊指定会话。
 
