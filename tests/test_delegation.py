@@ -1,22 +1,21 @@
 """Offline native Agno round trips through aaa delegation tools."""
 
 import asyncio
+import contextlib
+import io
 import json
 import re
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier, Event
+from threading import Event
 from types import SimpleNamespace
 from unittest import mock
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from agno.run import RunContext
 from agno.run.background import await_background_runs
 from agno.run.base import RunStatus
-from agno.run.cancel import is_cancelled
 from agno.run.concurrency import (
     get_background_max_concurrency,
     set_background_max_concurrency,
@@ -25,6 +24,7 @@ from agno.tools.function import Function
 from fixtures import FakeModel, text, tool_call
 
 from aaa.boundary.policy import resolve_policy
+from aaa.cli.app import run_once
 from aaa.cli.run import stream_run
 from aaa.config.settings import Settings
 from aaa.model.catalog import ModelRef, Resolved
@@ -109,7 +109,6 @@ class BackgroundLimitTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.get_run(second.run_id).status, RunStatus.completed)
                 BackgroundDelegation(settings, Path(directory) / "runs.db")
                 self.assertEqual(get_background_max_concurrency(), 2)
-                self.assertEqual(settings.get("delegation.max_parallel"), 4)
             finally:
                 release[0].set()
                 release[1].set()
@@ -125,7 +124,9 @@ class DelegationTest(unittest.TestCase):
         self.db = SqliteDb(db_file=str(self.root / "main.db"))
         self.addCleanup(self.db.db_engine.dispose)
         self.registry = DelegationRegistry(self.root / "saved")
-        self.settings = Settings({"delegation.max_parallel": 2, "delegation.summary_max_chars": 600})
+        self.settings = Settings({"delegation.summary_max_chars": 600, "delegation.wait_min_ms": 10})
+        self.background = BackgroundDelegation(self.settings, self.root / "delegations.db")
+        self.addCleanup(lambda: self.background.dispose())
         # 实时日志与摘要落盘都写到这里，不碰真实的 ~/.aaa/logs。
         self.logs = self.root / "logs"
         patcher = mock.patch.object(delegation_mod, "LOGS_ROOT", self.logs)
@@ -142,17 +143,38 @@ class DelegationTest(unittest.TestCase):
                                                                         lambda m: resolve_policy(m, self.root),
                                                                         changed=changed, vision=vision),
                                                  self.settings,
-                                                 mode=mode, base=self.root))
+                                                 mode=mode, base=self.root, background_runner=self.background))
 
     def run_main(self, main, session="first", emitter=None, **kwargs):
-        result = stream_run(main, "parent task", session, emitter=emitter or Emitter(), **kwargs)
+        async def execute():
+            self.background.attach(asyncio.get_running_loop(), None)
+            try:
+                result = await asyncio.to_thread(stream_run, main, "parent task", session,
+                                                 user_id="user", emitter=emitter or Emitter(), **kwargs)
+                await self.background.drain()
+                return result, self.background.take(("user", session))
+            finally:
+                await self.background.close()
+
+        result, delivered = asyncio.run(execute())
+        self.background.dispose()
+        self.background = BackgroundDelegation(self.settings, self.root / "delegations.db")
+        finished = {row["run_id"]: row for row in delivered}
         self.assertFalse(result.get("error"), result)
         messages = main.model.invocations[-1]["messages"]
         responses = []
         for m in messages:
             if m.role == "tool":
                 try:
-                    responses.append(json.loads(m.content))
+                    payload = json.loads(m.content)
+                    if payload.get("status") == "submitted" and finished:
+                        rows = [finished.get(row.get("run_id"), row) for row in payload["tasks"]]
+                        payload["tasks"] = rows
+                        payload["changed_files"] = sorted({p for row in rows for p in row.get("changed_files", ())})
+                        logs = [row["live_log"] for row in rows if "live_log" in row]
+                        if logs:
+                            payload["live_logs"] = logs
+                    responses.append(payload)
                 except json.JSONDecodeError:
                     responses.append(m.content)
         return responses
@@ -250,7 +272,7 @@ class DelegationTest(unittest.TestCase):
                 out = self.run_main(self.main([register(spec), delegate(mode)], {
                     "lead": leader, "one": lambda: member("one"), "two": lambda: member("two")}), session=mode)
                 self.assertEqual(out[-1]["tasks"][0]["status"], "completed", out)
-                self.assertEqual(calls, ["one", "two"] if mode in {"broadcast", "tasks"} else ["one"])
+                self.assertCountEqual(calls, ["one", "two"] if mode in {"broadcast", "tasks"} else ["one"])
                 self.assertEqual(out[-1]["tasks"][0]["content"], {"route": "one", "tasks": "tasks done"}.get(mode, "summary"))
 
     def test_repeated_pause_does_not_reask_resolved_delegate_batch(self):
@@ -354,14 +376,14 @@ class DelegationTest(unittest.TestCase):
         lines = live.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "goal: Work on the delegated subtask")
         kinds = [line.split(" ", 1)[0] for line in lines[1:]]
-        self.assertEqual(kinds, ["[start]", "[tool]", "[result]", "[tool]", "[result]", "[tool]", "[result]", "[finish]"])
+        self.assertEqual(kinds, ["[submitted]", "[tool]", "[result]", "[tool]", "[result]", "[tool]", "[result]", "[completed]"])
         self.assertTrue(lines[2].startswith('[tool] write_file {"path": '), lines[2])
         self.assertTrue(lines[4].startswith("[tool] write_file"), lines[4])
         self.assertIn("未执行", lines[5])
         # 结果只记首行：读到的是两行内容，日志里不出现第二行。
         self.assertIn("第一行内容", lines[7])
         self.assertNotIn("第二行内容", lines[7])
-        self.assertTrue(lines[8].startswith("[finish] · 第 000 行的结论"), lines[8])
+        self.assertTrue(lines[8].startswith("[completed] · 第 000 行的结论"), lines[8])
 
     def test_summary_separates_a_truncated_first_line_from_the_tail(self):
         cases = (
@@ -452,7 +474,7 @@ class DelegationTest(unittest.TestCase):
         main = Agent(model=FakeModel([register(spec), delegate("pinger"), text("parent done")]), db=self.db,
                      telemetry=False,
                      tools=make_delegation_tools(self.registry, catalog, [ref], ref, build, self.settings,
-                                                 mode="workspace-write", base=self.root))
+                                                 mode="workspace-write", base=self.root, background_runner=self.background))
         out = self.run_main(main, session="guarded", emitter=Emitter(True))
         self.assertEqual(calls, [])
         row = out[-1]["tasks"][0]
@@ -477,7 +499,7 @@ class DelegationTest(unittest.TestCase):
         self.assertEqual([name for name, _ in emitter.asked], ["delegate_task"])
 
     def test_subagents_have_no_approval_channel(self):
-        """同步委派没有审批通道：读一律放行；工作区内放行；越界写与危险命令直接拒绝。"""
+        """子任务没有审批通道：读一律放行；工作区内放行；越界写与危险命令直接拒绝。"""
         outside = Path.home() / ".aaa-delegation-test-outside.txt"
         self.addCleanup(lambda: outside.unlink(missing_ok=True))
         forced = "r" + "m"
@@ -543,36 +565,98 @@ class DelegationTest(unittest.TestCase):
         refusals, _, _ = script("danger-full-access", [tool_call("write_file", {"path": str(outside), "content": "x"})], WRITER)
         self.assertEqual(refusals, [])
         self.assertEqual(outside.read_text(), "x")
-    def test_batch_cancellation_reaches_active_children_and_leaves_queue_unstarted(self):
-        entered = Barrier(3)
+
+    def test_wait_timeout_then_result_arrives_in_same_turn_once(self):
         release = Event()
-        children = []
+        check = self
 
-        def probe(run_context: RunContext):
-            """Wait for release during the test."""
-            children.append(run_context.run_id)
-            entered.wait(4)
-            self.assertTrue(release.wait(5))
-            return "done"
+        class Child(FakeModel):
+            async def ainvoke(self, **kwargs):
+                await asyncio.to_thread(release.wait, 2)
+                return text("child result")
 
-        spec = bundle("held", actor(tools=["probe"]))
-        ref = ModelRef("offline", "worker")
-        catalog = SimpleNamespace(build=lambda *_: FakeModel([tool_call("probe"), text("child")]),
-                                  resolve=lambda *_: Resolved(ref))
-        main = Agent(model=FakeModel([register(spec), delegate("held", "held", "held"), text("parent")]), telemetry=False,
-                     tools=make_delegation_tools(self.registry, catalog, [ref], ref, lambda changed=None, vision=None: [probe], self.settings))
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(main.run, "begin", run_id="main-cancel")
-            try:
-                entered.wait(4)
-                self.assertTrue(main.cancel_run("main-cancel"))
-                for _ in range(200):
-                    if all(is_cancelled(run_id) for run_id in children):
-                        break
-                    release.wait(0.01)
-                self.assertTrue(all(is_cancelled(run_id) for run_id in children))
-                self.assertFalse(future.done())
-            finally:
-                release.set()
-            self.assertEqual(future.result(timeout=5).status.value, "CANCELLED")
-        self.assertEqual(len(children), 2)
+        class Parent(FakeModel):
+            def invoke(self, **kwargs):
+                messages = [json.loads(m.content) for m in kwargs["messages"] if m.role == "tool"]
+                if len(messages) == 3:
+                    check.assertEqual(messages[-1]["status"], "timed_out")
+                    check.assertEqual(messages[-1]["timeout_ms"], 10)
+                    release.set()
+                return super().invoke(**kwargs)
+
+        main = self.main([], {"worker": lambda: Child([])})
+        main.model = Parent([register(bundle("worker")), delegate("worker"),
+                             tool_call("wait_agent", {"timeout_ms": 1}),
+                             tool_call("wait_agent", {"timeout_ms": 150_000}),
+                             tool_call("wait_agent", {"timeout_ms": 1000}),
+                             tool_call("wait_agent", {"timeout_ms": 10}), text("parent done")])
+        out = self.run_main(main)
+        self.assertEqual(out[1]["tasks"][0]["status"], "submitted")
+        self.assertEqual(out[2]["status"], "timed_out")
+        self.assertIn("120000", out[3]["error"])
+        self.assertEqual(out[4]["tasks"][0]["content"], "child result")
+        self.assertEqual(out[5]["status"], "timed_out")
+
+    def test_print_json_delivers_unclaimed_results_before_final_record(self):
+        parent = self.main([], {"worker": lambda: FakeModel([text("stock available")])})
+
+        class Parent(FakeModel):
+            def invoke(self, **kwargs):
+                if len(self.script) == 1:
+                    prompt = "\n".join(str(m.content) for m in kwargs["messages"])
+                    if "stock available" in prompt:
+                        self.script.clear()
+                        return text("quote with stock")
+                return super().invoke(**kwargs)
+
+        parent.model = Parent([register(bundle("worker")), delegate("worker"),
+                               text("checking stock"), text("missing stock result")])
+        self.settings.set("memory.user_id", "user")
+        state = SimpleNamespace(
+            runnable=parent, background_delegation=self.background, session_id="print",
+            delegation_owner=("user", "print"), approved={}, settings=self.settings,
+            catalog=None, provider="offline", model_id="worker", memory=None,
+        )
+        output = io.StringIO()
+        with (mock.patch("aaa.cli.app.remember_session"),
+              mock.patch("aaa.cli.app.vision_of", return_value=False),
+              mock.patch("aaa.cli.app.max_images_of", return_value=5),
+              contextlib.redirect_stdout(output)):
+            self.assertEqual(run_once(state, "price please", "json"), 0)
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([row["content"] for row in records if row["type"] == "result"], ["quote with stock"])
+
+    def test_print_json_keeps_finished_results_if_another_never_settles(self):
+        class Held(FakeModel):
+            async def ainvoke(self, **kwargs):
+                await asyncio.Event().wait()
+
+        self.settings.set("delegation.timeout", 0.5)
+        parent = self.main([], {"worker": lambda: FakeModel([text("stock available")]), "held": lambda: Held([])})
+        check = self
+
+        class Parent(FakeModel):
+            def invoke(self, **kwargs):
+                if not self.script:
+                    prompt = "\n".join(str(m.content) for m in kwargs["messages"])
+                    check.assertIn("stock available", prompt)
+                    check.assertIn("未取得子任务终态", prompt)
+                    return text("partial quote")
+                return super().invoke(**kwargs)
+
+        parent.model = Parent([register(bundle("worker")), register(bundle("held", actor("held"))),
+                               delegate("worker", "held"), text("checking stock")])
+        self.settings.set("memory.user_id", "user")
+        state = SimpleNamespace(
+            runnable=parent, background_delegation=self.background, session_id="print",
+            delegation_owner=("user", "print"), approved={}, settings=self.settings,
+            catalog=None, provider="offline", model_id="worker", memory=None,
+        )
+        output = io.StringIO()
+        with (mock.patch("aaa.cli.app.remember_session"),
+              mock.patch("aaa.cli.app.vision_of", return_value=False),
+              mock.patch("aaa.cli.app.max_images_of", return_value=5),
+              contextlib.redirect_stdout(output)):
+            self.assertEqual(run_once(state, "price please", "json"), 0)
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([row["content"] for row in records if row["type"] == "result"], ["partial quote"])

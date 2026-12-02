@@ -207,7 +207,7 @@ class AppState:
 
         session_id = new_session_id(settings)
         delegation = DelegationRegistry(DELEGATIONS_DIR)
-        background_delegation = BackgroundDelegation(settings) if interactive else None
+        background_delegation = BackgroundDelegation(settings)
         completer = SlashCompleter(
             [ref.display for ref in scope], settings,
             extra_commands=[

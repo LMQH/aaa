@@ -4,7 +4,7 @@
 
 **主 Agent 是 aaa 的执行基座。** CLI 启动时装配主 Agent；新建或续聊只选择会话，不切换执行体类型。交互和非交互请求都由 Agno 原生 `Agent.run()` 执行，审批暂停后用原生 `Agent.continue_run()` 续跑。主模型在自己的循环里决定何时调用工具、何时答复用户，CLI 不接管模型决策。
 
-委派是主 Agent 的内置工具调用，不切换主会话执行体：[委派机制](delegation-design.md)在线程中调用 Agno 原生 Agent、Team 或 Workflow。
+**委派统一走 Agno 原生后台。** 主 Agent 调用工具派活，不切换主会话执行体；模型自行决定是否调用 `wait_agent` 等待结果。未在本轮领取的结果由宿主在回合边界交还，已领取的结果不重复开启新轮。[委派机制](delegation-design.md)维护工具和交付契约。
 
 ## 一、五层职责与 Agno 的边界
 

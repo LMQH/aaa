@@ -18,18 +18,23 @@ from aaa.cli.app import (
     run_once,
 )
 from aaa.cli.controller import Controller
+from aaa.config.settings import Settings
+from aaa.runtime.delegation_background import BackgroundDelegation
 
 
 class ControllerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.agent = SimpleNamespace(cancel_run=lambda **kwargs: None)
         self.state = SimpleNamespace(runnable=self.agent, session_id="s1")
+        self.state.background_delegation = BackgroundDelegation(Settings())
         self.dispatched = []
         self.changed = asyncio.Event()
         self.controller = Controller(
             self.state, asyncio.get_running_loop(), lambda summary: None,
             lambda text, queued: self.dispatched.append((text, queued)), self.changed.set,
         )
+        self.state.background_delegation.attach(asyncio.get_running_loop(), self.controller.receive_background)
+        self.addAsyncCleanup(self.state.background_delegation.close)
 
     async def wait_until(self, predicate):
         async def wait():
@@ -48,14 +53,14 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         release = threading.Event()
         self.controller.start(lambda emitter, handle: (release.wait(2), {})[1], user_turn=True)
         result = {"batch_id": "batch", "index": 0, "status": "completed", "content": "child output"}
-        self.controller.receive_background(owner, result)
+        self.state.background_delegation._deliver(owner, result)
         self.assertEqual(delivered, [])
         self.controller.cancel()
         release.set()
         await asyncio.wait_for(self.controller.done.wait(), 2)
         self.assertEqual(delivered, [])
         self.assertEqual(self.controller.background_on_input(), [result])
-        self.controller.receive_background(owner, result)
+        self.state.background_delegation._deliver(owner, result)
         self.state.delegation_owner = ("user", "fork")
         self.assertEqual(self.controller.background_on_input(), [])
 
@@ -64,10 +69,23 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         delivered = []
         self.controller.start_background = delivered.append
         result = {"batch_id": "batch", "index": 0, "status": "completed", "content": "child output"}
-        self.controller.receive_background(("user", "s1"), result)
+        self.state.background_delegation._deliver(("user", "s1"), result)
         self.assertEqual(delivered, [])
-        self.controller.receive_background(("user", "s2"), result)
+        self.state.background_delegation._deliver(("user", "s2"), result)
         self.assertEqual(delivered, [[result]])
+
+    async def test_submitting_message_interrupts_a_long_delegation_wait(self):
+        owner = self.state.delegation_owner = ("user", "s1")
+        background = self.state.background_delegation
+        outcomes = []
+        self.controller.start(
+            lambda emitter, handle: (outcomes.append(background.wait(owner, 60_000)), {"cancelled": True})[1],
+            user_turn=True,
+        )
+        self.controller.stop_and_send("new instruction")
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        self.assertEqual(outcomes, [("interrupted", [])])
+        self.assertIn("new instruction", self.dispatched[0][0])
 
     async def test_success_dispatches_fifo_without_losing_remaining_items(self):
         release = threading.Event()

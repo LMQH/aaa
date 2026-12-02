@@ -29,15 +29,16 @@
 ## 委派
 
 - `delegate_task` 在 `workspace-write` 挂确认暂停：每批经用户确认一次，确认内容按概览/详情两档展示（`cli.confirm_detail`）；拒绝则整批不执行。`read-only` 与 `danger-full-access` 不弹确认。
-- `background=true` 只在交互会话启用。Agno 原生后台运行负责排队、并发和终态；aaa 只观察结果、保留发起会话归属并交给 CLI。`delegation.background_max_parallel` 默认 32，重启生效，与同步委派的 `delegation.max_parallel` 独立。后台子运行使用独立 SQLite 库。
+- Agent、Team、Workflow 统一通过 Agno `arun(background=True)` 派发。Agno 独占排队、并发和终态；aaa 从独立 SQLite 观察终态，在所属用户与会话的进程内信箱暂存结果。`delegation.background_max_parallel` 默认 32，重启生效。
+- `wait_agent(timeout_ms)` 只等信箱到达、用户中断或超时；同轮等待与跨轮交付共用一次领取。同步工具入口在独立工作线程等待，Agno 后台事件循环不被该等待阻塞。
 - 子代理沿用主会话的拦截规则，但没有审批通道：写类与命令类工具（`JUDGED_TOOLS`）挂 `_guard` 钩子并去掉确认暂停，调 `boundary.judge` 判定——放行的直接执行，需要拦截的直接拒绝并把理由回填主 Agent；读类工具一律放行。需要用户确认的第三方工具子任务不执行、原因回填。
-- 批内子代理的写路径挂共享的改动收集器；批结果的外层带 `changed_files`（`workspace-write` 下本批实际改动的文件）与一行批摘要，结果行保持「任务行」语义。
+- 结果行携带实际改动路径；同轮领取时同时汇总 `changed_files`、`live_logs`。
 - 批量质量门：两项及以上的批量在派出任何子任务之前校验——占位的 input（`todo`、`task N`）、未展开的模板占位、不足 8 个字符的 input 整批拒绝并给出改写指引；同一 input 重复提交有意放行。
 - 实时日志：每个子任务一个追加式日志（`delegation_live_log.py`，`~/.aaa/logs/delegation/<batch_id>/task-<n>.log`），记下生命周期与每次工具调用及结果首行，被拒绝的调用同样留痕；只记委派定义里声明的工具，Team 与 Workflow 自带的原生工具不记。三档全挂，纯侧信道，建不出来或写失败即停用该写入器、不影响委派。路径随批结果（`live_logs` 与结果行的 `live_log`）返回，批跑期间可读。
 - 摘要预算：单任务结果超过 `delegation.summary_max_chars`（默认 4000）时，按头 75% 尾 25% 截取并尽量对齐到整行；首尾以换行分隔，正文不超预算。批次目录可写时，全文落盘为 `task-<n>.summary.md`，结果行带 `summary_spill` 回读路径，不依赖实时日志。
 
 ## 计划
 
-委派演进的缺口清单只在 `docs/delegation-design.md`「演进方向」维护。与模块边界相关的一条：委派执行体独立成模块时，线程池、批调度与生命周期管理从本模块拆出，线程池改守护线程池并补卡死检测。
+委派演进的缺口清单见 `docs/delegation-design.md`「演进方向」。
 
 

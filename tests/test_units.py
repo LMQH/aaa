@@ -691,7 +691,6 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             settings.set("delegation.background_max_parallel", 0)
         self.assertEqual(settings.get("delegation.background_max_parallel"), 1)
-        self.assertEqual(settings.get("delegation.max_parallel"), 4)
 
     def test_confirm_detail_defaults_and_choices(self) -> None:
         self.assertFalse(Settings().get("cli.confirm_detail"))

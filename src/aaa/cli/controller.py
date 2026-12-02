@@ -85,7 +85,7 @@ class Controller:
         self.after_stop: Optional[tuple] = None
         self.current_text: Optional[str] = None
         self.tool_calls: list = []
-        self.background_results = []
+        self.background = getattr(state, "background_delegation", None)
         self.background_paused = False
         self.start_background = None
 
@@ -95,13 +95,11 @@ class Controller:
         status = {"completed": "已完成", "error": "失败", "cancelled": "已取消",
                   "unavailable": "结果读取失败"}[result["status"]]
         print(f"{GLYPH['dot']} 后台任务 {result['batch_id']}/{result['index'] + 1} {status}")
-        if result["status"] in ("completed", "error"):
-            self.background_results.append((owner, result))
-            self._wake_background()
+        self._wake_background()
         self.redraw()
 
     def _wake_background(self):
-        if (self.background_results and self.start_background is not None
+        if (self.background is not None and self.start_background is not None
                 and not self.busy and not self.shutdown and not self.background_paused
                 and (not self.queue or self.queue_paused)):
             results = self._take_background()
@@ -114,11 +112,11 @@ class Controller:
         return self._take_background()
 
     def _take_background(self):
-        pending, self.background_results = self.background_results, []
-        return [result for owner, result in pending if owner == self.state.delegation_owner]
+        return self.background.take(self.state.delegation_owner) if self.background is not None else []
 
-    def clear_background(self):
-        self.background_results.clear()
+    def clear_background(self, previous_owner):
+        if self.background is not None:
+            self.background.take(previous_owner)
         self.background_paused = False
 
     @property
@@ -132,6 +130,8 @@ class Controller:
             logger.exception("interactive redraw failed")
 
     def start(self, worker, text=None, *, user_turn=False):
+        if self.background is not None:
+            self.background.reset_wait()
         self.token += 1
         token = self.token
         handle = {"run_id": None, "cancel_requested": False, "cancel_gentle": False, "cancel_native": False}
@@ -277,6 +277,8 @@ class Controller:
         """立即打断：直接请求原生取消；温和插话挂起时升级为立即打断。"""
         if not self.busy:
             return
+        if self.background is not None:
+            self.background.interrupt_wait()
         if self.handle["cancel_requested"]:
             if self.handle.get("cancel_gentle"):
                 # 温和插话等不到工具结束（或用户改了主意）：升级为立即打断。
@@ -342,6 +344,8 @@ class Controller:
         """
         if not self.busy or self.shutdown:
             return False
+        if self.background is not None:
+            self.background.interrupt_wait()
         if self.handle["cancel_requested"] and self.handle.get("cancel_gentle"):
             # 已有插话挂起：后续消息排队，插话轮结束后自动执行。
             self.enqueue(text)

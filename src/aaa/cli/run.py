@@ -28,6 +28,7 @@ from ..memory import MemoryHost
 from ..runtime.delegation import (
     DELEGATE_TOOL,
     SAVE_TOOL,
+    WAIT_TOOL,
     batch_owner,
     parent_run_id,
     save_approvals,
@@ -75,7 +76,7 @@ def _result_summary(result) -> str:
 
 
 def _batch_change_note(result) -> Optional[str]:
-    """delegate_task 结果的批后改动汇总：改动文件清单与有动作被拒的子任务数。"""
+    """委派收件时的改动汇总：改动文件清单与有动作被拒的子任务数。"""
     try:
         payload = json.loads(result) if isinstance(result, str) else result
     except (TypeError, ValueError):
@@ -578,7 +579,7 @@ def _drain(
                             "tool_done", tool=name, duration=_tool_duration(tool, tool_start.pop(key, None)),
                             **private,
                         )
-                        if name == DELEGATE_TOOL:
+                        if name == WAIT_TOOL:
                             batch_note = _batch_change_note(
                                 getattr(tool, "result", None) or getattr(event, "content", None)
                             )

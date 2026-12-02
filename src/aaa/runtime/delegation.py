@@ -1,12 +1,12 @@
 """Bind local delegation tools to a host's model and permission scope."""
 
+import asyncio
 import logging
 import re
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import ContextVar
+from functools import wraps
+from inspect import iscoroutinefunction
 from pathlib import Path
-from time import monotonic
-from uuid import uuid4
 
 from agno.agent import Agent
 from agno.run import RunContext
@@ -30,6 +30,7 @@ from .delegation_registry import DelegationRegistry, encode, validate
 
 SAVE_TOOL = "save_delegation"
 DELEGATE_TOOL = "delegate_task"
+WAIT_TOOL = "wait_agent"
 LOGS_ROOT = LOG_DIR
 
 # 批量质量门：批量派发在任何子任务创建之前拒绝占位任务、未展开的模板与过短的任务描述。
@@ -79,7 +80,7 @@ def _validate_batch_tasks(tasks: list) -> str | None:
 
 
 def _guard(name, mode, base, reasons):
-    """子任务工具的拦截钩子：同步委派没有审批通道，需要拦截的动作直接拒绝并把理由回填。"""
+    """子任务没有审批通道，需要拦截的动作直接拒绝并把理由回填。"""
     def check(function_call, arguments):
         verdict, reason = judge(name, arguments, base, mode)
         if verdict != JUDGE_ALLOW:
@@ -101,14 +102,21 @@ def _unavailable(name, reasons):
 
 def _log_tool(name, writer):
     """子任务工具的实时日志钩子：纯侧信道，只写日志文件，不碰消息内容。"""
-    def check(function_call, arguments):
+    async def check(function_call, arguments):
         if writer is None:
-            return function_call(**arguments)
+            return await function_call(**arguments)
         writer.tool_call(name, arguments)
-        result = function_call(**arguments)
+        result = await function_call(**arguments)
         writer.tool_result(result)
         return result
     return check
+
+
+def _offload(entrypoint):
+    @wraps(entrypoint)
+    async def invoke(**kwargs):
+        return await asyncio.to_thread(entrypoint, **kwargs)
+    return invoke
 
 
 def _budgeted_summary(content: str, budget: int, spill: Path):
@@ -132,7 +140,10 @@ def _budgeted_summary(content: str, budget: int, spill: Path):
         head = head[:budget - len(tail) - 1] + "\n"
     footer = f"\n[结果超出 {budget} 字符预算，已截断"
     footer += f"；全文见 {spill}，可用 read_file 回读]" if spill is not None else "]"
-    return {"content": head + tail + footer, "summary_spill": str(spill) if spill else None}
+    result = {"content": head + tail + footer}
+    if spill is not None:
+        result["summary_spill"] = str(spill)
+    return result
 
 
 def _condition(after, expected):
@@ -151,102 +162,6 @@ def _step_result(step):
     if step.steps:
         result["steps"] = [_step_result(child) for child in step.steps]
     return result
-
-
-def _run_batch(tasks, parent_id, settings, prepare, logs_root: Path):
-    if not tasks:
-        raise ValueError("tasks 不可为空")
-    workers = int(settings.get("delegation.max_parallel"))
-    timeout = float(settings.get("delegation.timeout"))
-    poll = float(settings.get("delegation.cancel_poll"))
-    budget = int(settings.get("delegation.summary_max_chars"))
-    results = [None] * len(tasks)
-    queue = iter(enumerate(tasks))
-    active = {}
-    directory, writers = create_live_transcripts(tasks, logs_root)
-
-    def result(index, status, **extra):
-        task = tasks[index]
-        results[index] = {"index": index, "ref": task.get("ref") if isinstance(task, dict) else None,
-                          "status": status, **extra}
-
-    def execute(index, runnable, run_id, reasons):
-        writer = writers[index]
-        if is_cancelled(parent_id):
-            result(index, "not_started", reason="主会话已请求取消")
-            return
-        task = tasks[index]
-        if writer is not None:
-            writer.event("start", task["input"][:120])
-        output = runnable.run(task["input"], run_id=run_id, session_id=run_id)
-        content = output.content
-        if writer is not None:
-            writer.event("finish", str(content)[:200] if content is not None else "")
-        extra = {"steps": [_step_result(step) for step in output.step_results]} if isinstance(runnable, Workflow) else {}
-        entry = _budgeted_summary(str(content) if content is not None else "", budget,
-                                  directory / f"task-{index}.summary.md")
-        if entry.get("summary_spill"):
-            extra["summary_spill"] = entry["summary_spill"]
-        result(index, output.status.value.lower(), run_id=run_id, content=entry["content"],
-               refusals=list(dict.fromkeys(reasons)), **extra)
-
-    try:
-        with ThreadPoolExecutor(max_workers=min(workers, len(tasks)), thread_name_prefix="aaa-delegate") as pool:
-            while True:
-                cancelled = is_cancelled(parent_id)
-                while len(active) < workers and not cancelled:
-                    item = next(queue, None)
-                    if item is None:
-                        break
-                    index, task = item
-                    try:
-                        if (not isinstance(task, dict) or task.keys() != {"ref", "input"}
-                                or not isinstance(task["input"], str)):
-                            raise ValueError("每项须包含 ref 与文本 input")
-                        reasons = []
-                        runnable = prepare(task["ref"], reasons, writers[index])
-                        run_id = uuid4().hex
-                        future = pool.submit(execute, index, runnable, run_id, reasons)
-                        active[future] = (index, runnable, run_id, monotonic() + timeout, None)
-                    except Exception as exc:
-                        _logger.warning("委派项准备失败（ref=%s）：%s", task.get("ref") if isinstance(task, dict) else "?", type(exc).__name__)
-                        result(index, "error", reason=str(exc) or type(exc).__name__)
-                    cancelled = is_cancelled(parent_id)
-                if cancelled:
-                    for index, _ in queue:
-                        result(index, "not_started", reason="主会话已请求取消")
-                if not active:
-                    break
-                done, _ = wait(active, timeout=poll, return_when=FIRST_COMPLETED)
-                now = monotonic()
-                for future, (index, runnable, run_id, deadline, stop) in list(active.items()):
-                    if future in done:
-                        del active[future]
-                        try:
-                            future.result()
-                        except Exception:
-                            _logger.exception("delegation run failed: %s", run_id)
-                            result(index, "error", run_id=run_id, reason="子任务运行失败；详见本地日志")
-                        if stop:
-                            results[index]["stop_requested"] = stop
-                    elif stop is None:
-                        stop = "parent_cancelled" if is_cancelled(parent_id) else "timeout" if now >= deadline else None
-                        if stop:
-                            runnable.cancel_run(run_id)
-                            active[future] = (index, runnable, run_id, deadline, stop)
-    except BaseException:
-        # Ctrl-C 等中断穿出等待循环时，先对已启动的子任务补发取消，再向上抛。
-        for future, (index, runnable, run_id, _deadline, _stop) in active.items():
-            try:
-                runnable.cancel_run(run_id)
-            except Exception:
-                _logger.warning("中断补发取消失败：%s", run_id)
-            result(index, "cancelled", run_id=run_id, stop_requested="interrupted")
-        raise
-    for index, row in enumerate(results):
-        if row is not None and writers[index] is not None:
-            row["live_log"] = str(writers[index].path)
-    return results
 
 
 def make_delegation_tools(
@@ -315,6 +230,8 @@ def make_delegation_tools(
                         hooks = [_unavailable(tool_name, reasons), *hooks]
                     # 实时日志挂在拦截之外一层：被拒绝的调用同样留下记录。
                     fn.tool_hooks = [_log_tool(tool_name, writer), *hooks]
+                    if fn.entrypoint is not None and not iscoroutinefunction(fn.entrypoint):
+                        fn.entrypoint = _offload(fn.entrypoint)
                     tools.append(fn)
             options = dict(name=name, model=catalog.build(selection.provider, selection.model_id),
                            tools=tools, instructions=spec["instructions"], telemetry=False)
@@ -345,8 +262,8 @@ def make_delegation_tools(
         return encode({"entries": registry.discover(_owner(run_context)),
                        "models": [ref.display for ref in models], "tools": sorted(names)})
 
-    def delegate_task(tasks: list[dict], run_context: RunContext, background: bool = False) -> str:
-        """Run registered entries supplied as {ref, input}. By default wait for results in input order. In an interactive session, background=true returns native run IDs without waiting for completion."""
+    def delegate_task(tasks: list[dict], run_context: RunContext) -> str:
+        """Start registered entries in the background. Each item needs ref and full input; returns run IDs, not results."""
         owner = _owner(run_context)
         if not isinstance(tasks, list) or not tasks:
             return encode({"error": "tasks 必须是非空数组"})
@@ -354,76 +271,71 @@ def make_delegation_tools(
         if gate:
             return encode({"error": f"批量派发被质量门拒绝：{gate}"})
         parent_id = parent_run_id.get() or run_context.run_id
-        if background:
-            if background_runner is None or background_runner.loop is None:
-                return encode({"error": "后台委派仅在交互会话可用"})
-            if not all(owner) or not parent_id or is_cancelled(parent_id):
-                return encode({"error": "主会话不可继续派发"})
-            directory, writers = create_live_transcripts(tasks, LOGS_ROOT)
-            budget = int(settings.get("delegation.summary_max_chars"))
-            rows = []
+        if background_runner is None or background_runner.loop is None:
+            return encode({"error": "委派运行环境未启动"})
+        if not all(owner) or not parent_id or is_cancelled(parent_id):
+            return encode({"error": "主会话不可继续派发"})
+        directory, writers = create_live_transcripts(tasks, LOGS_ROOT)
+        budget = int(settings.get("delegation.summary_max_chars"))
+        rows = []
 
-            def submit(index, task, row, writer):
-                reasons = []
-                changed = set() if mode == MODE_WRITE else None
-                runnable = prepare(owner, task["ref"], reasons, changed, writer)
+        def submit(index, task, row, writer):
+            reasons = []
+            changed = set() if mode == MODE_WRITE else None
+            runnable = prepare(owner, task["ref"], reasons, changed, writer)
+            if writer:
+                writer.event("submitted")
+
+            def finish(output):
+                content = str(output.content) if output.content is not None else ""
+                status = getattr(output.status, "value", output.status).lower()
                 if writer:
-                    writer.event("submitted")
+                    writer.event(status, content.split("\n", 1)[0][:200])
+                steps = {"steps": [_step_result(step) for step in output.step_results or ()]} if isinstance(runnable, Workflow) else {}
+                return {
+                    **row, "status": status, "run_id": output.run_id,
+                    "changed_files": sorted(changed) if changed else [],
+                    "refusals": list(dict.fromkeys(reasons)),
+                    **steps, **_budgeted_summary(content, budget, directory / f"task-{index}.summary.md"),
+                }
 
-                def finish(output):
-                    content = str(output.content) if output.content is not None else ""
-                    status = getattr(output.status, "value", output.status).lower()
-                    if writer:
-                        writer.event(status, content[:200])
-                    return {
-                        **row, "status": status, "run_id": output.run_id,
-                        "changed_files": sorted(changed) if changed else [],
-                        "refusals": list(dict.fromkeys(reasons)),
-                        **_budgeted_summary(content, budget, directory / f"task-{index}.summary.md"),
-                    }
+            return background_runner.submit(owner, row, runnable, task["input"], finish)
 
-                return background_runner.submit(owner, row, runnable, task["input"], finish)
+        for index, (task, writer) in enumerate(zip(tasks, writers)):
+            row = {"batch_id": directory.name, "index": index, "parent_run_id": parent_id,
+                   "ref": task.get("ref") if isinstance(task, dict) else None}
+            if writer:
+                row["live_log"] = str(writer.path)
+            try:
+                if (not isinstance(task, dict) or task.keys() != {"ref", "input"}
+                        or not isinstance(task["input"], str)):
+                    raise ValueError("每项须包含 ref 与文本 input")
+                if is_cancelled(parent_id):
+                    raise ValueError("主会话已请求取消")
+                run_id = submit(index, task, row, writer)
+                rows.append({**row, "run_id": run_id, "status": "submitted"})
+            except ValueError as exc:
+                rows.append({**row, "status": "error", "reason": str(exc)})
+            except Exception:
+                _logger.exception("后台委派派发失败")
+                rows.append({**row, "status": "error", "reason": "派发失败；详见本地日志"})
+        status = "submitted" if any(row["status"] == "submitted" for row in rows) else "error"
+        return encode({"status": status, "batch_id": directory.name, "tasks": rows})
 
-            for index, (task, writer) in enumerate(zip(tasks, writers)):
-                row = {"batch_id": directory.name, "index": index, "parent_run_id": parent_id,
-                       "ref": task.get("ref") if isinstance(task, dict) else None}
-                if writer:
-                    row["live_log"] = str(writer.path)
-                try:
-                    if (not isinstance(task, dict) or task.keys() != {"ref", "input"}
-                            or not isinstance(task["input"], str)):
-                        raise ValueError("每项须包含 ref 与文本 input")
-                    if is_cancelled(parent_id):
-                        raise ValueError("主会话已请求取消")
-                    run_id = submit(index, task, row, writer)
-                    rows.append({**row, "run_id": run_id, "status": "submitted"})
-                except ValueError as exc:
-                    rows.append({**row, "status": "error", "reason": str(exc)})
-                except Exception:
-                    _logger.exception("后台委派派发失败")
-                    rows.append({**row, "status": "error", "reason": "派发失败；详见本地日志"})
-            status = "submitted" if any(row["status"] == "submitted" for row in rows) else "error"
-            return encode({"status": status, "batch_id": directory.name, "tasks": rows})
-        changed: set[str] = set() if mode == MODE_WRITE else None
-        try:
-            # 结果保持「任务行」语义；批级字段（改动汇总/批摘要/实时日志）挂在外层，不挤进行行。
-            results = _run_batch(
-                tasks, parent_id, settings,
-                lambda ref, reasons, writer: prepare(owner, ref, reasons, changed, writer),
-                logs_root=LOGS_ROOT,
-            )
-            payload = {
-                "tasks": results,
-                "changed_files": sorted(changed) if changed else [],
-                "batch_summary": describe_batch(registry, tasks).splitlines()[0],
-            }
-            live_logs = [row["live_log"] for row in results if row and row.get("live_log")]
-            if live_logs:
-                payload["live_logs"] = live_logs
-            return encode(payload)
-        except Exception:
-            _logger.exception("delegate_task 批次失败")
-            return encode({"error": "委派批次执行失败；详见本地日志"})
+    def wait_agent(run_context: RunContext, timeout_ms: int | None = None) -> str:
+        """Wait for this session's next delegation results, a user interrupt, or timeout. Timeout does not cancel work."""
+        maximum = int(settings.get("delegation.wait_max_ms"))
+        minimum = min(int(settings.get("delegation.wait_min_ms")), maximum)
+        default = int(settings.get("delegation.wait_default_ms"))
+        if timeout_ms is not None and timeout_ms > maximum:
+            return encode({"error": f"timeout_ms 不得超过 {maximum}"})
+        duration = max(minimum, min(default if timeout_ms is None else timeout_ms, maximum))
+        if background_runner is None or background_runner.loop is None:
+            return encode({"error": "委派运行环境未启动"})
+        status, rows = background_runner.wait(_owner(run_context), duration)
+        return encode({"status": status, "timeout_ms": duration, "tasks": rows,
+                       "changed_files": sorted({path for row in rows for path in row.get("changed_files", ())}),
+                       "live_logs": [row["live_log"] for row in rows if "live_log" in row]})
 
     def save_delegation(definition: dict, run_context: RunContext) -> str:
         """Propose saving this exact registered bundle {entry, definitions} after review. One-offs stay temporary; user confirmation is mandatory."""
@@ -445,7 +357,7 @@ def make_delegation_tools(
     delegate_fn.requires_confirmation = mode == MODE_WRITE
     # Agno Function 是 pydantic 模型，非字段属性必须走 object.__setattr__。
     object.__setattr__(delegate_fn, "batch_describer", _make_describer(registry))
-    return [register_delegation, list_delegations, delegate_fn, save]
+    return [register_delegation, list_delegations, delegate_fn, wait_agent, save]
 
 
 def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) -> str:
@@ -476,7 +388,5 @@ def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) ->
 def _make_describer(registry: DelegationRegistry):
     def describe(args, detail: bool = False) -> str:
         tasks = (args or {}).get("tasks") or []
-        if (args or {}).get("background"):
-            return "后台派发（批次提交后继续对话）\n" + describe_batch(registry, tasks, detail)
         return describe_batch(registry, tasks, detail)
     return describe

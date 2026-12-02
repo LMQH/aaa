@@ -122,8 +122,7 @@ class Model(FakeModel):
                     "entry": "worker", "definitions": {"worker": {"kind": "agent", "instructions": "work"}},
                 }})
             if self.step == 2:
-                return tool_call("delegate_task", {"tasks": [{"ref": "worker", "input": "held-child"}],
-                                                   "background": True})
+                return tool_call("delegate_task", {"tasks": [{"ref": "worker", "input": "held-child"}]})
             return text("dispatch-returned")
         if "foreground-input" in msg:
             return text("foreground-complete")

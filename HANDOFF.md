@@ -2,7 +2,7 @@
 
 - 更新日期：2026-11-30
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动；委派支持同步批次和交互式原生后台执行。后台的排队、并发和终态由 Agno 管理；aaa 将结果交回发起会话。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
 ## 代码结构
@@ -92,21 +92,14 @@
 
 ## 异步委派验证
 
-- 日期与环境：2026-12-01，macOS arm64、项目 `.venv`、Agno 3.1.12；离线假模型、临时 HOME/SQLite。
-- 验证：`PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_delegation test_cli_controller test_cli_run_lifecycle test_session_fork`；同环境执行 `pty_cases.background_delegation_case()`。
-- 预期依据：`docs/delegation-design.md` 调用边界、`src/aaa/runtime/DESIGN.md` 委派条。
-- 结果与证据：定向 69 项通过；PTY 中子任务阻塞期间前台能完成下一轮，子任务释放后自动回流，重启可查且不重投。证据入口：`tests/pty_cases.py`、`tests/test_cli_controller.py`。
-- 独立 QA：[NativeDeliveryQa](agent://NativeDeliveryQa) 在基线 `342baf6ca4833b20775184a549e5ba581d4eadcb` 加工作树（内容指纹 `3b885707a86e45bdcea6155892666a2a8ddc6e512053fb73273e38eff438dfca`）通过 PTY 主路径；其后退出快捷键修改由最终定向回归和 PTY 走查覆盖主路径，未单独实测该按键。
-- 真实渠道（2026-12-01，TokenHub `tokenhub.aioperations.info` / `deepseek-flash`，使用 OMP 当前 key、临时 HOME）：主轮无渠道错误；后台委派完成并发出通知；重启（`-c`）后 `/session results <批次>` 显示真实子任务结果，列表可见，未自动重投。独立子运行库 `agno_runs` 记录 `COMPLETED`、`metadata.batch_id` 与归属 `user_id` 与会话索引一致。
-- 未覆盖：Windows、运行中的同步工具能否及时退出；取消是原生请求，不承诺强停。
-
-### 后台委派并发配置
-
-- 日期与环境：2026-12-01，macOS arm64、项目 `.venv`、Agno 3.1.12；离线假模型和临时 SQLite。
-- 验证：`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_units.SettingsTest test_delegation.BackgroundLimitTest`。
-- 预期依据：`src/aaa/runtime/DESIGN.md` 委派条。
-- 结果：7 项通过；验证默认值、无效值、重启生效及上限为 1 时后台任务排队，同步上限保持独立。
-- 证据位置：`tests/test_units.py`、`tests/test_delegation.py`。
+- 日期与环境：2026-12-02，macOS arm64、项目 `.venv`、Agno 3.1.12；离线模型与临时 SQLite。
+- 验证：`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_delegation test_cli_controller test_cli_run_lifecycle test_agent_build test_session_fork test_units.SettingsTest`；同环境执行 `pty_cases.background_delegation_case()`。
+- 预期依据：`docs/delegation-design.md` 的调用与执行边界。
+- 结果：定向 94 项通过，覆盖同轮领取、等待超时、用户插话、原生并发、非交互 JSON 收尾，以及子任务未到终态时保留已完成结果；PTY 主路径通过，覆盖不等待仍可开始前台轮、终态自动回流、重启可查且不重投。
+- 证据：`tests/test_delegation.py`、`tests/test_cli_controller.py`、`tests/pty_cases.py`。
+- 独立 QA：[DelegationWaitQa](agent://DelegationWaitQa) 通过；基线 `f7143604ca3bf49ed2f7540d1d87ff0e6a07f0a6`，受验范围 diff 指纹 `f0b6797e4e1c4ed30c5c9ba181254e41806570c628c625b9102ce4e8e0f7f9df`。同轮重复等待未再次拿到已领取结果；PTY 独立验证未领取结果自动续轮，不覆盖已领取结果的 PTY 路径。
+- 独立审查：[DelegationDeliveryReview](agent://DelegationDeliveryReview) 审查修复前工作树，指出非交互无限等待风险；现用 `delegation.timeout` 限制收集终态的时间，超时明确交付结果不可用，已完成结果不丢。此修订由上列定向回归和 PTY 验证，未单独重审。
+- 未覆盖：本轮未跑真实渠道或 Windows 真机；取消是原生请求，不承诺强停。
 
 ## 权限模型（`workspace-write` 的两类拦截语义；已实施，未提交）
 

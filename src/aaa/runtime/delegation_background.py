@@ -35,6 +35,9 @@ class BackgroundDelegation:
         self._watchers = {}
         self._closed = False
         self._cancels = set()
+        self._inbox = {}
+        self._activity = asyncio.Event()
+        self._interrupted = False
 
     def _database(self):
         if self._db is None:
@@ -44,6 +47,58 @@ class BackgroundDelegation:
 
     def attach(self, loop, notify):
         self.loop, self.notify = loop, notify
+
+    def reset_wait(self):
+        self._interrupted = False
+        self._activity.clear()
+
+    def interrupt_wait(self):
+        self._interrupted = True
+        self._activity.set()
+
+    def take(self, owner):
+        return self._inbox.pop(owner, [])
+
+    def wait(self, owner, timeout_ms):
+        return asyncio.run_coroutine_threadsafe(
+            self._wait(owner, timeout_ms / 1000), self.loop,
+        ).result()
+
+    async def _wait(self, owner, seconds):
+        try:
+            async with asyncio.timeout(seconds):
+                while not self._interrupted and owner not in self._inbox:
+                    self._activity.clear()
+                    await self._activity.wait()
+        except TimeoutError:
+            return "timed_out", []
+        if self._interrupted:
+            return "interrupted", []
+        return "mailbox", self.take(owner)
+
+    async def drain(self):
+        tasks = [row[2] for row in self._watchers.values()]
+        if not tasks:
+            return
+        _, pending = await asyncio.wait(tasks, timeout=float(self.settings.get("delegation.timeout")))
+        for run_id, (owner, runnable, watcher) in tuple(self._watchers.items()):
+            if watcher in pending:
+                self._watchers.pop(run_id)
+                self._cancel(run_id, runnable, watcher)
+                self._deliver(owner, {
+                    "run_id": run_id, "status": "unavailable",
+                    "reason": "退出前未取得子任务终态，已请求取消；不代表任务已停止",
+                })
+
+    def _deliver(self, owner, result):
+        self._inbox.setdefault(owner, []).append(result)
+        self._activity.set()
+        if self.notify is not None:
+            self.notify(owner, result)
+
+    def _report_read_failure(self, owner, metadata, run_id):
+        if self.notify is not None:
+            self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
 
     def submit(self, owner, metadata, runnable, text, finish):
         """Called by the existing synchronous foreground worker; wait for the native receipt only."""
@@ -89,14 +144,14 @@ class BackgroundDelegation:
                     if not warned:
                         warned = True
                         logger.exception("读取后台委派状态失败：%s", run_id)
-                        self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
+                        self._report_read_failure(owner, metadata, run_id)
                     await asyncio.sleep(interval)
                     continue
                 if output and output.status in _TERMINAL:
                     result = finish(output)
                     if timed_out:
                         result["stop_requested"] = "timeout"
-                    self.notify(owner, result)
+                    self._deliver(owner, result)
                     return
                 if output and output.status == RunStatus.running and started is None:
                     started = monotonic()
@@ -106,22 +161,34 @@ class BackgroundDelegation:
                 await asyncio.sleep(interval)
         except Exception:
             logger.exception("读取后台委派结果失败：%s", run_id)
-            self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
+            self._deliver(owner, {**metadata, "status": "unavailable", "run_id": run_id})
         finally:
             self._watchers.pop(run_id, None)
 
     def cancel_owner(self, owner=None):
         for run_id, (current, runnable, watcher) in tuple(self._watchers.items()):
             if owner is None or current == owner:
-                watcher.cancel()
-                request = self.loop.create_task(self._request_cancel(runnable, run_id))
-                self._cancels.add(request)
-                request.add_done_callback(self._cancels.discard)
+                self._cancel(run_id, runnable, watcher)
+
+    def _cancel(self, run_id, runnable, watcher):
+        if watcher.cancelling():
+            return
+        watcher.cancel()
+        request = self.loop.create_task(self._request_cancel(runnable, run_id))
+        self._cancels.add(request)
+        request.add_done_callback(self._cancels.discard)
 
     async def close(self):
         self._closed = True
+        self.interrupt_wait()
         self.cancel_owner()
         await asyncio.gather(*self._cancels)
+
+    def dispose(self):
+        """Release SQLite after the host has stopped the event loop and its workers."""
+        if self._db is not None:
+            self._db.db_engine.dispose()
+            self._db = None
 
     def results(self, owner, batch_id=None):
         if not self.path.is_file():
