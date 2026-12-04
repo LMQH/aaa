@@ -207,7 +207,7 @@ AT_FILE_CHAR_CAP = 100_000
 def expand_at_files(text: str) -> tuple[str, Optional[List], List[str]]:
     """把消息里的 `@路径` 换成真实附件：图片进 images，文本文件以 `<file>` 块拼到消息尾部。
 
-    对齐 omp 的 `@` 语义：token 以空白为界，支持 `"@带空格的路径"`；图片按后缀
+    token 以空白为界，支持 `"@带空格的路径"`；图片按后缀
     走图片通道，文本读取后截断到 10 万字符。路径不存在、是目录或读不了时
     原样保留；带 `/` 的缺失路径给一条提示。返回 (新文本, 附加的图片, 提示)。
     """
@@ -367,7 +367,7 @@ class ApprovalSelection:
 
 
 def enter_action(buffer: Buffer, data: Optional[str], commands: Optional[set] = None) -> None:
-    """Shift+Enter 只换行；补全按 omp 语义：选中过才接受，命令名随后提交。"""
+    """Shift+Enter 只换行；补全只有经 ↑↓ 选中过才接受，命令名随后提交。"""
     if is_shift_enter(data):
         buffer.insert_text("\n")
         return
@@ -512,7 +512,7 @@ def _run_application(
     apply_options(state, options)
 
     if options.interactive:
-        # 与 omp 对齐：进入 REPL 前清掉当前屏幕与滚动历史；非 TTY 不写控制序列。
+        # 进入 REPL 前清掉当前屏幕与滚动历史，首屏不带上一段输出；非 TTY 不写控制序列。
         if sys.stdout.isatty():
             sys.stdout.write("\x1b[2J\x1b[3J\x1b[H")
             sys.stdout.flush()

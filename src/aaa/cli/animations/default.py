@@ -1,4 +1,4 @@
-"""默认启动横幅：6 行块状 `A` 标识 + 半块 `AAA` 字标，沿用 omp 的渐变旋转与高光扫过。"""
+"""默认启动横幅：6 行块状 `A` 标识 + 半块 `AAA` 字标，斜向三站渐变随时间 ease-out 旋转，白色高光扫过后落回静止帧。"""
 
 from typing import Callable, Iterator
 
@@ -6,7 +6,7 @@ from . import Frame, FrameContext
 
 _GAP = "   "
 
-# 6 行 × 12 列的块状 `A`：整块笔画在矮终端上也不糊，与 omp 的单字母 mark 同构。
+# 6 行 × 12 列的块状 `A`：整块笔画在矮终端上也不糊。
 _MARK = (
     "    ████    ",
     "   ██████   ",
@@ -16,14 +16,14 @@ _MARK = (
     "███      ███",
 )
 
-# 半块字标，宽 14、高 3；与 omp 的 wordmark 同一套字符语言。
+# 半块字标，宽 14、高 3。
 _WORDMARK = (
     "▄▀▀▄ ▄▀▀▄ ▄▀▀▄",
     "█▀▀█ █▀▀█ █▀▀█",
     "█  █ █  █ █  █",
 )
 
-# omp 同款三站渐变：品红 → 紫 → 青。
+# 三站渐变：品红 → 紫 → 青。
 _GRADIENT_STOPS = (
     (248, 79, 204),
     (147, 98, 244),
@@ -45,7 +45,7 @@ _WORDMARK_TOP = 0
 
 
 def _gradient(t: float, shine: float = 0.0, shine_pos: float = 0.0) -> str:
-    """斜向渐变取色；`t` 已按 omp 的规则归一，`shine` 强度 > 0 时向白色混合出高光带。"""
+    """斜向渐变取色：相邻色站间对 RGB 线性插值；`t` 取 0–1，`shine` 强度 > 0 时按与 `shine_pos` 的距离向白色混合出高光带。"""
     seg = t * (len(_GRADIENT_STOPS) - 1)
     index = min(len(_GRADIENT_STOPS) - 2, int(seg))
     fraction = seg - index
@@ -64,7 +64,7 @@ def _gradient(t: float, shine: float = 0.0, shine_pos: float = 0.0) -> str:
 
 
 def _paint_art(chars: str, y: int, phase: float, shine: float, shine_pos: float) -> str:
-    """给一行图标上渐变；分母用图标自身格子数，与 omp 的 `Gw` 一致。"""
+    """给一行图标上渐变；`t` 由格子坐标归一：列除以「图标宽−1」、行除以「总高−1」后对角平均。"""
     out = []
     x_span = max(1, _ICON_WIDTH - 1)
     y_span = max(1, _HEIGHT - 1)
@@ -73,7 +73,7 @@ def _paint_art(chars: str, y: int, phase: float, shine: float, shine_pos: float)
             out.append(char)
             continue
         base = (x / x_span + y / y_span) / 2
-        # 与 omp 相同：静止帧不取模，右下落点保持渐变终点而不是跳回起点。
+        # 静止帧（phase == 0）不取模：右下落点保持渐变终点（青）而不是跳回起点。
         t = base if phase == 0 else (base + phase) % 1.0
         out.append(_gradient(t, shine, shine_pos) + char + _RESET)
     return "".join(out)
@@ -86,7 +86,7 @@ def _render(version: str, columns: int, phase: float, shine: float = 0.0, shine_
         left = _paint_art(icon, row, phase, shine, shine_pos)
         right = ""
         if _WORDMARK_TOP <= row < _WORDMARK_TOP + len(_WORDMARK):
-            # 与 omp 一致：只有图标走渐变，字标用加粗的终端前景色。
+            # 只有图标走渐变，字标用加粗的终端前景色。
             right = f"{_BOLD}{_WORDMARK[row - _WORDMARK_TOP]}{_RESET}"
         elif row == _VERSION_ROW:
             right = f"{_DIM}v{version}{_RESET}"
@@ -95,7 +95,7 @@ def _render(version: str, columns: int, phase: float, shine: float = 0.0, shine_
 
 
 def _eased(progress: float) -> float:
-    """omp 的 ease-out cubic：冲进静止帧时减速。"""
+    """ease-out cubic（`1 - (1 - p) ** 3`）：冲进静止帧时减速。"""
     return 1 - (1 - progress) ** 3
 
 

@@ -85,7 +85,7 @@ TITLE_PROMPT = (
 
 
 def generate_title(channel: Channel, model: ChannelModel, text: str, max_length: int) -> str:
-    """按 omp 的格式让模型生成标题；失败返回空串。"""
+    """让模型按 `TAG: 摘要` 格式生成标题（TAG 为 3–5 个大写 ASCII 字母）；失败返回空串。"""
     try:
         client = build_title_model(channel, model)
         response = client.response([
@@ -110,7 +110,7 @@ def ensure_session_name(
     title_prefix: str,
     settings: SettingsLike,
 ) -> None:
-    """首次发言后按 omp 格式生成标题；已有名字则跳过。"""
+    """首次发言后生成会话标题；已有名字则跳过。"""
     if session_id in named:
         return
     try:
