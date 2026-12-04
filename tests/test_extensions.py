@@ -43,10 +43,10 @@ def _block(info):
     return f"扩展状态块（{info.mode}）"
 
 def activate(ctx):
-    ctx.register_tool(read_note, name="read_note", capability="read", confirm="always")
-    ctx.register_tool(shell_helper, name="shell_helper", capability="shell", confirm="mode")
-    ctx.register_tool(draft, name="draft", capability="ext/toy/draft", confirm="mode")
-    ctx.register_tool(safe_peek, name="safe_peek", capability="ext/toy/peek", read_safe=True, confirm="mode")
+    ctx.register_tool(read_note, name="read_note", confirm="always")
+    ctx.register_tool(shell_helper, name="shell_helper", confirm="mode")
+    ctx.register_tool(draft, name="draft", confirm="mode")
+    ctx.register_tool(safe_peek, name="safe_peek", read_only=True, confirm="mode")
     ctx.subscribe("run.completed", _record)
     ctx.subscribe("run.started", _record)
     ctx.register_prompt_block(name="status", render=_block)
@@ -135,30 +135,24 @@ class ModeGatingTest(unittest.TestCase):
         self.registry = ExtensionRegistry()
         load_extensions(discover_python_extensions([(self.tmp, "user")]), self.registry)
 
-    def test_read_only_only_read_safe_and_read_capability(self) -> None:
-        names = {fn.name for fn in self.registry.tools_for({"read", "list", "grep"}, "read-only")}
-        self.assertEqual(names, {"ext_toy_read_note", "ext_toy_safe_peek"})
-        confirmed = {fn.name: fn.requires_confirmation for fn in self.registry.tools_for({"read", "list", "grep"}, "read-only")}
-        self.assertTrue(confirmed["ext_toy_read_note"])
-        # confirm="mode" 跟随模式确认名单：read-only 名单为空，不询问。
-        self.assertFalse(confirmed["ext_toy_safe_peek"])
+    def test_all_modes_expose_unified_extension_tools_with_read_only_metadata(self) -> None:
+        from aaa.boundary.policy import get_tool_meta
 
-    def test_workspace_write_brings_shell_and_custom(self) -> None:
-        caps = {"read", "list", "grep", "write", "edit", "move", "shell", "powershell"}
-        names = {fn.name for fn in self.registry.tools_for(caps, "workspace-write")}
-        self.assertEqual(
-            names,
-            {"ext_toy_read_note", "ext_toy_shell_helper", "ext_toy_draft", "ext_toy_safe_peek"},
-        )
-        confirmed = {fn.name: fn.requires_confirmation for fn in self.registry.tools_for(caps, "workspace-write")}
-        self.assertTrue(confirmed["ext_toy_shell_helper"])
-        self.assertTrue(confirmed["ext_toy_safe_peek"])
+        expected = {"ext_toy_read_note", "ext_toy_shell_helper", "ext_toy_draft", "ext_toy_safe_peek"}
+        for mode in ("read-only", "workspace-write", "danger-full-access"):
+            fns = self.registry.tools_for(mode)
+            self.assertEqual({fn.name for fn in fns}, expected, mode)
+            by_name = {fn.name: fn for fn in fns}
+            self.assertEqual(get_tool_meta(by_name["ext_toy_safe_peek"]), (True, False))
+            self.assertEqual(get_tool_meta(by_name["ext_toy_shell_helper"]), (False, False))
+            self.assertEqual(get_tool_meta(by_name["ext_toy_read_note"]), (False, True))
 
-    def test_full_access_mode_confirm_is_free(self) -> None:
-        caps = {"read", "list", "grep", "write", "edit", "move", "delete", "shell", "powershell"}
-        confirmed = {fn.name: fn.requires_confirmation for fn in self.registry.tools_for(caps, "danger-full-access")}
-        self.assertFalse(confirmed["ext_toy_shell_helper"])
-        self.assertTrue(confirmed["ext_toy_read_note"])
+    def test_all_modes_pause_extension_tools_for_dual_axis_judge(self) -> None:
+        for mode in ("read-only", "workspace-write", "danger-full-access"):
+            confirmed = {fn.name: fn.requires_confirmation for fn in self.registry.tools_for(mode)}
+            self.assertTrue(confirmed["ext_toy_shell_helper"], mode)
+            self.assertTrue(confirmed["ext_toy_read_note"], mode)
+            self.assertTrue(confirmed["ext_toy_safe_peek"], mode)
 
 
 class PanelTest(unittest.TestCase):
@@ -284,13 +278,13 @@ class AgentWiringTest(unittest.TestCase):
         self.assertIn("ext_toy_read_note", names)
         self.assertIn("ext_toy_shell_helper", names)
 
-    def test_read_only_hides_shell_capability_ext_tools(self) -> None:
+    def test_read_only_keeps_unified_ext_tools_visible(self) -> None:
         agent, model = self._build("read-only")
         agent.run("你好")
         names = {item["function"]["name"] for item in model.invocations[0]["tools"]}
         self.assertIn("ext_toy_read_note", names)
-        self.assertNotIn("ext_toy_shell_helper", names)
-        self.assertNotIn("ext_toy_draft", names)
+        self.assertIn("ext_toy_shell_helper", names)
+        self.assertIn("ext_toy_draft", names)
 
     def test_interceptor_blocks_tool_inside_agent_run(self) -> None:
         self.registry.register_interceptor(

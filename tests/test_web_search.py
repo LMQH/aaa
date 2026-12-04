@@ -184,12 +184,17 @@ class WebSearchTest(unittest.TestCase):
         self.assertLessEqual(len(results[0]["snippet"]), web_search_mod.SNIPPET_LIMIT)
         self.assertTrue(results[0]["snippet"].endswith("…"))
 
-    def test_all_modes_declare_the_capability(self) -> None:
-        from aaa.boundary.policy import MODES, resolve_policy
+    def test_all_modes_expose_web_search_when_enabled(self) -> None:
+        from aaa.boundary.policy import MODES, sandbox_policy
+        from aaa.config.settings import Settings
+        from aaa.runtime.agent import tools_for_policy
+        from aaa.tools.assemble import tool_names
 
+        settings = Settings({"tools.web_search": "keenable"})
         for mode in MODES:
             with self.subTest(mode=mode):
-                self.assertIn("web_search", resolve_policy(mode).capabilities)
+                names = set(tool_names(tools_for_policy(sandbox_policy(mode), settings)))
+                self.assertIn("web_search", names)
 
     def test_adapter_signatures_match_installed_agno(self) -> None:
         contracts = {

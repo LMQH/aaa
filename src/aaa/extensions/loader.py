@@ -11,11 +11,11 @@ import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Collection, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from agno.tools.function import Function
 
-from ..boundary.policy import MODE_WRITE
+from ..boundary.policy import set_tool_meta
 from .bus import SUSPEND_AFTER_FAILURES, EventBus
 from .protocol import (
     CURRENT_PROTOCOL_VERSION,
@@ -115,33 +115,16 @@ class ExtensionRegistry:
     def suspend(self, owner: str, reason: str) -> None:
         self.bus.suspend(owner, reason)
 
-    def tools_for(self, capabilities: Collection[str], mode: str) -> List[Function]:
-        """按权限模式装配工具：既有能力名跟随能力集合，自定义能力默认
-        `workspace-write` 以上可得（`read_safe` 全模式）；确认规则按模式落
-        `requires_confirmation`。"""
+    def tools_for(self, mode: str) -> List[Function]:
+        """按统一工具面装配扩展工具；全模式统一挂暂停，由调用期双轴 judge 判定放行/确认/拒绝。"""
         out: List[Function] = []
         for spec in self.tools:
-            if not _granted(spec, capabilities):
-                continue
             fn = Function.from_callable(spec.fn)
             fn.name = spec.name
-            fn.requires_confirmation = _requires_confirmation(spec, mode)
+            fn.requires_confirmation = True
+            set_tool_meta(fn, read_only=bool(spec.read_only), always_ask=(spec.confirm == "always"))
             out.append(fn)
         return out
-
-
-def _granted(spec: ToolSpec, capabilities: Collection[str]) -> bool:
-    if spec.capability in capabilities:
-        return True
-    return spec.read_safe or "shell" in capabilities
-
-
-def _requires_confirmation(spec: ToolSpec, mode: str) -> bool:
-    """`always` 每次确认；`mode` 只在 workspace-write 确认——read-only 与 danger-full-access
-    不问（后者的确认名单只为拦下危险命令，与扩展工具无关）。"""
-    if spec.confirm == "mode":
-        return mode == MODE_WRITE
-    return True
 
 
 def discover_python_extensions(dirs) -> List[PythonExtension]:
@@ -202,10 +185,6 @@ def _activate(ext: PythonExtension, registry: ExtensionRegistry, settings=None) 
         registry, registry.bus, ext.name, protocol_version=CURRENT_PROTOCOL_VERSION,
         settings=settings, home=str(ext.path),
     ))
-
-
-def extension_tools(registry: Optional[ExtensionRegistry], capabilities: Collection[str], mode: str) -> List[Function]:
-    return registry.tools_for(capabilities, mode) if registry is not None else []
 
 
 def _normalize_decision(result: object) -> ToolDecision:

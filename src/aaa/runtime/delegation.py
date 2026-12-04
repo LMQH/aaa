@@ -16,11 +16,16 @@ from agno.tools.function import Function
 from agno.workflow import Condition, Parallel, Step, Workflow
 
 from ..boundary.policy import (
+    APPROVAL_NEVER,
     JUDGE_ALLOW,
     JUDGED_TOOLS,
     MODE_READ,
     MODE_WRITE,
+    SandboxPolicy,
+    get_tool_meta,
     judge,
+    narrow_sandbox_policy,
+    sandbox_policy,
     signature,
 )
 from ..config.paths import LOG_DIR
@@ -79,10 +84,17 @@ def _validate_batch_tasks(tasks: list) -> str | None:
     return None
 
 
-def _guard(name, mode, base, reasons):
-    """子任务没有审批通道，需要拦截的动作直接拒绝并把理由回填。"""
+def _guard(name, child_policy, base, reasons, *, sandbox_available=True, read_only_tool=None, always_ask=False):
+    """子任务固定落入彻底静默硬拒（APPROVAL_NEVER），需要拦截的动作直接拒绝并回填理由。"""
     def check(function_call, arguments):
-        verdict, reason = judge(name, arguments, base, mode)
+        verdict, reason = judge(
+            name, arguments, base, child_policy.mode,
+            approval=APPROVAL_NEVER,
+            sandbox_available=sandbox_available,
+            policy=child_policy,
+            read_only_tool=read_only_tool,
+            always_ask=always_ask,
+        )
         if verdict != JUDGE_ALLOW:
             text = f"{name} 未执行（子任务没有审批通道）：{reason}"
             reasons.append(text)
@@ -167,7 +179,11 @@ def _step_result(step):
 def make_delegation_tools(
     registry: DelegationRegistry, catalog, models, default_model, build_tools, settings,
     mode: str = MODE_READ, base=None, background_runner=None,
+    *, parent_policy: SandboxPolicy | None = None, sandbox_available: bool = True,
 ):
+    effective_base = Path(base).resolve() if base is not None else Path.cwd().resolve()
+    effective_parent = parent_policy or sandbox_policy(mode, effective_base)
+
     def model_ref(spec):
         if "model" not in spec:
             return default_model
@@ -178,8 +194,14 @@ def make_delegation_tools(
 
     names = _functions(build_tools()).keys()
 
-    def check_actor(spec):
+    def check_actor(spec, parent_mode=None):
         model_ref(spec)
+        enclosing = (
+            narrow_sandbox_policy(effective_parent, parent_mode, base=effective_base)
+            if parent_mode is not None
+            else effective_parent
+        )
+        narrow_sandbox_policy(enclosing, spec.get("sandbox_mode"), base=effective_base)
         unknown = set(spec.get("tools", ())) - names
         if unknown:
             raise ValueError(f"委派工具不可用：{', '.join(sorted(unknown))}")
@@ -188,15 +210,15 @@ def make_delegation_tools(
         bundle = registry.resolve(owner, ref)
         public = validate(bundle, registry.public, check_actor)
 
-        def build(package, name):
+        def build(package, name, active_parent):
             spec = package["definitions"][name]
             kind = spec["kind"]
 
-            def build_ref(ref):
+            def build_ref(ref, next_parent):
                 if ref.startswith("public:"):
                     target = ref.removeprefix("public:")
-                    return build(public[target], target)
-                return build(package, ref)
+                    return build(public[target], target, next_parent)
+                return build(package, ref, next_parent)
 
             def step(spec):
                 shape = spec["kind"]
@@ -207,24 +229,48 @@ def make_delegation_tools(
                     return Condition(name=label, evaluator=_condition(spec["after"], spec["equals"]),
                                      steps=[step(child) for child in spec["then"]],
                                      else_steps=[step(child) for child in spec.get("else", ())])
-                return Step(name=label, **{shape: build_ref(spec["ref"])})
+                return Step(name=label, **{shape: build_ref(spec["ref"], active_parent)})
 
             if kind == "workflow":
                 return Workflow(name=name, steps=[step(item) for item in spec["steps"]], telemetry=False)
             selection = model_ref(spec)
+            child_policy = narrow_sandbox_policy(
+                active_parent, spec.get("sandbox_mode"), base=effective_base
+            )
             tools = []
             if selected := spec.get("tools"):
-                available = _functions(build_tools(
-                    changed=changed,
-                    vision=vision_of(catalog, selection.provider, selection.model_id),
-                ))
+                available = _functions(
+                    build_tools(
+                        changed=changed,
+                        vision=vision_of(catalog, selection.provider, selection.model_id),
+                        child_policy=child_policy,
+                    )
+                )
                 for tool_name in dict.fromkeys(selected):
                     fn = available[tool_name]
                     hooks = fn.tool_hooks or ()
+                    read_only_tool, always_ask = get_tool_meta(fn)
                     if tool_name in JUDGED_TOOLS:
-                        # 写类与命令类沿用主会话的判定；子任务没有审批通道，需拦截的直接拒绝。
+                        # 写类与命令类沿用双轴判定且子任务强制落 never 档，需拦截的直接拒绝。
                         fn.requires_confirmation = False
-                        hooks = [_guard(tool_name, mode, base, reasons), *hooks]
+                        hooks = [
+                            _guard(
+                                tool_name, child_policy, effective_base, reasons,
+                                sandbox_available=sandbox_available,
+                            ),
+                            *hooks,
+                        ]
+                    elif read_only_tool is not None or always_ask or tool_name.startswith("mcp_"):
+                        fn.requires_confirmation = False
+                        hooks = [
+                            _guard(
+                                tool_name, child_policy, effective_base, reasons,
+                                sandbox_available=sandbox_available,
+                                read_only_tool=read_only_tool,
+                                always_ask=always_ask,
+                            ),
+                            *hooks,
+                        ]
                     elif fn.requires_confirmation:
                         fn.requires_confirmation = False
                         hooks = [_unavailable(tool_name, reasons), *hooks]
@@ -236,7 +282,7 @@ def make_delegation_tools(
             options = dict(name=name, model=catalog.build(selection.provider, selection.model_id),
                            tools=tools, instructions=spec["instructions"], telemetry=False)
             if kind == "team":
-                members = [build_ref(member) for member in spec["members"]]
+                members = [build_ref(member, child_policy) for member in spec["members"]]
                 if spec["mode"] == "tasks":
                     # Agno 3.1.12's execute_task sets status without refreshing dependencies.
                     options["instructions"] += (
@@ -247,7 +293,7 @@ def make_delegation_tools(
                 return Team(mode=TeamMode(spec["mode"]), members=members, **options)
             return Agent(id=name, **options)
 
-        return build(bundle, bundle["entry"])
+        return build(bundle, bundle["entry"], effective_parent)
 
     def register_delegation(definition: dict, run_context: RunContext) -> str:
         """Register an Agent, Team or Workflow bundle {entry, definitions} in this session. Definitions are keyed by name; use public:name for saved dependencies."""
@@ -353,8 +399,8 @@ def make_delegation_tools(
     save = Function.from_callable(save_delegation)
     save.requires_confirmation = True
     delegate_fn = Function.from_callable(delegate_task)
-    # workspace-write 的批内授权：每次 delegate_task 暂停一次，批准即本批有效。
-    delegate_fn.requires_confirmation = mode == MODE_WRITE
+    # 始终挂暂停，交由外层按主会话交互偏好轴与沙箱可用性判定（沙箱可用且静默档零弹窗直放，HITL 或降级态批确认）。
+    delegate_fn.requires_confirmation = True
     # Agno Function 是 pydantic 模型，非字段属性必须走 object.__setattr__。
     object.__setattr__(delegate_fn, "batch_describer", _make_describer(registry))
     return [register_delegation, list_delegations, delegate_fn, wait_agent, save]

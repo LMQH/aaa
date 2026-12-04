@@ -14,12 +14,10 @@ from agno.tools.function import Function
 
 from ..boundary.dangerous_command import set_powershell_executable
 from ..boundary.policy import (
-    MODE_FULL,
-    MODE_READ,
-    MODE_WRITE,
-    READONLY_SUBDIRS,
-    PolicySource,
-    resolve_policy,
+    APPROVAL_ON_REQUEST,
+    JUDGED_TOOLS,
+    SandboxPolicy,
+    sandbox_policy,
 )
 from ..config.paths import DATA_DIR, DB_FILE
 from ..context.params import compact_threshold, compaction_budget, history_runs
@@ -28,6 +26,7 @@ from ..memory import MemoryEngineError
 from ..memory.host import ActiveMemory, MemoryHost
 from ..model.catalog import Catalog, ModelRef, vision_of, window_of
 from ..plugins import PackSkills
+from ..sandbox import Sandbox, default_sandbox
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
 from ..tools.builtin.web_search import build_web_search
@@ -43,25 +42,23 @@ class SettingsLike(Protocol):
 logger = logging.getLogger("aaa.runtime")
 
 
-def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = resolve_policy,
-                   changed: Optional[Set[str]] = None, vision: Optional[bool] = None) -> list:
-    """权限模式与工具能力的合并点。
-
-    `policy` 是替换点：默认用 `boundary.resolve_policy`；沙箱或插件可以传入
-    自己的实现，返回不同的能力清单与隔离范围，而不用改工具或运行时。
-    `changed` 是批内共享的改动文件收集器（委派汇总用）。
-    `vision` 是当前模型能否看图：None 表示未知，按看不了处理。
-    """
-    resolved = policy(mode)
-    # 危险清单解析 PowerShell 脚本用的可执行文件，必须与这里装配出来的是同一个（pwsh 或 powershell）。
-    set_powershell_executable(find_powershell() if "powershell" in resolved.capabilities else None)
+def tools_for_policy(
+    policy: SandboxPolicy,
+    settings: SettingsLike,
+    *,
+    cwd: Optional[Path] = None,
+    sandbox: Optional[Sandbox] = None,
+    changed: Optional[Set[str]] = None,
+    vision: Optional[bool] = None,
+) -> list:
+    """按统一工具面装配内置工具，写边界由 `policy` 与 `sandbox` 共同承担。"""
+    base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    set_powershell_executable(find_powershell())
     tools = build_tools(
-        resolved.capabilities,
-        root=resolved.isolation.file_root,
-        cwd=resolved.isolation.command_cwd,
-        confirm_tools=resolved.confirm_tools,
-        unrestricted=mode in (MODE_WRITE, MODE_FULL),
-        readonly_dirs=READONLY_SUBDIRS,
+        policy=policy,
+        cwd=base,
+        sandbox=sandbox if sandbox is not None else default_sandbox(),
+        confirm_tools=JUDGED_TOOLS,
         changed=changed,
         vision=vision,
         file_caps={
@@ -73,29 +70,27 @@ def tools_for_mode(mode: str, settings: SettingsLike, policy: PolicySource = res
         shell_output_bytes=int(settings.get("tools.shell_output_bytes")),
         shell_tail=int(settings.get("tools.shell_tail")),
     )
-    if "web_search" in resolved.capabilities:
-        if (search := build_web_search(str(settings.get("tools.web_search")))) is not None:
-            tools.append(search)
+    if (search := build_web_search(str(settings.get("tools.web_search")))) is not None:
+        tools.append(search)
     return tools
 
 
 def _extension_tools(extra_tools: Optional[List], mode: str) -> list:
-    """合并外部工具：MCP 声明的确认跟随模式（read-only 与 danger-full-access 不问，
-    workspace-write 要问）；安装类工具保持装配时置上的必问标记，不在此改写。"""
+    """合并外部工具：MCP 工具在所有模式下保持确认暂停，交由外层按只读元数据与交互偏好轴判定；
+    安装类工具保持装配时置上的必问标记。"""
     out = list(extra_tools or ())
-    follow_mode = mode == MODE_WRITE
     for fn in out:
         if getattr(fn, "name", "").startswith("mcp_"):
-            fn.requires_confirmation = follow_mode
+            fn.requires_confirmation = True
     return out
 
 
 def skills_for_mode(skills: Optional[Skills], mode: str) -> Optional[Skills]:
-    """read-only 不开放技能脚本执行（owner 2026-11-24 决定）：换用无脚本变体。
+    """全模式统一禁用 Agno 原生绕过沙箱的技能脚本执行器；脚本改经受沙箱保护的命令工具运行。
 
     非 Skills 输入原样返回，兼容测试替身。
     """
-    if not isinstance(skills, Skills) or mode != MODE_READ:
+    if not isinstance(skills, Skills):
         return skills
     if isinstance(skills, PackSkills):
         return skills.without_scripts()
@@ -212,9 +207,17 @@ def _knowledge_context(knowledge: Any) -> str:
 def system_instructions(
     mode: str, tools: list, memory: ActiveMemory, knowledge: Any = None, *,
     project_max_chars: int = 0,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
 ) -> str:
     """系统提示词正文（技能索引由 Agno skills 注入，不在这里）；build_agent 与 /insight 同源。"""
-    instructions = instructions_for(mode, tool_names(tools), project_instructions(project_max_chars))
+    instructions = instructions_for(
+        mode,
+        tool_names(tools),
+        project_instructions(project_max_chars),
+        approval=approval,
+        sandbox_available=sandbox_available,
+    )
     if isinstance(memory, MemoryHost):
         instructions = _host_instructions(memory, instructions)
     if knowledge is not None:
@@ -264,6 +267,9 @@ def build_agent(
     delegation_models: Sequence[ModelRef] = (),
     background_delegation=None,
     extensions: Optional[ExtensionRegistry] = None,
+    sandbox: Optional[Sandbox] = None,
+    cwd: Optional[Path] = None,
+    approval: str = APPROVAL_ON_REQUEST,
 ) -> Agent:
     """构造 Agent 实例：Provider + Tools + 会话持久化 + 原生压缩 + 记忆。
 
@@ -283,16 +289,23 @@ def build_agent(
         enforce_min_fold_ratio=True,
     )
     vision = vision_of(catalog, provider, model_id)
-    all_tools = tools_for_mode(mode, settings, vision=vision) + _extension_tools(extra_tools, mode)
+    base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    active_sandbox = sandbox if sandbox is not None else default_sandbox()
+    policy = sandbox_policy(mode, base)
+    all_tools = tools_for_policy(policy, settings, cwd=base, sandbox=active_sandbox, vision=vision) + _extension_tools(extra_tools, mode)
     if extensions is not None:
-        all_tools += extensions.tools_for(resolve_policy(mode).capabilities, mode)
+        all_tools += extensions.tools_for(mode)
+    sandbox_ok = active_sandbox.probe().available
     if delegation is not None:
-        isolation = resolve_policy(mode).isolation
         all_tools += make_delegation_tools(
             delegation, catalog, delegation_models, ModelRef(provider, model_id),
-            lambda changed=None, vision=None: tools_for_mode(mode, settings, changed=changed, vision=vision),
-            settings, mode=mode, base=isolation.command_cwd,
+            lambda changed=None, vision=None, child_policy=None: tools_for_policy(
+                child_policy or policy, settings, cwd=base, sandbox=active_sandbox, changed=changed, vision=vision
+            ),
+            settings, mode=mode, base=base,
             background_runner=background_delegation,
+            parent_policy=policy,
+            sandbox_available=sandbox_ok,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
 
@@ -301,6 +314,8 @@ def build_agent(
     instructions = system_instructions(
         mode, all_tools, memory, knowledge,
         project_max_chars=int(settings.get("project.instructions_max_chars")),
+        approval=approval,
+        sandbox_available=sandbox_ok,
     )
     blocks_text = extension_prompt_blocks(
         extensions, mode, cap=int(settings.get("project.instructions_max_chars")),

@@ -40,7 +40,13 @@ from prompt_toolkit.shortcuts import print_formatted_text
 
 from .. import plugins
 from .. import trust as trust_mod
-from ..boundary.policy import MODE_READ, MODES, resolve_policy
+from ..boundary.policy import (
+    APPROVAL_NEVER,
+    APPROVAL_ON_REQUEST,
+    MODE_READ,
+    MODES,
+    sandbox_policy,
+)
 from ..config.loader import ConfigError, load_config
 from ..config.paths import ANIMATIONS_DIR, HISTORY_FILE
 from ..config.settings import load_settings
@@ -126,6 +132,8 @@ def apply_options(state: AppState, options: Options) -> None:
     if options.permission and options.permission != state.mode:
         state.mode = options.permission
         changed = True
+    if options.approval and options.approval != getattr(state, "approval", APPROVAL_ON_REQUEST):
+        state.set_approval(options.approval)
     if changed:
         try:
             state.rebuild_runnable()
@@ -149,9 +157,13 @@ def _user_id(state: AppState) -> str:
 
 
 def _judge_scope(state: AppState) -> tuple:
-    """拦截判定的相对路径起点与当前模式；只有参与判定的工具会走到判定。"""
+    """拦截判定的相对路径起点、当前权限模式、交互偏好、沙箱可用性与策略值对象。"""
     mode = getattr(state, "mode", MODE_READ)
-    return resolve_policy(mode).isolation.command_cwd, mode
+    base = Path.cwd().resolve()
+    approval = getattr(state, "approval", APPROVAL_ON_REQUEST)
+    sb = getattr(state, "sandbox", None)
+    sandbox_available = bool(sb.probe().available) if sb is not None else True
+    return base, mode, approval, sandbox_available, sandbox_policy(mode, base)
 
 
 def _fail(message: str) -> None:
@@ -288,7 +300,7 @@ def run_once(
         vision=vision_of(state.catalog, state.provider, state.model_id),
         limit=max_images_of(state.catalog, state.provider, state.model_id, state.settings),
     )
-    judge_base, judge_mode = _judge_scope(state)
+    judge_base, judge_mode, _, sandbox_available, policy_obj = _judge_scope(state)
 
     def run_turn(text, *, files=None, results=None):
         return stream_run(
@@ -299,6 +311,8 @@ def run_once(
             memory=state.memory if isinstance(state.memory, MemoryHost) else None,
             tool_allows=getattr(state, "tool_allows", None),
             delegation_results=results, background_wake=results is not None,
+            approval=APPROVAL_NEVER, sandbox_available=sandbox_available,
+            sandbox_policy_obj=policy_obj,
         )
 
     background = getattr(state, "background_delegation", None)
@@ -429,7 +443,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     settings = load_settings()
     for warning in settings.warnings:
         print(warning, file=sys.stderr)
-    options = parse_args(str(settings.get("boundary.default_mode")), argv)
+    options = parse_args(
+        str(settings.get("boundary.default_mode")),
+        argv,
+        default_approval=str(settings.get("boundary.default_approval")),
+    )
     setup_logging(settings)
 
     # 首次启动或配置不完整：交互模式进入向导，非交互模式直接报错。
@@ -521,6 +539,9 @@ def _run_application(
 
     if options.interactive and state.project_note:
         print(f"{GLYPH['dot']} {state.project_note}")
+    degraded = state.degraded_notice() if hasattr(state, "degraded_notice") else ""
+    if options.interactive and degraded:
+        print(f"{GLYPH['dot']} {degraded}")
     tmux_hint = tmux_extended_keys_hint()
     if options.interactive and tmux_hint:
         print(f"{GLYPH['dot']} {tmux_hint}")
@@ -542,6 +563,11 @@ def _run_application(
     def status_line(width: int) -> FormattedText:
         channel, model = state.selection()
         window = state.window()
+        mode_label = state.mode
+        if hasattr(state, "sandbox_probe") and not state.sandbox_probe().available:
+            mode_label += " · 无沙箱降级"
+        if getattr(state, "approval", APPROVAL_ON_REQUEST) != APPROVAL_ON_REQUEST:
+            mode_label += f" · {state.approval}"
         return FormattedText(editor_status(
             width,
             logo=str(settings.get("ui.logo") or "α"),
@@ -554,7 +580,7 @@ def _run_application(
             compact_at=compact_threshold(window, settings) if state.context_tokens is not None else 0,
             bar_min=int(settings.get("ui.bar_min_width")),
             bar_max=int(settings.get("ui.bar_max_width")),
-            mode=state.mode,
+            mode=mode_label,
         ))
 
     def panel_lines() -> FormattedText:
@@ -1049,7 +1075,7 @@ def _run_application(
             )
             agent, session_id = state.runnable, state.session_id
             user_id = _user_id(state)
-            judge_base, judge_mode = _judge_scope(state)
+            judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
             confirm_detail = bool(state.settings.get("cli.confirm_detail"))
             channel = state.provider
 
@@ -1063,6 +1089,8 @@ def _run_application(
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
                     delegation_results=background_results, background_wake=background_wake,
+                    approval=approval, sandbox_available=sandbox_available,
+                    sandbox_policy_obj=policy_obj,
                 )
                 if (not background_wake and not summary.get("error") and not summary.get("cancelled")
                         and not handle["cancel_requested"]):
@@ -1079,7 +1107,7 @@ def _run_application(
         def start_continue(kwargs: Dict) -> None:
             agent, session_id = state.runnable, state.session_id
             user_id = _user_id(state)
-            judge_base, judge_mode = _judge_scope(state)
+            judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
             confirm_detail = bool(state.settings.get("cli.confirm_detail"))
 
             def worker(emitter, handle):
@@ -1091,6 +1119,8 @@ def _run_application(
                     confirm_detail=confirm_detail, handle=handle, channel=state.provider,
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
+                    approval=approval, sandbox_available=sandbox_available,
+                    sandbox_policy_obj=policy_obj,
                 )
 
             tool_details.clear()

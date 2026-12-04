@@ -1,6 +1,12 @@
 """斜杠命令分派：把 `/x` 路由到各命令族；路由本身保持薄。"""
 
-from ...boundary.policy import MODES
+from ...boundary.policy import (
+    APPROVAL_HITL,
+    APPROVAL_NEVER,
+    APPROVAL_ON_REQUEST,
+    APPROVAL_POLICIES,
+    MODES,
+)
 from ...model.catalog import Ambiguous, NotFound, Resolved
 from .. import picker
 from ..state import AppState
@@ -120,6 +126,27 @@ def handle_command(state: AppState, text: str) -> bool:
             print(f"{GLYPH['fail']} {exc}")
             return True
         print(f"{GLYPH['ok']} Mode: {state.mode}")
+        return True
+
+    if text == "/approval" or text.startswith("/approval "):
+        argument = text[len("/approval"):].strip()
+        if not argument:
+            argument = _menu(
+                state, "交互偏好",
+                [
+                    picker.Item(APPROVAL_HITL, f"{APPROVAL_HITL}（人主导：关键写与命令前均确认）"),
+                    picker.Item(APPROVAL_ON_REQUEST, f"{APPROVAL_ON_REQUEST}（默认：边界内静默，越界/危险才问）"),
+                    picker.Item(APPROVAL_NEVER, f"{APPROVAL_NEVER}（彻底静默：边界内直跑，越界/危险直接拒）"),
+                ],
+                default=getattr(state, "approval", APPROVAL_ON_REQUEST),
+            )
+            if argument in (picker.BACK, picker.ABORT):
+                return True
+        if argument not in APPROVAL_POLICIES:
+            print(f"未知交互偏好：{argument}（可选：{' / '.join(APPROVAL_POLICIES)}）")
+            return True
+        state.set_approval(argument)
+        print(f"{GLYPH['ok']} Approval: {state.approval}")
         return True
 
     if text == "/model" or text.startswith("/model "):

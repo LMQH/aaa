@@ -40,14 +40,13 @@ class Event:
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """一次工具注册的声明；装配时按权限模式过滤。"""
+    """一次工具注册的声明；按统一工具面装配，由双轴策略在调用期判定。"""
 
     owner: str
     fn: Callable
     name: str                      # ext_<owner>_<name>
-    capability: str                # boundary 能力名，或 ext/<owner>/<name>
     confirm: ConfirmRule
-    read_safe: bool
+    read_only: bool
 
 
 @dataclass(frozen=True)
@@ -139,20 +138,18 @@ class ExtensionContext:
         self.log = logging.getLogger(f"aaa.ext.{name}")
 
     def register_tool(
-        self, fn: Callable, *, name: str, capability: str,
-        confirm: ConfirmRule = "always", read_safe: bool = False,
+        self, fn: Callable, *, name: str,
+        confirm: ConfirmRule = "always", read_only: bool = False,
     ) -> None:
         """注册一个工具。
 
-        - `capability`：boundary 能力名（`read`/`write`/`shell`…）时跟随该能力
-          在各权限模式的存在性；自定义名（建议 `ext/<扩展名>/<工具>`）默认
-          `workspace-write` 以上可得，`read_safe=True` 才全模式可得。
-        - `confirm`：`always` 在任何模式下每次询问；`mode` 只在 `workspace-write`
-          询问（read-only 与 danger-full-access 不问）。
+        - `read_only`：为真表示工具显式声明只读，受限模式下可按只读放行；
+          未声明只读的工具在受限模式下按交互偏好轴走审批（彻底静默直接拒绝）。
+        - `confirm`：`always` 在任何模式下必问；`mode` 按权限轴与交互偏好轴判定。
         """
         spec = ToolSpec(
             owner=self.name, fn=fn, name=f"ext_{self.name}_{name}",
-            capability=capability, confirm=confirm, read_safe=read_safe,
+            confirm=confirm, read_only=bool(read_only),
         )
         self._registry.register_tool(spec)
 

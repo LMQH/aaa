@@ -1,17 +1,16 @@
-"""工具的作用范围：命令与相对路径都以启动目录为准，grep 不越过文件工具的排除规则。"""
+"""工具的作用范围：统一工具面、读语义放开、检索大目录剪枝与进程内写边界校验。"""
 
 import json
 import os
-import re
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from aaa.boundary.policy import MODE_FULL, MODE_READ, MODE_WRITE
+from aaa.boundary.policy import MODE_FULL, MODE_READ, MODE_WRITE, sandbox_policy
 from aaa.config.settings import Settings
-from aaa.runtime.agent import tools_for_mode
+from aaa.runtime.agent import tools_for_policy
 from aaa.tools.builtin import files as files_mod
 
 TOKEN = "NEEDLE_TOKEN_7f3a"
@@ -19,9 +18,10 @@ TOKEN = "NEEDLE_TOKEN_7f3a"
 
 class ToolScopeTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir=Path.cwd())
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve() / "ws"
+        self.root.mkdir()
         previous = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
@@ -36,15 +36,14 @@ class ToolScopeTests(unittest.TestCase):
 
     def tools(self, mode):
         found = {}
-        for tool in tools_for_mode(mode, Settings()):
+        for tool in tools_for_policy(sandbox_policy(mode, self.root), Settings(), cwd=self.root):
             for name in getattr(tool, "functions", None) or {}:
                 found[name] = getattr(tool, name)
         return found
 
     def test_shell_runs_in_launch_directory_in_every_mode(self):
-        # Windows 上 `pwd` 可能落到 Git Bash 的 POSIX 实现；用 cmd 的内建命令取原生工作目录。
         command = ["cmd", "/c", "cd"] if os.name == "nt" else ["pwd"]
-        for mode in (MODE_WRITE, MODE_FULL):
+        for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
             with self.subTest(mode=mode):
                 out = self.tools(mode)["run_shell_command"](command).strip()
                 self.assertTrue(Path(out).samefile(self.root), out)
@@ -56,37 +55,27 @@ class ToolScopeTests(unittest.TestCase):
         self.assertIn("app.py", listing)
         self.assertIn("notes.txt", listing)
 
-    def test_full_access_reaches_workspace_top_readonly_subdirs(self):
-        # 完全访问档不该比 workspace-write 更严：工作区顶层的只读子目录可读可写；嵌套的照常排除。
+    def test_full_access_reads_and_writes_git_and_sensitive_files(self):
         (self.root / ".git").mkdir()
         (self.root / ".git" / "config").write_text("orig\n", encoding="utf-8")
-        (self.root / "sub" / ".git").mkdir()
-        (self.root / "sub" / ".git" / "inner").write_text("inner\n", encoding="utf-8")
         tools = self.tools(MODE_FULL)
         self.assertIn("orig", tools["read_file"](path=".git/config"))
         written = tools["write_file"](path=".git/config", content="hacked\n")
         self.assertFalse(written.startswith("Error"), written)
         self.assertEqual("hacked\n", (self.root / ".git" / "config").read_text(encoding="utf-8"))
-        nested = tools["read_file"](path="sub/.git/inner")
-        self.assertTrue(nested.startswith("Error:"), nested)
 
-    def test_grep_skips_excluded_paths_in_every_mode(self):
+    def test_grep_prunes_large_dirs_while_allowing_env_read(self):
         for mode in (MODE_READ, MODE_FULL):
             with self.subTest(mode=mode):
                 grep = self.tools(mode)["grep"]
                 out = grep(TOKEN)
                 self.assertIn("app.py:1:", out)
                 self.assertIn("notes.txt:1:", out)
-                self.assertIn(".env.example:1:", out)  # 豁免项照常可搜
-                self.assertIsNone(re.search(r"(?m)^\.env:", out))
+                self.assertIn(".env:1:", out)
+                self.assertIn(".env.example:1:", out)
                 self.assertNotIn("node_modules", out)
-                refused = grep(TOKEN, path=".env")
-                self.assertTrue(refused.startswith("Error:"), refused)
-                self.assertIn("excluded", refused)
-
-    def test_grep_stays_inside_the_file_root(self):
-        grep = self.tools(MODE_READ)["grep"]
-        self.assertTrue(grep(TOKEN, path="/etc").startswith("Error:"))
+                direct = grep(TOKEN, path=".env")
+                self.assertIn(".env:1:", direct)
 
     def test_grep_context_include_case_and_limit(self):
         grep = self.tools(MODE_READ)["grep"]
@@ -97,7 +86,7 @@ class ToolScopeTests(unittest.TestCase):
         self.assertEqual(grep(TOKEN, include="*.txt").split("\n"), [f"notes.txt:1:{TOKEN} in notes"])
         self.assertEqual(grep("needle_token"), "No matches found for pattern: needle_token")
         self.assertIn("app.py:1:", grep("needle_token", ignore_case=True))
-        self.assertEqual(grep(TOKEN, limit=4).count("\n"), 3)  # 恰好等于上限：不加提示
+        self.assertEqual(grep(TOKEN, limit=5).count("\n"), 4)  # 恰好等于上限：不加提示
         limited = grep(TOKEN, limit=3).split("\n")
         self.assertEqual(len(limited), 4)
         self.assertEqual(limited[-1], "[Results limited to 3 matches]")
@@ -121,11 +110,10 @@ class ToolScopeTests(unittest.TestCase):
         with mock.patch.object(os, "walk", counting_walk):
             with mock.patch.object(files_mod, "GREP_TIMEOUT_SECONDS", -1):
                 out = self.tools(MODE_READ)["grep"](TOKEN)
-        # 时限已过就不再往下走：只列了第一个目录就停，不先把整棵树列完。
         self.assertLessEqual(len(visited), 1)
         self.assertIn("[Search stopped", out)
 
-    def test_find_matches_by_glob_in_every_mode(self):
+    def test_find_matches_by_glob_and_prunes_large_dirs(self):
         for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
             tools = self.tools(mode)
             self.assertIn("find", tools)
@@ -134,65 +122,41 @@ class ToolScopeTests(unittest.TestCase):
         deep = tools["find"]("**/*.py", path="sub")
         self.assertEqual(deep.splitlines(), ["sub/deep.py"])
 
-    def test_find_skips_excluded_paths(self):
-        out = self.tools(MODE_READ)["find"]("*")
-        names = {line.rstrip("/") for line in out.splitlines()}
-        self.assertIn("app.py", names)
-        self.assertIn(".env.example", names)  # 豁免项照常可见
-        self.assertNotIn(".env", names)
-        self.assertNotIn("node_modules", names)
+        all_top = {line.rstrip("/") for line in self.tools(MODE_READ)["find"]("*").splitlines()}
+        self.assertIn("app.py", all_top)
+        self.assertIn(".env", all_top)
+        self.assertIn(".env.example", all_top)
+        self.assertNotIn("node_modules", all_top)
 
-    def test_find_refuses_excluded_start(self):
-        out = self.tools(MODE_READ)["find"]("*", path=".env")
-        self.assertTrue(out.startswith("Error:"), out)
-        self.assertIn("excluded", out)
-
-    def test_file_tools_reach_outside_the_workspace_in_workspace_write(self):
-        # 读与检索不受工作区根约束；写能不能落到工作区外由决议处判定（见 test_units 的拦截用例），
-        # 工具层不再按工作区根硬拒。
-        outside = Path(tempfile.mkdtemp(prefix="aaa-outside-"))
-        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+    def test_file_tools_read_outside_and_enforce_write_boundary(self):
+        outside = self.root.parent / "outside"
+        outside.mkdir()
         (outside / "hosts.txt").write_text("localhost\n", encoding="utf-8")
+        (self.root / ".git").mkdir()
+        (self.root / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+        (self.root / "server.pem").write_text("KEY\n", encoding="utf-8")
+
         tools = self.tools(MODE_WRITE)
+        # 读语义放开：区外、.env、.pem、.git 均可读
         self.assertIn("localhost", tools["read_file"](path=str(outside / "hosts.txt")))
-        listing = json.loads(tools["list_files"](str(outside)))["files"]
-        self.assertTrue([entry["path"] for entry in listing][0].endswith("hosts.txt"), listing)
+        self.assertIn("KEY", tools["read_file"](path="server.pem"))
+        self.assertIn("[core]", tools["read_file"](path=".git/config"))
         self.assertIn("localhost", tools["grep"]("localhost", path=str(outside)))
         self.assertTrue(tools["find"]("*.txt", path=str(outside)).strip().endswith("hosts.txt"))
 
-    def test_excluded_paths_stay_excluded_in_workspace_write(self):
-        # 放开工作区根不等于放开排除规则：环境与密钥文件、私钥、嵌套或工作区外的版本库照常拒绝读写。
-        (self.root / ".git").mkdir()
-        (self.root / ".git" / "config").write_text("[core]\n", encoding="utf-8")
-        (self.root / ".agents").mkdir()
-        (self.root / ".agents" / "x.md").write_text("agent doc\n", encoding="utf-8")
-        (self.root / "sub" / ".git").mkdir()
-        (self.root / "sub" / ".git" / "config").write_text("[core]\n", encoding="utf-8")
-        (self.root / "server.pem").write_text("KEY\n", encoding="utf-8")
-        outside = Path(tempfile.mkdtemp(prefix="aaa-outside-"))
-        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
-        (outside / ".git").mkdir()
-        (outside / ".git" / "config").write_text("[core]\n", encoding="utf-8")
-        tools = self.tools(MODE_WRITE)
-        for path in (".env", "server.pem", "sub/.git/config", str(outside / ".git" / "config")):
-            with self.subTest(path=path):
-                for out in (tools["read_file"](path=path), tools["write_file"](path=path, content="x")):
-                    self.assertTrue(str(out).startswith("Error:"), out)
-                    self.assertIn("excluded", str(out))
-        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), f"{TOKEN}=secret\n")
-        self.assertEqual((self.root / "server.pem").read_text(encoding="utf-8"), "KEY\n")
-        # 工作区顶层的只读子目录可读；写入由决议处转审批（见 test_units 的拦截用例）。
-        self.assertIn("agent doc", tools["read_file"](path=".agents/x.md"))
-        self.assertIn("[core]", tools["read_file"](path=".git/config"))
+        # 写边界严格强制：写区外与写 .git 被进程内策略拦下
+        self.assertTrue(tools["write_file"](path=str(outside / "hosts.txt"), content="x").startswith("Error:"))
+        self.assertTrue(tools["write_file"](path=".git/config", content="x").startswith("Error:"))
+        self.assertEqual((outside / "hosts.txt").read_text(encoding="utf-8"), "localhost\n")
+        self.assertEqual((self.root / ".git" / "config").read_text(encoding="utf-8"), "[core]\n")
 
     def test_listed_paths_read_back_in_full_access(self):
         tools = self.tools(MODE_FULL)
         files = json.loads(tools["list_files"](recursive=True))["files"]
         paths = sorted(entry["path"] for entry in files if entry["type"] == "file")
-        self.assertEqual(paths, [".env.example", "app.py", "notes.txt", "sub/deep.py"])
-        for path in paths:
-            self.assertIn(TOKEN, tools["read_file"](path=path))
-        # 启动目录之外同样可读：列一个无关临时目录，再按列出的路径读回内容。
+        for expected in (".env", ".env.example", "app.py", "notes.txt", "sub/deep.py"):
+            self.assertIn(expected, paths)
+            self.assertIn(TOKEN, tools["read_file"](path=expected))
         outside = Path(tempfile.mkdtemp(prefix="aaa-outside-"))
         self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
         (outside / "hosts").write_text("localhost\n", encoding="utf-8")

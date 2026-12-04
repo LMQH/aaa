@@ -1,15 +1,15 @@
-"""工具装配：按「能力名清单」把工具装成一个列表。
+"""统一工具装配：三模式下始终装配完整内置工具目录，不再按权限模式裁剪。
 
-契约（两个面之间唯一共享的词汇）：
-- 能力名：`read` / `list` / `write` / `edit` / `move` / `delete` / `grep` / `find` / `shell` / `powershell`。
-- 调用方给出：允许的能力集合、文件根、启动目录、先暂停再逐调用判定的工具名。
-本模块不 import `boundary`：它不知道权限模式，也不知道谁决定这些参数。
-合并策略与能力的职责在 `runtime`。
+- 内置文件工具在进程内消费 `SandboxPolicy` 做写校验；
+- 前后台命令与 PowerShell 经 `Sandbox` 落实 OS 级写隔离；
+- 写类与命令类工具均挂 Agno 确认暂停，由外层决议处按权限轴 × 交互偏好轴判定。
 """
 
 from pathlib import Path
 from typing import Collection, Dict, List, Optional, Set
 
+from ..boundary.policy import JUDGED_TOOLS, SandboxPolicy
+from ..sandbox import Sandbox
 from .builtin.files import workspace_tool
 from .builtin.powershell import PowerShellTools, find_powershell
 from .builtin.processes import ProcessTools
@@ -17,68 +17,56 @@ from .builtin.todos import todo_add, todo_done, todo_list, todo_start
 
 
 def build_tools(
-    capabilities: Collection[str],
     *,
-    root: Path,
+    policy: SandboxPolicy,
     cwd: Optional[Path] = None,
-    confirm_tools: Collection[str] = (),
+    sandbox: Optional[Sandbox] = None,
+    confirm_tools: Collection[str] = JUDGED_TOOLS,
     changed: Optional[Set[str]] = None,
     file_caps: Optional[Dict[str, int]] = None,
     shell_timeout: Optional[int] = None,
     shell_output_bytes: Optional[int] = None,
     shell_tail: Optional[int] = None,
-    unrestricted: bool = False,
-    readonly_dirs: Collection[str] = (),
     vision: Optional[bool] = None,
 ) -> list:
-    """按能力名装出工具列表。
-
-    Args:
-        capabilities: 允许的能力名集合；未列出的能力不会出现在 schema 里。
-        root: 文件类工具的根。
-        cwd: 启动目录——相对路径的解析起点、grep/find 的默认起点、命令的工作目录；省略时同 `root`。
-        confirm_tools: 先挂 Agno 确认暂停的工具名，由宿主在暂停处逐调用判定后放行或询问。
-        changed: 跨工具实例共享的改动文件收集器（委派批内汇总用）；省略时不收集。
-        unrestricted: 为真时文件工具的读写不受工作区根限制，能否写入由宿主在暂停处判定；排除规则照常生效。
-        readonly_dirs: `unrestricted` 下仍可读的工作区顶层只读子目录（写入由宿主在暂停处判定）。
-        file_caps / shell_timeout / shell_output_bytes /
-        shell_tail: 数值上限，来自 `config.toml`；省略时用各模块默认值。
-    """
+    """装配统一内置工具列表。"""
     confirms = set(confirm_tools)
+    base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
     tools: list = [
         todo_add, todo_list, todo_done, todo_start,
+        workspace_tool(
+            policy,
+            base=base,
+            file_caps=file_caps,
+            changed=changed,
+            vision=vision,
+        ),
+        ProcessTools(
+            base_dir=base,
+            timeout_seconds=shell_timeout,
+            max_output_bytes=shell_output_bytes,
+            default_tail=shell_tail,
+            policy=policy,
+            sandbox=sandbox,
+            requires_confirmation_tools=[
+                name for name in ("run_shell_command",) if name in confirms
+            ],
+        ),
     ]
-    tools.append(
-        workspace_tool(root, capabilities, file_caps, base=cwd, changed=changed, unrestricted=unrestricted,
-                       readonly_dirs=readonly_dirs, vision=vision),
-    )
-
-    if "shell" in capabilities:
-        tools.append(
-            ProcessTools(
-                base_dir=cwd if cwd is not None else root,
-                timeout_seconds=shell_timeout,
-                max_output_bytes=shell_output_bytes,
-                default_tail=shell_tail,
-                requires_confirmation_tools=[
-                    name for name in ("run_shell_command",) if name in confirms
-                ],
-            )
-        )
-
-    if "powershell" in capabilities and find_powershell() is not None:
+    if find_powershell() is not None:
         tools.append(
             PowerShellTools(
                 timeout_seconds=shell_timeout,
                 max_output_bytes=shell_output_bytes,
                 default_tail=shell_tail,
+                base_dir=base,
+                policy=policy,
+                sandbox=sandbox,
                 requires_confirmation_tools=[
                     name for name in ("run_powershell",) if name in confirms
                 ],
             )
         )
-    # 其余确认暂停按工具名统一挂；Agno Workspace 的 allowed/confirm 互斥由
-    # allowed 全量 + 事后置位替代。
     for tool in tools:
         functions = getattr(tool, "functions", {})
         async_functions = getattr(tool, "async_functions", {})

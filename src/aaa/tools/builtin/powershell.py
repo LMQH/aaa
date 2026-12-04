@@ -1,20 +1,23 @@
 """PowerShell 工具：仅在 pwsh/powershell 可执行文件存在时装配。
 
-Windows 上 shell 对应物是 PowerShell；本工具只包装它，不改写命令内容。
+Windows 上 shell 对应物是 PowerShell；受限模式下同样经 `sandbox` 执行或显式提权。
 """
 
 import os
 import shutil
 import signal
 import subprocess
+from pathlib import Path
 from typing import List, Optional
 
 from agno.tools import Toolkit
 
-# 单次执行超时与输出上限，与 shell 工具保持一致。
+from ...boundary.policy import SandboxPolicy
+from ...sandbox import Sandbox
+from ._sandbox_exec import resolve_command_execution, run_via_sandbox
+
 TIMEOUT_SECONDS = 120
 MAX_OUTPUT_BYTES = 1_000_000
-# 可执行文件名：新版跨平台 pwsh 优先，其次 Windows 自带的 powershell。
 EXECUTABLE_NAMES = ("pwsh", "powershell", "powershell.exe")
 
 
@@ -41,25 +44,52 @@ class PowerShellTools(Toolkit):
         timeout_seconds: Optional[int] = None,
         max_output_bytes: Optional[int] = None,
         default_tail: Optional[int] = None,
+        base_dir: Optional[Path] = None,
+        policy: Optional[SandboxPolicy] = None,
+        sandbox: Optional[Sandbox] = None,
         **kwargs,
     ) -> None:
         self.timeout_seconds = int(timeout_seconds or TIMEOUT_SECONDS)
         self.max_output_bytes = int(max_output_bytes or MAX_OUTPUT_BYTES)
         self.default_tail = int(default_tail or 100)
+        self.base_dir = base_dir
+        self.policy = policy
+        self.sandbox = sandbox
         resolved = find_powershell(executable)
         if resolved is None:
             raise ValueError("未找到 pwsh 或 powershell，不能装配 PowerShell 工具")
         self.executable = resolved
         super().__init__(name="powershell_tools", tools=[self.run_powershell], **kwargs)
 
-    def run_powershell(self, command: str, tail: Optional[int] = None) -> str:
+    def _resolve_execution_mode(self, command: str, escalate: bool) -> tuple[bool, Optional[str]]:
+        return resolve_command_execution(
+            "run_powershell",
+            {"command": command},
+            base_dir=self.base_dir,
+            policy=self.policy,
+            sandbox=self.sandbox,
+            escalate=escalate,
+        )
+
+    def run_powershell(
+        self,
+        command: str,
+        tail: Optional[int] = None,
+        escalate: bool = False,
+        justification: str = "",
+    ) -> str:
         """Runs a PowerShell command and returns its output.
 
         Args:
             command: The PowerShell command line, executed with -NoProfile -NonInteractive.
             tail: The number of lines to return from the output.
+            escalate: Request one-shot unsandboxed execution after approval (default False).
+            justification: Short reason shown to the user when escalate=true.
         """
         lines = int(tail) if tail else self.default_tail
+        bypass, err = self._resolve_execution_mode(command, escalate)
+        if err:
+            return err
         argv: List[str] = [
             self.executable,
             "-NoProfile",
@@ -67,6 +97,18 @@ class PowerShellTools(Toolkit):
             "-Command",
             command,
         ]
+        cwd_path = Path(self.base_dir) if self.base_dir else Path.cwd()
+        if not bypass and self.sandbox is not None and self.policy is not None:
+            return run_via_sandbox(
+                self.sandbox,
+                argv,
+                cwd=cwd_path,
+                policy=self.policy,
+                timeout_seconds=self.timeout_seconds,
+                max_output_bytes=self.max_output_bytes,
+                tail_lines=lines,
+            )
+
         try:
             process = subprocess.Popen(
                 argv,
@@ -75,6 +117,7 @@ class PowerShellTools(Toolkit):
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                cwd=str(self.base_dir) if self.base_dir else None,
                 start_new_session=(os.name != "nt"),
             )
             try:
@@ -85,7 +128,7 @@ class PowerShellTools(Toolkit):
                 else:
                     process.kill()
                 process.communicate()
-                return f"Error: timeout after {self.TIMEOUT_SECONDS}s"
+                return f"Error: timeout after {self.timeout_seconds}s"
         except Exception as exc:
             return f"Error: {exc}"
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from typing import List, Optional
 
-from ..boundary.policy import MODES
+from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
 
 # 输出形态：interactive 进入 REPL，print 只打印正文，json 每行一个事件。
 OUTPUT_MODES = ["interactive", "print", "json"]
@@ -25,6 +25,7 @@ class Options:
     output: str = "interactive"
     model: Optional[str] = None
     permission: Optional[str] = None
+    approval: Optional[str] = None
     continue_session: bool = False
     resume: Optional[str] = None
     # 直接信任当前仓库的项目级可执行扩展（始终），不再询问。
@@ -37,7 +38,10 @@ class Options:
         return self.output == "interactive"
 
 
-def build_parser(default_mode: str) -> argparse.ArgumentParser:
+def build_parser(
+    default_mode: str,
+    default_approval: str = APPROVAL_ON_REQUEST,
+) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aaa",
         description="终端 agent harness。不带参数进入交互 REPL。",
@@ -58,6 +62,10 @@ def build_parser(default_mode: str) -> argparse.ArgumentParser:
         "--permission", choices=MODES, default=default_mode,
         help=f"权限模式，默认 {default_mode}",
     )
+    parser.add_argument(
+        "--approval", choices=APPROVAL_POLICIES, default=default_approval,
+        help=f"交互偏好（hitl / on-request / never），默认 {default_approval}",
+    )
     session = parser.add_mutually_exclusive_group()
     session.add_argument("-c", "--continue", dest="continue_session", action="store_true",
                          help="续接当前目录最近的 Agent 会话")
@@ -73,13 +81,19 @@ def build_parser(default_mode: str) -> argparse.ArgumentParser:
     return parser
 
 
-def parse_args(default_mode: str, argv: Optional[List[str]] = None) -> Options:
-    namespace = build_parser(default_mode).parse_args(argv)
+def parse_args(
+    default_mode: str,
+    argv: Optional[List[str]] = None,
+    *,
+    default_approval: str = APPROVAL_ON_REQUEST,
+) -> Options:
+    namespace = build_parser(default_mode, default_approval=default_approval).parse_args(argv)
     return Options(
         message=namespace.message,
         output=namespace.output or "interactive",
         model=namespace.model,
         permission=namespace.permission,
+        approval=namespace.approval,
         continue_session=namespace.continue_session,
         resume=namespace.resume,
         trust_repo=namespace.trust_repo,

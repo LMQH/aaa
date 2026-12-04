@@ -36,15 +36,16 @@ from aaa.boundary.dangerous_command import (
 )
 from aaa.boundary.policy import (
     ALWAYS_ASK_TOOLS,
+    APPROVAL_NEVER,
+    APPROVAL_ON_REQUEST,
     JUDGE_ALLOW,
     JUDGE_CONFIRM,
+    JUDGED_TOOLS,
     MODE_FULL,
     MODE_READ,
     MODE_WRITE,
-    Isolation,
-    ModePolicy,
     judge,
-    resolve_policy,
+    sandbox_policy,
     signature,
     writable_roots,
 )
@@ -64,7 +65,7 @@ from aaa.context.params import compact_threshold, compaction_budget, history_run
 from aaa.model.catalog import Ambiguous, NotFound, from_config
 from aaa.model.provider import parse_cost
 from aaa.runtime import agent as agent_mod
-from aaa.runtime.agent import tools_for_mode
+from aaa.runtime.agent import tools_for_policy
 from aaa.sessions import index
 from aaa.sessions.query import list_sessions
 from aaa.tools.assemble import build_tools, tool_names
@@ -81,12 +82,7 @@ def output_of_usage(data) -> str:
 
 
 def tools_for_test(mode: str) -> list:
-    policy = resolve_policy(mode)
-    return build_tools(
-        policy.capabilities,
-        root=policy.isolation.file_root,
-        confirm_tools=policy.confirm_tools,
-    )
+    return build_tools(policy=sandbox_policy(mode), confirm_tools=JUDGED_TOOLS)
 
 
 def sample_config() -> dict:
@@ -134,73 +130,57 @@ class CatalogTest(unittest.TestCase):
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_tool_visibility_per_mode(self) -> None:
+    def test_unified_tool_surface_across_all_modes(self) -> None:
         read_only = set(tool_names(tools_for_test(MODE_READ)))
         write = set(tool_names(tools_for_test(MODE_WRITE)))
         full = set(tool_names(tools_for_test(MODE_FULL)))
 
-        self.assertIn("grep", read_only)
-        self.assertNotIn("write_file", read_only)
-        self.assertNotIn("run_shell_command", read_only)
-        self.assertIn("write_file", write)
-        self.assertIn("job_output", write)
-        self.assertNotIn("delete_file", write)
-        self.assertIn("delete_file", full)
+        self.assertEqual(read_only, write)
+        self.assertEqual(write, full)
+        for name in ("grep", "find", "write_file", "edit_file", "move_file", "delete_file", "run_shell_command", "job_output"):
+            self.assertIn(name, read_only)
 
     def test_which_tools_pause_for_judgement(self) -> None:
-        """先暂停、由决议处逐调用判定的工具：workspace-write 是写类与命令类，
-        danger-full-access 只有命令类；读类任何档都不暂停。"""
-        expected = {
-            MODE_READ: set(),
-            MODE_WRITE: {"write_file", "edit_file", "move_file", "run_shell_command"},
-            MODE_FULL: {"run_shell_command"},
-        }
-        for mode, wants in expected.items():
+        """统一工具面下三档均对写类与命令类挂调用前暂停，由双轴 judge 判定；读类永不暂停。"""
+        wants = {"write_file", "edit_file", "move_file", "delete_file", "run_shell_command"}
+        if find_powershell() is not None:
+            wants.add("run_powershell")
+        for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
             pausing = set()
-            for tool in tools_for_mode(mode, Settings()):
+            for tool in tools_for_policy(sandbox_policy(mode), Settings()):
                 for name, function in (getattr(tool, "functions", None) or {}).items():
                     if getattr(function, "requires_confirmation", False):
                         pausing.add(name)
             self.assertEqual(pausing, wants, mode)
 
     def test_assembling_tools_tells_the_rules_which_powershell_exists(self) -> None:
-        # 危险清单解析脚本用的可执行文件，必须是装配出来的那个（pwsh 或 powershell）；没装配就不解析。
+        # 危险清单解析脚本用的可执行文件，必须是装配出来的那个（pwsh 或 powershell）。
         with mock.patch.object(agent_mod, "find_powershell", lambda: "/opt/WindowsPowerShell/powershell"):
-            tools_for_mode("workspace-write", Settings())
+            tools_for_policy(sandbox_policy(MODE_WRITE), Settings())
             self.assertEqual(rules._powershell, "/opt/WindowsPowerShell/powershell")
-        tools_for_mode("read-only", Settings())
-        self.assertIsNone(rules._powershell)
-        tools_for_mode("workspace-write", Settings())  # 回到本机的真实情况
+        with mock.patch.object(agent_mod, "find_powershell", lambda: None):
+            tools_for_policy(sandbox_policy(MODE_READ), Settings())
+            self.assertIsNone(rules._powershell)
+        tools_for_policy(sandbox_policy(MODE_WRITE), Settings())  # 回到本机的真实情况
 
 
 class PolicyTest(unittest.TestCase):
-    def test_declarations_and_isolation(self) -> None:
-        base = Path("/tmp/base")
-        read = resolve_policy(MODE_READ, base)
-        self.assertEqual(read.capabilities, frozenset({"read", "list", "grep", "find", "web_search"}))
-        self.assertEqual(read.confirm_tools, frozenset())
-        self.assertEqual(read.isolation.file_root, base)
+    def test_sandbox_policy_declarations(self) -> None:
+        base = Path(tempfile.mkdtemp(prefix="aaa-policy-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        read = sandbox_policy(MODE_READ, base)
+        self.assertEqual(read.mode, MODE_READ)
+        self.assertEqual(read.writable_roots, ())
 
-        write = resolve_policy(MODE_WRITE, base)
-        self.assertIn("shell", write.capabilities)
-        # 写类与命令类都先暂停，由决议处逐调用判定；文件工具的根放开到文件系统根，能否写由判定决定。
-        # delete_file 只在完全访问档装配，这里按写类全集声明。
-        self.assertEqual(
-            write.confirm_tools,
-            {"write_file", "edit_file", "move_file", "delete_file", "run_shell_command", "run_powershell"},
-        )
-        self.assertEqual(write.isolation.file_root, Path("/"))
-        self.assertEqual(write.isolation.command_cwd, base)
+        write = sandbox_policy(MODE_WRITE, base)
+        self.assertIn(base, write.writable_roots)
+        self.assertEqual({p.name for p in write.readonly_subpaths}, {".git", ".agents", ".aws", ".aaa"})
 
-        full = resolve_policy(MODE_FULL, base)
-        self.assertIn("delete", full.capabilities)
-        # 完全访问只为拦下危险命令而暂停命令类。
-        self.assertEqual(full.confirm_tools, {"run_shell_command", "run_powershell"})
-        self.assertEqual(full.isolation.file_root, Path("/"))
-        self.assertEqual(full.isolation.command_cwd, base)
+        full = sandbox_policy(MODE_FULL, base)
+        self.assertEqual(full.mode, MODE_FULL)
 
         with self.assertRaises(KeyError):
-            resolve_policy("nope", base)
+            sandbox_policy("nope", base)
 
     def test_writable_roots(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="aaa-roots-")).resolve()
@@ -214,16 +194,6 @@ class PolicyTest(unittest.TestCase):
             signature("run_shell_command", {"tail": 100, "args": ["ls"]}),
         )
         self.assertNotEqual(signature("tool", {"a": 1}), signature("tool", {"a": 2}))
-
-    def test_policy_source_is_replaceable(self) -> None:
-        sandbox = Path("/tmp/sandbox-root")
-
-        def sandbox_policy(mode: str, base=None) -> ModePolicy:
-            return ModePolicy(frozenset({"read", "list"}), frozenset(), Isolation(sandbox, sandbox))
-
-        names = set(tool_names(tools_for_mode(MODE_WRITE, Settings(), sandbox_policy)))
-        self.assertIn("read_file", names)
-        self.assertNotIn("run_shell_command", names)
 
 
 FORCED = "r" + "m"
@@ -502,13 +472,21 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(inside.outcome, "rejected:用户拒绝")
         self.assertEqual(len(emitter.asked), 1)
 
-    def test_full_access_refuses_dangerous_commands_without_asking(self) -> None:
+    def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         emitter = self.FakeEmitter(False)
         dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
-        self.assertIsNone(self._approve([dangerous], emitter, mode=MODE_FULL))  # 不中止，模型继续
+        # 彻底静默档（never）：不问，直接拒绝并回填理由，模型继续。
+        self.assertIsNone(self._approve([dangerous], emitter, mode=MODE_FULL, approval=APPROVAL_NEVER))
         self.assertEqual(emitter.asked, [])
         self.assertIn("强制删除", dangerous.outcome)
 
+        # 越界才问档（on-request）：询问一次，拒绝则中止。
+        dangerous_ask = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        aborted = self._approve([dangerous_ask], emitter, mode=MODE_FULL, approval=APPROVAL_ON_REQUEST)
+        self.assertIn("强制删除", aborted)
+        self.assertEqual(len(emitter.asked), 1)
+
+        emitter.asked.clear()
         plain = self.FakeRequirement("run_shell_command", {"args": ["git", "status"]})
         self._approve([plain], emitter, mode=MODE_FULL)
         self.assertEqual(plain.outcome, "confirmed")
@@ -874,12 +852,14 @@ class AgentLoopTest(unittest.TestCase):
         os.chdir(self.workspace)
         self.addCleanup(os.chdir, previous)
 
-    def intercept(self, calls, answer, mode=MODE_WRITE):
+    def intercept(self, calls, answer, mode=MODE_WRITE, approval=APPROVAL_ON_REQUEST):
         """在工作区内经真实循环跑一轮：返回 (摘要, 发射器, 模型)。"""
-        agent = self.make([*calls, text("done")], tools_for_mode(mode, Settings()))
+        policy = sandbox_policy(mode, self.workspace)
+        agent = self.make([*calls, text("done")], tools_for_policy(policy, Settings(), cwd=self.workspace))
         emitter = self.InterceptionEmitter(answer)
         summary = stream_run(agent, "go", f"s-{len(self._agents)}", emitter=emitter,
-                             judge_base=self.workspace, judge_mode=mode)
+                             judge_base=self.workspace, judge_mode=mode,
+                             approval=approval, sandbox_policy_obj=policy)
         return summary, emitter, agent.model
 
     @staticmethod
@@ -963,15 +943,19 @@ class AgentLoopTest(unittest.TestCase):
             self.assertEqual(len(model.invocations), 1)
             self.assertTrue(summary.get("aborted"), summary)
 
-    def test_full_access_refuses_dangerous_commands_and_continues(self) -> None:
+    def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         self.enter_workspace()
-        dangerous = tool_call("run_shell_command", {"args": [FORCED, "-f", "x"]})
-        summary, emitter, model = self.intercept([dangerous], True, MODE_FULL)
-        # 不问；理由回填给模型，模型接着把本轮跑完。
+        dangerous = tool_call("run_shell_command", {"args": [FORCED, "-f", "aaa-full-access-nope"]})
+        # 彻底静默档（never）：不问；理由回填给模型，模型接着把本轮跑完。
+        summary, emitter, model = self.intercept([dangerous], True, MODE_FULL, approval=APPROVAL_NEVER)
         self.assertEqual(emitter.asked, [])
         self.assertTrue(any("强制删除" in result for result in self.tool_results(model)), self.tool_results(model))
         self.assertEqual(len(model.invocations), 2)
         self.assertFalse(summary.get("aborted"))
+        # 越界才问档（on-request）：弹窗询问一次；批准执行、拒绝中止。
+        summary_ask, emitter_ask, _ = self.intercept([dangerous], False, MODE_FULL, approval=APPROVAL_ON_REQUEST)
+        self.assertEqual([name for name, _ in emitter_ask.asked], ["run_shell_command"])
+        self.assertTrue(summary_ask.get("aborted"))
         _, emitter, _ = self.intercept([tool_call("run_shell_command", {"args": ["git", "status"]})], True, MODE_FULL)
         self.assertEqual(emitter.asked, [])
         _, emitter, _ = self.intercept(

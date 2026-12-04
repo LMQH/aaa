@@ -3,3 +3,4 @@
 - 命令有超时，超时后被终止并回填 `Error: timeout …`。
 - 返回的是输出末尾的若干行，`tail` 可调；成功时只返回标准输出，失败时返回标准错误。
 - `background=true` 在 Windows 上不可用。
+- 技能附带脚本也应通过本工具执行；受限模式下若需在沙箱外执行，显式传 `escalate=true` 与 `justification` 申请审批。

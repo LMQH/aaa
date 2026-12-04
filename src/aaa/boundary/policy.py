@@ -1,43 +1,52 @@
-"""Boundary：只声明「允许什么」与「隔离到什么范围」，以及动作要不要拦的判定规则。
+"""Boundary：声明正交的权限约束轴（`SandboxPolicy`）与交互偏好轴（`ApprovalPolicy`），
+维护危险命令清单、单次审批覆盖令牌与调用前拦截判定 `judge`。
 
 - 不装配工具对象（装配在 `tools.assemble`）。
-- 不读取配置（配置在 `config`；这里只接受调用方给出的基准目录）。
-- 隔离以值对象表达，不写死执行方式：当前由调用方把它落实到工具参数上，
-  未来沙箱接入时消费同一份声明。
-- `judge` 是拦截规则的纯规则层：只拦危险动作与改动可写范围之外，其余放行。
-
-替换点：`resolve_policy` 是纯函数，签名即 `PolicySource`。调用方可以换成
-自己的实现（例如沙箱插件返回自带隔离句柄的策略），不必改工具或运行时。
+- 不读取配置（配置在 `config`；基准目录由调用方传入）。
+- 不执行命令或读写磁盘（子进程隔离在 `sandbox`，文件工具在 `tools` 进程内消费同一策略）。
 """
 
 import json
 import tempfile
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
+from weakref import finalize
 
 from .dangerous_command import dangerous_command, dangerous_powershell_script
 
+# ── 权限约束轴（沙箱边界）────────────────────────────────────────────────────
 MODE_READ = "read-only"
 MODE_WRITE = "workspace-write"
 MODE_FULL = "danger-full-access"
 MODES = [MODE_READ, MODE_WRITE, MODE_FULL]
 
-# 能力名是两个面之间唯一的共享词汇，与 `tools.assemble` 的装配键一致。
-CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND = "read", "list", "grep", "find"
-CAP_WRITE, CAP_EDIT, CAP_MOVE, CAP_DELETE = "write", "edit", "move", "delete"
-CAP_SHELL, CAP_POWERSHELL = "shell", "powershell"
-CAP_WEB_SEARCH = "web_search"
+_MODE_RANK = {
+    MODE_READ: 0,
+    MODE_WRITE: 1,
+    MODE_FULL: 2,
+}
 
-# ── 拦截规则 ────────────────────────────────────────────────────────────────
-# 判定结论：放行（allow），或需要拦截（confirm）——有审批通道就问用户，没有就拒绝。
+# ── 交互偏好轴（人工参与度，与权限轴正交；静默绝不扩权）────────────────────────
+APPROVAL_HITL = "hitl"
+APPROVAL_ON_REQUEST = "on-request"
+APPROVAL_NEVER = "never"
+APPROVAL_POLICIES = [APPROVAL_HITL, APPROVAL_ON_REQUEST, APPROVAL_NEVER]
+
+# ── 拦截判定结果 ─────────────────────────────────────────────────────────────
 JUDGE_ALLOW = "allow"
 JUDGE_CONFIRM = "confirm"
+JUDGE_DENY = "deny"
 
-# 读类工具：不限位置，不参与判定。
+# ── 工具分类 ─────────────────────────────────────────────────────────────────
 READ_TOOLS = frozenset({"read_file", "list_files", "grep", "find"})
-# 写类工具 → 参数里携带目标路径的键（与 Agno Workspace 的工具签名一致）。
-_WRITE_PATH_ARGS: dict = {
+PASSIVE_BUILTIN_TOOLS = frozenset({
+    "todo_add", "todo_list", "todo_start", "todo_done",
+    "job_output", "job_kill",
+    "wait_agent", "list_delegations", "register_delegation",
+})
+_WRITE_PATH_ARGS: Dict[str, Tuple[str, ...]] = {
     "write_file": ("path",),
     "edit_file": ("path",),
     "move_file": ("src", "dst"),
@@ -45,23 +54,68 @@ _WRITE_PATH_ARGS: dict = {
 }
 WRITE_TOOLS = frozenset(_WRITE_PATH_ARGS)
 SHELL_TOOLS = frozenset({"run_shell_command", "run_powershell"})
-# 参与判定的工具：写类与命令类。主会话里它们都先暂停，由决议处逐调用判定。
+# 参与调用前判定的内置工具：写类与命令类。主会话中均先挂 Agno 确认暂停，由决议处按双轴判定。
 JUDGED_TOOLS = WRITE_TOOLS | SHELL_TOOLS
 
-# 工作区内默认只读的子目录：可读，写入需要审批。
-READONLY_SUBDIRS = (".git", ".agents", ".aws")
+# 改动用户全局配置或安装后续会话执行代码的工具：任何权限模式必问（never 档拒绝）。
+ALWAYS_ASK_TOOLS = frozenset({"create_plugin", "create_skill"})
+
+# 工作区内默认只读的顶层子目录：可读，写入需要审批或显式提权。
+READONLY_SUBDIRS = (".git", ".agents", ".aws", ".aaa")
+
+# ── 单次审批覆盖令牌（仅由外层 HITL 决议在用户批准后写入，工具消费一次即销毁）──
+approved_overrides: ContextVar[Optional[Dict[str, int]]] = ContextVar(
+    "aaa_approved_overrides", default=None,
+)
+
+
+def grant_override(key: str) -> None:
+    """为本轮已获用户批准的越界写/提权/降级命令登记一次有效令牌。"""
+    grants = approved_overrides.get()
+    if grants is not None:
+        grants[key] = grants.get(key, 0) + 1
+
+
+def consume_override(key: str) -> bool:
+    """消费一枚一次性审批覆盖令牌；未获批准返回 False。"""
+    grants = approved_overrides.get()
+    if not grants:
+        return False
+    remaining = grants.get(key, 0)
+    if remaining <= 0:
+        return False
+    if remaining == 1:
+        grants.pop(key, None)
+    else:
+        grants[key] = remaining - 1
+    return True
+
+
+def _resolve_path(path_value: Path) -> Path:
+    return Path(path_value).resolve()
 
 
 def _resolve_from(path_value: Any, base: Path) -> Path:
-    """目标路径：相对路径按启动目录解析；不展开 `~`，与工具执行一致。"""
-    candidate = Path(str(path_value))
+    """目标路径：展开 `~`，相对路径按启动目录解析，最终规范化防符号链接穿越。"""
+    candidate = Path(str(path_value)).expanduser()
     if not candidate.is_absolute():
         candidate = base / candidate
     return candidate.resolve()
 
 
+def _is_same_or_under(target: Path, protected: Path) -> bool:
+    if target == protected or target.is_relative_to(protected):
+        return True
+    parent = protected.parent
+    if target.is_relative_to(parent):
+        rel = target.relative_to(parent).parts
+        if rel and rel[0].casefold() == protected.name.casefold():
+            return True
+    return False
+
+
 def writable_roots(base: Path) -> Tuple[Path, ...]:
-    """可写范围：工作区、`/tmp`、系统临时目录。"""
+    """`workspace-write` 的默认可写范围：工作区、`/tmp`、系统临时目录。"""
     roots = []
     for root in (base, Path("/tmp"), Path(tempfile.gettempdir())):
         resolved = Path(root).resolve()
@@ -70,140 +124,203 @@ def writable_roots(base: Path) -> Tuple[Path, ...]:
     return tuple(roots)
 
 
+@dataclass(frozen=True)
+class SandboxPolicy:
+    """文件写隔离策略值对象，由命令沙箱与进程内文件工具共同消费。"""
+
+    mode: str
+    writable_roots: Tuple[Path, ...] = ()
+    readonly_subpaths: Tuple[Path, ...] = ()
+
+    def can_write(self, target: Path) -> bool:
+        """目标路径能否直接写入（按规范化路径校验，防符号链接穿越）。"""
+        if self.mode == MODE_FULL:
+            return True
+        if self.mode == MODE_READ:
+            return False
+        resolved = _resolve_path(target)
+        for protected in self.readonly_subpaths:
+            if _is_same_or_under(resolved, protected):
+                return False
+        return any(resolved.is_relative_to(root) for root in self.writable_roots)
+
+
+def sandbox_policy(
+    mode: str,
+    base: Optional[Path] = None,
+) -> SandboxPolicy:
+    """按权限模式与工作区目录构造不可变 `SandboxPolicy`。"""
+    if mode not in _MODE_RANK:
+        raise KeyError(f"未知权限模式：{mode}")
+    workspace = _resolve_path(Path(base) if base is not None else Path.cwd())
+    if mode == MODE_READ:
+        return SandboxPolicy(mode=MODE_READ)
+    if mode == MODE_FULL:
+        return SandboxPolicy(mode=MODE_FULL)
+    roots = writable_roots(workspace)
+    readonly = tuple(workspace / name for name in READONLY_SUBDIRS)
+    return SandboxPolicy(
+        mode=MODE_WRITE,
+        writable_roots=roots,
+        readonly_subpaths=readonly,
+    )
+
+
+def narrow_sandbox_policy(
+    parent: SandboxPolicy,
+    requested_mode: Optional[str],
+    *,
+    base: Optional[Path] = None,
+) -> SandboxPolicy:
+    """子策略单向收窄：允许保持不变或更严，严禁宽于父策略。"""
+    if requested_mode is None or requested_mode == parent.mode:
+        return parent
+    if requested_mode not in _MODE_RANK:
+        raise KeyError(f"未知权限模式：{requested_mode}")
+    if _MODE_RANK[requested_mode] > _MODE_RANK[parent.mode]:
+        raise ValueError(
+            f"子沙箱策略不得宽于父策略：parent={parent.mode}, requested={requested_mode}"
+        )
+    if requested_mode == MODE_READ:
+        return SandboxPolicy(mode=MODE_READ)
+    workspace = base or (parent.writable_roots[0] if parent.writable_roots else Path.cwd())
+    return sandbox_policy(MODE_WRITE, workspace)
+
+
 def can_write(target: Path, base: Path) -> bool:
-    """目标路径能否直接写入：落在可写范围内，且不在工作区的只读子目录里。"""
-    target = Path(target).resolve()
-    workspace = Path(base).resolve()
-    try:
-        parts = target.relative_to(workspace).parts
-    except ValueError:
-        parts = ()
-    if parts and parts[0].casefold() in READONLY_SUBDIRS:
-        return False
-    return any(target.is_relative_to(root) for root in writable_roots(workspace))
+    """便捷校验：目标路径在 `workspace-write` 下能否直接写入。"""
+    return sandbox_policy(MODE_WRITE, base).can_write(target)
 
 
-def judge(name: str, args: Any, base: Path, mode: str = MODE_WRITE) -> Tuple[str, Optional[str]]:
-    """动作要不要拦：返回 (判定, 理由)。
-
-    读类工具一律放行；写类工具看目标是否都在可写范围内；命令类看是否命中危险清单；
-    其余工具无判定规则，按需要拦截处理。`danger-full-access` 不拦写类，只拦危险命令。
-    """
-    if name in READ_TOOLS:
-        return JUDGE_ALLOW, None
+def override_key(name: str, args: Any, base: Path) -> str:
+    """用于单次审批覆盖令牌的规范键：忽略可选默认参数，确保 HITL 与工具侧一致命中。"""
     values = args if isinstance(args, Mapping) else {}
+    if name in _WRITE_PATH_ARGS:
+        resolved = [
+            str(_resolve_from(values[key], Path(base)))
+            for key in _WRITE_PATH_ARGS[name]
+            if values.get(key)
+        ]
+        return f"{name}:{'->'.join(resolved)}"
+    if name == "run_shell_command":
+        argv = values.get("args")
+        payload = json.dumps(list(argv) if isinstance(argv, (list, tuple)) else argv, ensure_ascii=False)
+        return f"run_shell_command:{payload}"
+    if name == "run_powershell":
+        return f"run_powershell:{values.get('command', '')}"
+    return signature(name, args)
+
+
+def judge(
+    name: str,
+    args: Any,
+    base: Path,
+    mode: str = MODE_WRITE,
+    *,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
+    policy: Optional[SandboxPolicy] = None,
+    read_only_tool: Optional[bool] = None,
+    always_ask: bool = False,
+) -> Tuple[str, Optional[str]]:
+    """调用前双轴拦截判定：返回 `(allow | confirm | deny, 理由)`。
+
+    权限轴（`SandboxPolicy`）决定物理边界，交互偏好轴（`ApprovalPolicy`）决定是否打断人；
+    铁律：静默绝不扩权——`never` 档对任何越界、危险、提权、未声明只读外部工具或降级命令一律 `deny`。
+    """
+    if approval not in APPROVAL_POLICIES:
+        raise KeyError(f"未知交互偏好：{approval}")
+    effective = policy or sandbox_policy(mode, base)
+    values = args if isinstance(args, Mapping) else {}
+
+    def ask_or_deny(reason: str) -> Tuple[str, str]:
+        if approval == APPROVAL_NEVER:
+            return JUDGE_DENY, reason
+        return JUDGE_CONFIRM, reason
+
+    if always_ask or name in ALWAYS_ASK_TOOLS:
+        return ask_or_deny("修改用户配置或安装可执行扩展")
+
+    if name in READ_TOOLS or name in PASSIVE_BUILTIN_TOOLS:
+        return JUDGE_ALLOW, None
+
     if name in WRITE_TOOLS:
-        if mode == MODE_FULL:
-            return JUDGE_ALLOW, None
         outside = [
             str(values.get(key))
             for key in _WRITE_PATH_ARGS[name]
-            if values.get(key) and not can_write(_resolve_from(values.get(key), Path(base)), Path(base))
+            if values.get(key) and not effective.can_write(_resolve_from(values.get(key), Path(base)))
         ]
         if outside:
-            return JUDGE_CONFIRM, "写入可写范围之外：" + "，".join(outside)
+            prefix = "read-only 模式下禁止写入：" if effective.mode == MODE_READ else "写入可写范围之外："
+            return ask_or_deny(prefix + "，".join(outside))
+        if approval == APPROVAL_HITL:
+            return JUDGE_CONFIRM, "HITL 模式下写操作需确认"
         return JUDGE_ALLOW, None
-    if name == "run_shell_command":
-        argv = values.get("args")
-        reason = dangerous_command(argv) if isinstance(argv, (list, tuple)) else None
-    elif name == "run_powershell":
-        command = values.get("command")
-        reason = dangerous_powershell_script(command) if isinstance(command, str) and command else None
-    else:
-        return JUDGE_CONFIRM, "没有这个工具的判定规则"
-    return (JUDGE_CONFIRM, reason) if reason else (JUDGE_ALLOW, None)
+
+    if name in SHELL_TOOLS:
+        if name == "run_shell_command":
+            argv = values.get("args")
+            danger = dangerous_command(argv) if isinstance(argv, (list, tuple)) else None
+        else:
+            command = values.get("command")
+            danger = dangerous_powershell_script(command) if isinstance(command, str) and command else None
+        if danger:
+            return ask_or_deny(danger)
+
+        if bool(values.get("escalate")):
+            justification = str(values.get("justification") or "").strip()
+            reason = f"请求在沙箱外提权执行（理由：{justification}）" if justification else "请求在沙箱外提权执行"
+            return ask_or_deny(reason)
+
+        if effective.mode != MODE_FULL and not sandbox_available:
+            return ask_or_deny("当前环境无 OS 沙箱（降级模式），命令需逐条确认后直接运行")
+
+        if approval == APPROVAL_HITL:
+            return JUDGE_CONFIRM, "HITL 模式下命令执行需确认"
+        return JUDGE_ALLOW, None
+
+    if name == "delegate_task":
+        if approval == APPROVAL_HITL:
+            return JUDGE_CONFIRM, "HITL 模式下委派需确认"
+        if approval == APPROVAL_NEVER:
+            # 彻底静默下子代理自身强制落 never 档且只能单向收窄，降级时由子代理侧拒跑命令；
+            # 允许派发以免误伤纯只读或进程内文件受控的子代理。
+            return JUDGE_ALLOW, None
+        if effective.mode != MODE_FULL and not sandbox_available:
+            return JUDGE_CONFIRM, "当前环境无 OS 沙箱（降级模式），委派批任务需确认"
+        return JUDGE_ALLOW, None
+
+    # 其余外部/MCP/Python 扩展工具
+    if effective.mode == MODE_FULL:
+        if approval == APPROVAL_HITL:
+            return JUDGE_CONFIRM, "HITL 模式下外部工具调用需确认"
+        return JUDGE_ALLOW, None
+    if read_only_tool is True:
+        return JUDGE_ALLOW, None
+    return ask_or_deny("沙箱外工具未声明只读，受限模式下需确认")
 
 
-@dataclass(frozen=True)
-class Isolation:
-    """隔离范围：文件工具的根、命令的工作目录。
-
-    这里只描述「范围」，不描述「怎么拦」。`file_root` 是文件工具的根；
-    `command_cwd` 是启动目录——相对路径的解析起点、命令的工作目录，也是可写范围里的工作区。
-    沙箱接入后由沙箱消费同一份声明。
-    """
-
-    file_root: Path
-    command_cwd: Path
+# 工具只读/必问元数据（按对象 id 索引 + GC 自动清理，兼容不可哈希的 Pydantic Function）。
+_TOOL_META: Dict[int, Tuple[Optional[bool], bool]] = {}
 
 
-@dataclass(frozen=True)
-class ModePolicy:
-    """一种权限模式下的完整声明。"""
-
-    capabilities: FrozenSet[str]
-    confirm_tools: FrozenSet[str]
-    isolation: Isolation
-
-
-def resolve_policy(mode: str, base: Optional[Path] = None) -> ModePolicy:
-    """默认实现：三种模式的声明。`base` 是调用方给出的基准目录，缺省为 cwd。"""
-    base = Path(base) if base is not None else Path.cwd()
-    if mode == MODE_READ:
-        return ModePolicy(
-            capabilities=frozenset({CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WEB_SEARCH}),
-            confirm_tools=frozenset(),
-            isolation=Isolation(file_root=base, command_cwd=base),
-        )
-    if mode == MODE_WRITE:
-        # 写类与命令类都先暂停，由决议处逐调用判定：写目标都在可写范围内、
-        # 命令未命中危险清单的自动放行，其余问用户。文件工具的根放开到文件系统根，
-        # 能不能写由判定决定，工具层不再拦。
-        return ModePolicy(
-            capabilities=frozenset(
-                {CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WRITE, CAP_EDIT, CAP_MOVE,
-                 CAP_SHELL, CAP_POWERSHELL, CAP_WEB_SEARCH}
-            ),
-            confirm_tools=JUDGED_TOOLS,
-            isolation=Isolation(file_root=Path("/"), command_cwd=base),
-        )
-    if mode == MODE_FULL:
-        # 其余动作不拦；命令类仍先暂停，只为拦下危险命令。
-        return ModePolicy(
-            capabilities=frozenset(
-                {CAP_READ, CAP_LIST, CAP_GREP, CAP_FIND, CAP_WRITE, CAP_EDIT, CAP_MOVE,
-                 CAP_DELETE, CAP_SHELL, CAP_POWERSHELL, CAP_WEB_SEARCH}
-            ),
-            confirm_tools=SHELL_TOOLS,
-            isolation=Isolation(file_root=Path("/"), command_cwd=base),
-        )
-    raise KeyError(f"未知权限模式：{mode}")
+def set_tool_meta(fn: Any, *, read_only: Optional[bool] = None, always_ask: bool = False) -> None:
+    """登记外部/扩展工具的只读与必问元数据。"""
+    key = id(fn)
+    _TOOL_META[key] = (read_only, bool(always_ask))
+    try:
+        finalize(fn, _TOOL_META.pop, key, None)
+    except TypeError:
+        pass
 
 
-# 调用方可以换成自己的实现来替换权限/隔离声明（如沙箱插件）。
-PolicySource = Callable[[str, Optional[Path]], ModePolicy]
-
-# 自家但改动用户配置的工具：安装的是后续会话执行的代码，任何模式与策略下必问。
-ALWAYS_ASK_TOOLS = frozenset({"create_plugin", "create_skill"})
-
-
-def capabilities(mode: str) -> FrozenSet[str]:
-    """该模式允许的能力名集合。"""
-    return resolve_policy(mode).capabilities
-
-
-def confirm_tools(mode: str) -> FrozenSet[str]:
-    """该模式下先暂停、由决议处逐调用判定的工具名。"""
-    return resolve_policy(mode).confirm_tools
-
-
-def root(mode: str) -> Path:
-    """文件类工具的根：workspace-write 与 danger-full-access 为 /，read-only 为 cwd。"""
-    return resolve_policy(mode).isolation.file_root
-
-
-def isolation(mode: str, base: Optional[Path] = None) -> Isolation:
-    """该模式的隔离范围声明。"""
-    return resolve_policy(mode, base).isolation
+def get_tool_meta(fn: Any) -> Tuple[Optional[bool], bool]:
+    """读取工具元数据；未登记返回 `(None, False)`。"""
+    return _TOOL_META.get(id(fn), (None, False))
 
 
 def signature(tool_name: str, args) -> str:
-    """审批签名的键：工具名 + 参数（键序无关）。
-
-    「什么算同一次批准」是策略，归本层；「怎么问、记不记得」是界面，归 `cli`。
-    """
+    """审批签名的键：工具名 + 参数（键序无关）。"""
     if not args:
         return tool_name
     return f"{tool_name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
-
-

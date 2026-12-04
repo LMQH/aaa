@@ -23,13 +23,13 @@ from agno.run.concurrency import (
 from agno.tools.function import Function
 from fixtures import FakeModel, text, tool_call
 
-from aaa.boundary.policy import resolve_policy
+from aaa.boundary.policy import APPROVAL_HITL, sandbox_policy
 from aaa.cli.app import run_once
 from aaa.cli.run import stream_run
 from aaa.config.settings import Settings
 from aaa.model.catalog import ModelRef, Resolved
 from aaa.runtime import delegation as delegation_mod
-from aaa.runtime.agent import tools_for_mode
+from aaa.runtime.agent import tools_for_policy
 from aaa.runtime.delegation import make_delegation_tools
 from aaa.runtime.delegation_background import BackgroundDelegation
 from aaa.runtime.delegation_registry import DelegationRegistry
@@ -139,9 +139,10 @@ class DelegationTest(unittest.TestCase):
             (Resolved(ref) for ref in pool if name in (ref.model_id, ref.display)), None))
         return Agent(model=FakeModel([*script, text("parent done")]), db=self.db, telemetry=False,
                      tools=make_delegation_tools(registry or self.registry, catalog, refs, refs[0],
-                                                 lambda changed=None, vision=None: tools_for_mode(mode, self.settings,
-                                                                        lambda m: resolve_policy(m, self.root),
-                                                                        changed=changed, vision=vision),
+                                                 lambda changed=None, vision=None, child_policy=None: tools_for_policy(
+                                                     child_policy or sandbox_policy(mode, self.root),
+                                                     self.settings, cwd=self.root,
+                                                     changed=changed, vision=vision),
                                                  self.settings,
                                                  mode=mode, base=self.root, background_runner=self.background))
 
@@ -286,6 +287,7 @@ class DelegationTest(unittest.TestCase):
             ),
             emitter=emitter,
             session="two-batches",
+            approval=APPROVAL_HITL,
         )
         # 同一 run 的第二个暂停会再次带上前一批的 requirement；每批只问一次。
         self.assertEqual([name for name, _ in emitter.asked], ["delegate_task", "delegate_task"])
@@ -301,7 +303,8 @@ class DelegationTest(unittest.TestCase):
             out = self.run_main(
                 self.main([register(spec), delegate_tasks([long_input], ref="first")],
                           {"worker": lambda: FakeModel([text("ok")])}, "workspace-write"),
-                session=f"describe-{detail}", emitter=emitter, confirm_detail=detail)
+                session=f"describe-{detail}", emitter=emitter, confirm_detail=detail,
+                approval=APPROVAL_HITL)
             self.assertEqual([(name, allow_always) for name, _, allow_always in emitter.shown],
                              [("delegate_task", False)])
             summary, entry = emitter.shown[0][1].splitlines()
@@ -467,9 +470,10 @@ class DelegationTest(unittest.TestCase):
             build=lambda *_: FakeModel([tool_call("ping", {"host": "example.com"}), text("done")]),
             resolve=lambda *_: Resolved(ref))
 
-        def build(changed=None, vision=None):
-            return [*tools_for_mode("workspace-write", self.settings, lambda m: resolve_policy(m, self.root),
-                                    changed=changed, vision=vision), guarded]
+        def build(changed=None, vision=None, child_policy=None):
+            return [*tools_for_policy(child_policy or sandbox_policy("workspace-write", self.root),
+                                      self.settings, cwd=self.root,
+                                      changed=changed, vision=vision), guarded]
 
         main = Agent(model=FakeModel([register(spec), delegate("pinger"), text("parent done")]), db=self.db,
                      telemetry=False,
@@ -495,8 +499,8 @@ class DelegationTest(unittest.TestCase):
         self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["error", "completed"])
         self.assertIn("可写范围之外", out[-1]["tasks"][1]["refusals"][0])
         self.assertFalse(target.exists())
-        # workspace-write 的 delegate_task 先批内授权一次。
-        self.assertEqual([name for name, _ in emitter.asked], ["delegate_task"])
+        # 有沙箱且默认 on-request 档下，delegate_task 直接派发不弹窗。
+        self.assertEqual([name for name, _ in emitter.asked], [])
 
     def test_subagents_have_no_approval_channel(self):
         """子任务没有审批通道：读一律放行；工作区内放行；越界写与危险命令直接拒绝。"""
@@ -515,9 +519,8 @@ class DelegationTest(unittest.TestCase):
             emitter = Emitter(True)
             out = self.run_main(self.main([register(spec), delegate(name)], models, mode), emitter=emitter)
             self.assertEqual([row["status"] for row in out[-1]["tasks"]], ["completed"], out[-1])
-            # 只有 workspace-write 的委派批需要用户授权一次。
-            self.assertEqual([name for name, _ in emitter.asked],
-                             ["delegate_task"] if mode == "workspace-write" else [])
+            # 有沙箱且默认 on-request 档下，委派批直接派发不弹窗。
+            self.assertEqual([name for name, _ in emitter.asked], [])
             # 子代理实际收到的工具结果：放行的动作必须真的执行了，而不是工具不存在或报错。
             results = [str(m.content) for m in model.invocations[-1]["messages"] if m.role == "tool"]
             self.assertEqual(len(results), len(calls), results)

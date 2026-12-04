@@ -11,10 +11,10 @@
 | 层 | 由谁实现 | 本项目的落点 |
 |---|---|---|
 | Provider | Agno `models/` | 只提供渠道与模型元数据（`context_window`、`api` 协议名）；`model` 模块构造实例 |
-| Tools | Agno + 本项目工具 | `tools` 模块实现工具本体；`boundary` 决定哪些工具可见 |
+| Tools | Agno + 本项目工具 | `tools` 模块按统一工具面装配全部内置工具；命令经 `sandbox` 执行 OS 级写隔离，文件工具进程内消费 `boundary.SandboxPolicy` |
 | AgentLoop | Agno `Agent` | 主 Agent 负责对话与按需调用工具；aaa 不另建循环 |
 | Context | Agno compaction / offload | `context` 持有主会话的历史轮数与压缩参数；`memory` 提供记忆引擎 |
-| Boundary | Agno HITL / hooks | `boundary` 声明确认与判定规则（哪些工具挂确认暂停、拦截判定 `judge`、什么算同一次批准）；`cli` 在暂停处判定并询问、记忆签名与非交互拒绝 |
+| Boundary | Agno HITL / hooks | `boundary` 声明正交的 `SandboxPolicy` 与 `ApprovalPolicy`、危险命令清单与三态判定 `judge`；`cli` 在暂停处判定并询问、发单次覆盖令牌与非交互拒绝 |
 | Usage | 本项目账本 | `usage` 只读 Agno 的 metrics，把 `(渠道, 模型)` 的 token 与金额写进独立 `usage.db`；不介入任何执行点 |
 
 Agno 拥有全部**执行点**：消息拼装、工具循环、压缩触发、会话写入。本项目只在**装配点**（构造参数、工具、run 级钩子、事件）与**数据**（数据库、文件系统）上扩展。具体禁止：不覆写 `Model.response` / `response_stream`，不修改 `Agent` 内部实现，不自建循环；装配点表达不了的能力宁可不做，不侵入执行点。
@@ -33,8 +33,9 @@ src/aaa/
 ├── model/       # 模型身份与构造：provider 值对象 + catalog 解析
 ├── runtime/     # Agent 装配与进程日志
 ├── context/     # 上下文参数（压缩阈值、保留尾轮数、摘要预算）
-├── boundary/    # 权限策略：模式→能力清单、确认规则、文件根（不装配工具）
-├── tools/       # 工具域与装配：builtin/（文件、检索、进程、待办）
+├── boundary/    # 权限策略：正交的 SandboxPolicy / ApprovalPolicy、危险清单与三态 judge；不执行、不装配工具
+├── sandbox/     # OS 级子进程写隔离：macOS Seatbelt / Linux bwrap / Windows 占位，严格 fail closed
+├── tools/       # 统一内置工具面：builtin/（文件、检索、受管进程、PowerShell、待办、搜索）
 ├── memory/      # 外置记忆协议、插件发现、召回/观察/工具；内置记忆只读投影
 ├── knowledge/   # 知识库：内置 Agno Knowledge（LanceDB + 兼容嵌入端点）与外置检索协议
 ├── usage/       # 用量与花费：读 Agno metrics，写独立账本 usage.db
@@ -47,18 +48,20 @@ src/miniviking/  # 随 aaa 分发的外置记忆引擎：文件树事实源 + SQ
 依赖方向单向，下层不 import 上层：
 
 ```text
-cli     → runtime, model, boundary, config, context, sessions, usage, memory, knowledge
-runtime → model, boundary, config, context, tools, memory, knowledge
+cli     → runtime, model, boundary, sandbox, config, context, sessions, usage, memory, knowledge
+runtime → model, boundary, sandbox, config, context, tools, memory, knowledge
 sessions→ model, config
 usage   → config, model
 config  → model, boundary
 memory  → config.paths
 knowledge → config.paths
-model / context / boundary / tools → 本包内无依赖
+model / context / boundary → 本包内无依赖
+tools → sandbox, boundary
+sandbox → boundary
 todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用）
 ```
 
-`boundary` 与 `tools` 互不 import：前者声明能力和隔离，后者按能力名装配；两者由 `runtime.tools_for_mode` 合并。`memory` 定义外置记忆协议、发现与召回/观察宿主。应用启动时选定记忆引擎，外置实例由应用持有，执行体装配和 `/memory` 复用，不向插件传入 Agno 对象。`miniviking` 是与 `aaa` 并列、同一 wheel 分发的外置引擎：只 import `aaa.memory` 的公开协议，`aaa` 核心不 import 它；经 `aaa.memory_engines` 入口点接入。`knowledge` 与 `memory` 按数据来源与权威分立：记忆是对话中涌现、被动召回的事实；知识是用户语料、只能主动检索并带出处。内置知识库直接装配 Agno `Knowledge`（向量库与嵌入端点均可切换），外置引擎由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，不建立轮前注入通路。`usage` 只读 Agno db 与 metrics、只写独立 `usage.db`，不参与执行路径。
+`sandbox` 与 `boundary` 分立不合并：`sandbox` 只负责 OS 级子进程写隔离并消费 `boundary.SandboxPolicy`，不感知配置、审批、工具装配与 Plan 模式；`tools` 经 `sandbox` 执行命令并在进程内消费 `boundary.SandboxPolicy` 与单次覆盖令牌校验文件写入。`memory` 定义外置记忆协议、发现与召回/观察宿主。应用启动时选定记忆引擎，外置实例由应用持有，执行体装配和 `/memory` 复用，不向插件传入 Agno 对象。`miniviking` 是与 `aaa` 并列、同一 wheel 分发的外置引擎：只 import `aaa.memory` 的公开协议，`aaa` 核心不 import 它；经 `aaa.memory_engines` 入口点接入。`knowledge` 与 `memory` 按数据来源与权威分立：记忆是对话中涌现、被动召回的事实；知识是用户语料、只能主动检索并带出处。内置知识库直接装配 Agno `Knowledge`（向量库与嵌入端点均可切换），外置引擎由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，不建立轮前注入通路。`usage` 只读 Agno db 与 metrics、只写独立 `usage.db`，不参与执行路径。
 
 模型构造入口是 `model.catalog.build`；主 Agent 构造入口是 `runtime.agent.build_agent`。主 Agent 接入当前记忆引擎：内置使用 Agno 原生 `MemoryManager`，外置不启用内置记忆。默认关闭；外置加载失败也以关闭启动。
 
@@ -86,11 +89,11 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 运行错误沿用 Agno 事件的 `error_type` / `error_id`，配置与插件错误用异常类名；不新建码表。标识只进日志与 `--mode json`（`error` 事件和末行 `result`），属诊断字段，不承诺跨 Agno 版本稳定；界面按标识显示中文结论。启动阶段的致命错误在 json 模式下同样输出一行 `error`，然后以退出码 2 结束。
 
-工具失败一律变成 `Error: …` 文本回填给模型，不抛穿进程；非交互模式下需要用户确认的动作一律拒绝。`workspace-write` 只拦两类动作：命中危险清单的命令，以及改动可写范围（工作区、`/tmp`、系统临时目录）之外的文件；其余动作直接执行。判定规则在 `boundary.judge`，询问在 `cli`，规格见 `docs/permissions-design.md`。外置记忆引擎自行声明哪些工具需要确认。
+工具失败一律变成 `Error: …` 文本回填给模型，不抛穿进程；非交互模式与后台委派子代理固定落入 `ApprovalPolicy=never`（彻底静默·越界硬拒）。调用前统一经 `boundary.judge` 按 `SandboxPolicy` × `ApprovalPolicy` 双轴判定。外置记忆与知识库引擎为受信任进程内插件，自行声明工具确认规则。
 
 **隔离能力**
 
-文件工具、`grep` 与 `find` 共用同一套排除路径（环境与密钥文件、私钥、凭据目录、依赖与构建目录等），任何档都生效。`read-only` 的文件根是启动目录，其余两档是整个文件系统；`workspace-write` 下工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需要确认。相对路径按启动目录解析。`shell` 的工作目录是启动目录，不解析命令去判断它是否越界。这是审批制近似，不是 OS 级隔离：排除路径只约束文件工具，命令不受其约束。
+命令与子进程在受限模式（`read-only` / `workspace-write`）下经 `sandbox` 执行 **OS 级文件写硬隔离**（首版已实现 macOS Seatbelt 与 Linux `bubblewrap`；Windows OS 沙箱列为后置专项，显式上报不可用并由外层降级为逐条确认或硬拒）。内置文件工具留在进程内消费同一份 `SandboxPolicy` 按 `realpath` 强校验写入，并取消 `.env*`/`*.pem`/`.ssh` 等敏感读排除以与命令读语义统一（`grep`/`find` 仅保留大目录剪枝）。OS 沙箱专注文件写隔离，读与网络不在沙箱层拦截；完整机制见 [`sandbox-design.md`](sandbox-design.md) 与 [`src/aaa/sandbox/DESIGN.md`](../src/aaa/sandbox/DESIGN.md)。
 
 **数据位置与生命周期**
 
@@ -134,6 +137,6 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 ## 七、待定
 
 - 记忆引擎生态：巩固、导出导入、异步队列、参考引擎与多租户尚未实现。
-- 沙箱（OS 级隔离）：本期不做；接入点是 `boundary.Isolation` 的声明与可替换的 `PolicySource`。
+- **Windows OS 级沙箱（后置专项）**：macOS Seatbelt 与 Linux `bwrap` 已落地，Windows OS 沙箱（Restricted Token + 目录 ACL + MIC）列为独立后置专项；当前 Windows 显式上报不可用并由外层降级承接。见 [`sandbox-design.md`](sandbox-design.md)。
 - **数据保留策略**：会话库只增不减；清理方式（TTL、按大小、手动命令）未定。后台任务状态在进程内，不涉及磁盘保留。
 - **配置键增改流程**：新增可调项是否必须先在 `config/DESIGN.md` 记录并评审，未定。

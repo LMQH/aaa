@@ -2,50 +2,35 @@
 
 ## 边界与目标
 
-权限与边界声明。把「模型能做什么」表达成能力名集合，把「隔离到哪」表达成 `Isolation(file_root, command_cwd)`，再交给 `runtime.tools_for_mode` 合并、`tools.assemble` 装配。审批的**规则**在本模块（哪些工具需确认、什么算同一次批准），审批的**交互**在 `cli`。本模块不装配工具、不读配置、不认识具体实现。
+权限策略与调用前双轴判定。声明两条正交轴——权限约束轴（`SandboxPolicy`）与交互偏好轴（`ApprovalPolicy`），维护危险命令清单与调用前统一判定 `judge`，提供单次审批覆盖令牌（`approved_overrides`）与外部/扩展工具只读元数据表（`set_tool_meta` / `get_tool_meta`）。审批的**规则**在本模块，审批的**交互**在 `cli`，OS 级子进程隔离在 `sandbox`。本模块不装配工具、不读配置、不执行子进程。
 
 ## 拥有者与不变量
 
-- 模式是封闭三档：`read-only`（默认）、`workspace-write`、`danger-full-access`；`MODES` 是唯一来源，`cli/args` 的 `--permission` 与 `/mode` 都从它取值。
-- 能力名（`read` / `list` / `grep` / `find` / `write` / `edit` / `move` / `delete` / `shell` / `powershell` / `web_search`）的词汇与实现归 `tools`；本模块只做「模式 → 能力」授权。
-- `read-only`：`read`/`list`/`grep`/`find`，没有写与命令。
-- `workspace-write`：再加 `write`/`edit`/`move`/`shell`/`powershell`；写类与命令类先挂确认暂停，由宿主在暂停处逐调用判定（见「拦截规则」），其余自动放行。
-- `danger-full-access`：再加 `delete`；命令类仍先暂停，只为拦下危险命令，其余动作不拦。
-- 文件根：`read-only` 是 cwd，其余两档是文件系统锚点（POSIX 的 `/`、Windows 的盘符根）；能不能写由判定决定。
-- 命令工作目录与相对路径的解析起点三档都是启动目录（`Isolation.command_cwd`，由 `runtime.tools_for_mode` 交给工具装配）；根只决定文件工具能触达的范围。
-- 默认模式来自配置 `boundary.default_mode`（`restart` 生效）；模块内不保留默认模式常量。
-- 提示词描述的能力由 `tool_names()` 从实际装配结果展开，不手写工具清单。
+- **权限约束轴（`SandboxMode`）**：封闭三档——`read-only`（默认）、`workspace-write`、`danger-full-access`；`MODES` 是唯一来源，`cli/args` 的 `--permission`、`/mode` 与 `config.settings` 的 `boundary.default_mode` 均取自它。
+- **交互偏好轴（`ApprovalPolicy`）**：封闭三档——`hitl`、`on-request`（交互默认）、`never`（非交互与后台委派子代理强制落此档）；`APPROVAL_POLICIES` 是唯一来源，`cli/args` 的 `--approval`、`/approval` 与 `config.settings` 的 `boundary.default_approval` 均取自它。
+  - **铁律**：静默绝不扩权。`never` 档只抑制人工弹窗，凡需拦截的越界、危险、提权、未声明只读外部工具或无沙箱降级命令一律返回 `deny`。
+- **`SandboxPolicy`（不可变值对象）**：
+  - `read-only`：`writable_roots = ()`，禁止一切文件写。
+  - `workspace-write`：`writable_roots` 为工作区 + `/tmp` + `$TMPDIR`（`realpath` 规范化去重）；`readonly_subpaths` 为工作区顶层 `.git`、`.agents`、`.aws`、`.aaa`。
+  - `danger-full-access`：文件写不受沙箱限制（命令不套 OS 沙箱），危险命令清单仍生效。
+  - `narrow_sandbox_policy(parent, requested_mode)` 只允许保持或单向收窄（`danger-full-access` → `workspace-write` → `read-only`），尝试放宽抛 `ValueError`。
+- **三态调用前判定 `judge`**：返回 `(allow | confirm | deny, reason)`：
+  - `ALWAYS_ASK_TOOLS`（`create_plugin`、`create_skill`）或 `always_ask=True`：`never` 返回 `deny`，其余返回 `confirm`（不可进「本会话总是允许」缓存）。
+  - 读类内置工具（`read_file`、`list_files`、`grep`、`find`）与任务清单/只读辅助工具：一律 `allow`。
+  - 写类内置工具（`write_file`、`edit_file`、`move_file`、`delete_file`）：先用 `SandboxPolicy.can_write` 校验全部目标路径——任一越界则 `never` 返回 `deny`、其余返回 `confirm`；均在可写范围内时 `hitl` 返回 `confirm`、其余 `allow`。
+  - 命令类工具（`run_shell_command`、`run_powershell`）：依次检查危险命令清单（全模式含 `danger-full-access`）、显式提权标记（`escalate=True`）、受限模式下的无沙箱降级（`sandbox_available == False`）——命中任一则 `never` 返回 `deny`、其余返回 `confirm`；其余正常命令在 `hitl` 返回 `confirm`、其余 `allow`。
+  - `delegate_task`：`hitl` 返回 `confirm`；`never` 返回 `allow`（后台子代理自身强制落 `never` 且单向收窄，降级时由子代理侧拒跑命令，不误伤纯只读/进程内文件受控子代理）；`on-request` 仅在受限模式且无沙箱降级时返回 `confirm`，否则 `allow`。
+  - 外部工具（MCP 与 Python 扩展）：`danger-full-access` 下 `hitl` 返回 `confirm`、其余 `allow`；受限模式下显式声明 `read_only=True` 返回 `allow`，未声明或为 `False` 时 `never` 返回 `deny`、其余 `confirm`。
+- **单次审批覆盖令牌**：`cli/run.py` 批准某次越界写、提权命令或无沙箱降级命令后，经 `grant_override(override_key(...))` 写入线程/上下文局部 `ContextVar`；工具层执行前经 `consume_override(...)` 一次性消费，用完即失效，防止模型绕过审批直接传 `escalate=True` 或越界写盘。
+- **危险命令清单（`dangerous_command.py`）**：POSIX 上实质规则为 `rm` 带 force 选项，支持穿透 `sudo`/`env`/`trap` 与 `sh`/`bash`/`zsh -c` 脚本字面解析；Windows 另含强制删除类与拉起外部程序类。清单只用于发现危险，不用于证明安全。
 
 ## 对外接口
 
-- `resolve_policy(mode, base=None) -> ModePolicy`：完整声明（能力、确认名单、隔离范围），是默认实现。
-- `PolicySource = Callable[[str, Path], ModePolicy]`：替换点；沙箱或插件给出自己的实现，工具与运行时都不用改。
-- `Isolation(file_root, command_cwd)`：只描述隔离范围，不描述执行方式。
-- `capabilities(mode)`、`confirm_tools(mode)`、`root(mode)`、`isolation(mode)`：薄访问器。
-- `signature(tool_name, args) -> str`：审批签名键（工具名 + 键序无关的参数），决定「什么算同一次批准」。
-- `judge(name, args, base, mode) -> (判定, 理由)`、`can_write(target, base)`、`writable_roots(base)`：拦截规则的判定，见「拦截规则」。
-- `MODES`：模式名单的唯一来源，`config.settings` 的 `boundary.default_mode` 可选项也取自它。
-- 调用方是 `runtime.tools_for_mode`：它把能力集合、根、确认工具名与数值上限交给 `tools.assemble.build_tools`。
+- 常量：`MODES`、`MODE_READ`、`MODE_WRITE`、`MODE_FULL`、`APPROVAL_POLICIES`、`APPROVAL_HITL`、`APPROVAL_ON_REQUEST`、`APPROVAL_NEVER`、`JUDGE_ALLOW`、`JUDGE_CONFIRM`、`JUDGE_DENY`、`READ_TOOLS`、`WRITE_TOOLS`、`SHELL_TOOLS`、`JUDGED_TOOLS`、`ALWAYS_ASK_TOOLS`、`READONLY_SUBDIRS`。
+- 策略构造与判定：`SandboxPolicy`、`sandbox_policy(mode, base=None)`、`narrow_sandbox_policy(parent, requested_mode, base=None)`、`writable_roots(base)`、`can_write(target, base)`、`judge(...)`。
+- 覆盖令牌与元数据：`override_key(name, args, base)`、`approved_overrides`、`grant_override(key)`、`consume_override(key)`、`set_tool_meta(fn, *, read_only=None, always_ask=False)`、`get_tool_meta(fn)`、`signature(tool_name, args)`。
+- 危险命令识别：`dangerous_command(argv)`、`dangerous_powershell_script(script)`、`set_powershell_executable(exe)`。
 
 ## 已知例外
 
-使用内置记忆时，Agno 注册 `update_user_memory`，不经过 aaa 的工具能力清单；使用外置或关闭时不注册该工具。外置记忆插件为受信任的进程内代码；其声明的工具按下一段走 aaa 的确认路径，不注册 Agno 原生记忆工具。
-
-外置引擎声明哪些工具需要确认，不由全局权限清单或拦截判定推断。显式请求确认的工具经 Agno HITL 进入现有确认流程，可复用已批准签名；非交互模式默认拒绝。不承诺沙箱。
-
-## 拦截规则
-
-规格见 `docs/permissions-design.md`。原则：只拦两类动作——危险动作、改动可写范围之外；其余一律放行，不询问。
-
-- 参与判定的工具是写类（`write_file`/`edit_file`/`move_file`/`delete_file`）与命令类（`run_shell_command`/`run_powershell`），合称 `JUDGED_TOOLS`。它们在主会话里都先挂 Agno 确认暂停，宿主在暂停处逐调用 `judge`：放行的直接续跑，需要拦截的问用户。工具层没有审批通道。
-- `judge` 是纯规则层，返回 `allow` 或 `confirm`：
-  - 读类工具一律放行，不参与判定。
-  - 写类：所有目标路径都可直接写入才放行。可直接写入 = 落在可写范围内（工作区、`/tmp`、系统临时目录），且不是工作区顶层的只读子目录（`.git`、`.agents`、`.aws`）。`danger-full-access` 下写类不拦。
-  - 命令类：命中危险清单才拦。`run_shell_command` 以 argv 判定，`run_powershell` 以脚本判定；解析不了的不触发。解析 PowerShell 脚本用的是宿主装配的那个可执行文件（`pwsh` 或 `powershell`，由 `runtime` 装配时告知），本机没有就不解析。
-  - 没有判定规则的工具按需要拦截处理。
-- 危险清单（`dangerous_command.py`）：POSIX 上只有 `rm` 带 force 选项一条实质规则，`sudo`、`env`、`trap` 与脚本解释器只用于穿透包装；Windows 另有一份（强制删除类与拉起外部程序类）。`sh`、`bash`、`zsh`（含按路径调用）带 `-c` 时——`-c` 可以合并进短选项、前后可以有别的选项、脚本之后可以带参数——第一个非选项参数按脚本解析，对其中的字面命令递归判定；`--` 之后的 `-c`、作为别的选项取值的 `-c`、执行脚本文件的调用都不算。清单只用来发现危险，不用来证明安全。
-- 需要拦截的动作每次都问，只给批准或中止，不进审批缓存，也没有「本会话总是允许」。`danger-full-access` 不问：危险命令直接拒绝，理由回填给模型，本轮继续。
-- 排除规则（环境与密钥文件、私钥、凭据目录等）不属于判定，由工具层执行；`workspace-write` 与 `danger-full-access` 的唯一例外是工作区顶层的只读子目录可读（`runtime` 把 `READONLY_SUBDIRS` 交给工具装配，两档都走放开根的分支）。
-- 强度如实表述：不解析命令去判断它是否越界，判定不是沙箱；排除规则只约束文件工具，命令（如 `cat .env`）不受其约束。对外不宣称 OS 级隔离。
-
-
+- 内置记忆启用时 Agno 内部注册 `update_user_memory`；外置记忆与知识库插件为受信任进程内代码，其工具确认规则由引擎自行声明，不承诺 OS 沙箱。

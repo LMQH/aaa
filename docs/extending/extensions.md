@@ -53,7 +53,7 @@ def activate(ctx):
 ```python
 def activate(ctx):
     ctx.register_tool(
-        my_tool, name="lookup", capability="read", confirm="always",
+        my_tool, name="lookup", confirm="mode", read_only=True,
     )
 
 def my_tool(query: str) -> str:
@@ -61,9 +61,9 @@ def my_tool(query: str) -> str:
     return "..."
 ```
 
-- 工具名固定为 `ext_<扩展名>_<name>`；前缀只用于识别来源，不设独立审批门。带确认标记的调用一律询问，用户可在审批时选「本会话总是允许」按工具名放行。
-- `capability`：填 boundary 能力名（`read`/`write`/`shell`…）则跟随该能力在各权限模式的存在性；自定义名（建议 `ext/<扩展名>/<工具>`）默认 `workspace-write` 以上可得，`read_safe=True` 才全模式可得。
-- `confirm`：`always` 在任何模式下每次询问；`mode` 只在 `workspace-write` 询问（read-only 与 danger-full-access 不问）。两者都可选「本会话总是允许」。
+- 工具名固定为 `ext_<扩展名>_<name>`；所有扩展工具在全部权限模式下统一装配，调用期由 `boundary.judge` 按双轴策略（`SandboxPolicy` × `ApprovalPolicy`）判定。
+- `read_only`：为 `True` 表示工具显式声明只读，受限模式（`read-only` / `workspace-write`）下直接放行；默认 `False`，受限模式下按交互偏好轴走审批（`never` 档直接拒绝）。
+- `confirm`：`always`（默认）在任何模式下每次询问（`never` 档拒绝）；`mode` 在 `danger-full-access` 下随交互偏好轴（`hitl` 询问，其余放行），受限模式下依 `read_only` 判定。
 
 ## 事件
 

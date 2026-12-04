@@ -1,4 +1,4 @@
-文件与检索工具会拒绝被排除的路径（环境与密钥文件、私钥、凭据目录、依赖与构建目录等），返回 `Error: …`；`read-only` 下还拒绝启动目录之外的路径。`find` 与 `grep` 遵守同一套排除规则。
+文件与检索工具读取不限位置，不屏蔽 `.env` 等配置文件；`find` 与 `grep` 遍历目录时会自动剪枝大目录与构建产物（如 `.git`、`node_modules`、`.venv`、`dist`、`build`）。写入、编辑、移动与删除受当前沙箱写策略约束，越界改动需经审批或返回 `Error: …`。
 
 - `read_file`：读文件，输出带行号。文件过大时用 `start_line` / `end_line` 分段读，或先用 `grep` 定位再读对应的行段。
 - `list_files`：列目录；`recursive=true` 按目录树列出，`pattern` 按文件名过滤。

@@ -171,10 +171,11 @@ class ReadOnlyModeTest(unittest.TestCase):
         self.assertIn("<skillpack>", readonly.get_system_prompt_snippet())
         self.assertIn("lark-a", readonly.get_system_prompt_snippet())
 
-    def test_write_mode_keeps_script_tool(self) -> None:
+    def test_all_modes_drop_native_script_tool(self) -> None:
         skills, _ = plugins.build_skills([(self.root, "user")])
-        kept = skills_for_mode(skills, "workspace-write")
-        self.assertIn("get_skill_script", [t.name for t in kept.get_tools()])
+        for mode in ("read-only", "workspace-write", "danger-full-access"):
+            gated = skills_for_mode(skills, mode)
+            self.assertNotIn("get_skill_script", [t.name for t in gated.get_tools()], mode)
 
 
 class TrustFingerprintTest(unittest.TestCase):

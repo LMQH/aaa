@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 import questionary
@@ -17,10 +18,20 @@ from agno.run import agent as agent_events
 
 from ..boundary.policy import (
     ALWAYS_ASK_TOOLS,
+    APPROVAL_NEVER,
+    APPROVAL_ON_REQUEST,
     JUDGE_ALLOW,
+    JUDGE_DENY,
     JUDGED_TOOLS,
     MODE_FULL,
+    MODE_READ,
+    SHELL_TOOLS,
+    SandboxPolicy,
+    approved_overrides,
+    get_tool_meta,
+    grant_override,
     judge,
+    override_key,
     signature,
 )
 from ..extensions import emit_run_failed
@@ -252,19 +263,40 @@ def _describer_for(agent: Agent, name: str):
     return None
 
 
+def _tool_meta_for(agent: Agent, name: str) -> tuple[Optional[bool], bool]:
+    """从装配好的工具读取只读/必问元数据（MCP `readOnlyHint` 与扩展声明）。"""
+    for tool in getattr(agent, "tools", None) or ():
+        candidates = (
+            list(tool.functions.values()) + list(getattr(tool, "async_functions", {}).values())
+            if hasattr(tool, "functions")
+            else [tool]
+        )
+        for fn in candidates:
+            if getattr(fn, "name", None) == name:
+                return get_tool_meta(fn)
+    return None, False
+
+
 def approve_requirements(
     requirements, approved: Set[str], emitter, judge_base=None, judge_mode=None,
     confirm_detail: bool = False, memory: Optional[MemoryHost] = None,
     tool_allows: Optional[Set[str]] = None, delegate_describer=None,
+    *,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
+    sandbox_policy_obj: Optional[SandboxPolicy] = None,
+    tool_meta_lookup=None,
+    abort_on_deny: Optional[bool] = None,
 ) -> Optional[str]:
     """逐个处理暂停的要求；本轮因用户拒绝而中止时返回说明，否则返回 None。
 
-    写类与命令类工具先按 `boundary.judge` 判定：不需要拦截的自动放行；需要拦截的
-    每次都问用户，只给批准或中止，不提供「本会话总是允许」，也不写审批缓存。
-    `danger-full-access` 不询问：危险命令直接拒绝，理由回填给模型，本轮继续。
-    委派批次按概览/详情两档展示后整批授权；安装类工具（create_plugin/create_skill）
-    任何模式必问；外置记忆工具由引擎声明确认；其余确认标记照常询问。
+    按权限轴（`SandboxPolicy`）× 交互偏好轴（`ApprovalPolicy`）正交判定：
+    - `allow`：自动放行；
+    - `deny`：交互 `never` 档直接拒绝并回填模型不中止，非交互按退出码 130 中止；
+    - `confirm`：询问用户，批准后对越界写/提权/降级命令颁发单次覆盖令牌。
     """
+    non_interactive = isinstance(emitter, (PlainEmitter, JsonEmitter))
+    should_abort_on_deny = non_interactive if abort_on_deny is None else bool(abort_on_deny)
 
     def ask(name, args, description=None, allow_always=True, mandatory=False) -> bool:
         choice = emitter.ask_approval(
@@ -276,12 +308,17 @@ def approve_requirements(
             tool_allows.add(name)
         return True
 
+    def record_deny(name, args, reason: str) -> None:
+        if isinstance(emitter, PlainEmitter):
+            logger.warning("非交互模式无法确认工具 %s，已拒绝（%s）", name, reason)
+        elif isinstance(emitter, JsonEmitter):
+            emitter.ask_approval(name, args, description=f"{name}：{reason}", allow_always=False, mandatory=True)
+
     aborted = None
+    effective_base = Path(judge_base) if judge_base is not None else Path.cwd()
 
     for requirement in requirements:
         tool = getattr(requirement, "tool_execution", None)
-        # Agno 会把本 run 里已决议的要求再次带进后续暂停事件；已批准或已拒绝的
-        # 要求不能再问一遍，否则用户会被重复询问已经处理过的批次。
         if (getattr(requirement, "confirmation", None) is not None
                 or getattr(tool, "confirmed", None) is not None):
             continue
@@ -290,7 +327,6 @@ def approve_requirements(
         key = signature(name, args)
 
         def settle(approved_flag: bool, reason: str = "用户拒绝") -> bool:
-            """确认或拒绝；Agno 对已决议要求的重复决议会抛错，/redo 重放旧要求时跳过。"""
             try:
                 if approved_flag:
                     requirement.confirm()
@@ -302,39 +338,45 @@ def approve_requirements(
                 return False
 
         if aborted:
-            # 本轮已因用户拒绝而中止，同批其余要求一并拒绝。
             settle(False)
             continue
         if name == SAVE_TOOL:
             grants = save_approvals.get()
-            if grants is not None and emitter.ask_approval(name, args):
+            if grants is not None and approval != APPROVAL_NEVER and emitter.ask_approval(name, args):
                 if settle(True):
-                    # 同一批出现多个相同保存要求时按批准次数逐次消费。
                     grants[key] = grants.get(key, 0) + 1
             else:
                 settle(False)
             continue
+        def deny_req(reason: str) -> None:
+            nonlocal aborted
+            record_deny(name, args, reason)
+            settle(False, reason)
+            if should_abort_on_deny:
+                aborted = aborted or f"{name}：{reason}"
+
         if name == DELEGATE_TOOL:
-            # 批内授权：概览/详情两档展示后整批放行；拒绝则整批不执行。
+            verdict, reason = judge(
+                name, args, effective_base, judge_mode or MODE_READ,
+                approval=approval, sandbox_available=sandbox_available, policy=sandbox_policy_obj,
+            )
+            if verdict == JUDGE_ALLOW:
+                settle(True)
+                continue
+            if verdict == JUDGE_DENY:
+                deny_req(reason or "策略拒绝")
+                continue
             description = delegate_describer(args, confirm_detail) if delegate_describer else None
             if ask(name, args, description=description, allow_always=False):
-                approved.add(key)
                 settle(True)
             else:
                 settle(False)
             continue
-        if key in approved and not (judge_mode is not None and name in JUDGED_TOOLS):
-            settle(True)
-            continue
-        if tool_allows is not None and name in tool_allows:
-            approved.add(key)
-            settle(True)
-            continue
         if name in ALWAYS_ASK_TOOLS:
-            # 安装类工具（改用户配置、装的是后续会话执行的代码）：
-            # 任何模式必问；用户可选「本会话总是允许」按工具名放行。
-            if ask(name, args):
-                approved.add(key)
+            if approval == APPROVAL_NEVER:
+                deny_req("修改用户配置或安装可执行扩展")
+                continue
+            if ask(name, args, allow_always=False, mandatory=True):
                 settle(True)
             else:
                 settle(False)
@@ -345,30 +387,62 @@ def approve_requirements(
             else MemoryHost.registered_confirm_names()
         )
         if name in confirm_names:
-            # 引擎显式请求确认；宿主实例漏传时按注册表兜底。
+            if approval == APPROVAL_NEVER:
+                deny_req("外置记忆工具需要确认")
+                continue
+            if approval == APPROVAL_ON_REQUEST and (key in approved or (tool_allows is not None and name in tool_allows)):
+                settle(True)
+                continue
             if ask(name, args):
                 approved.add(key)
                 settle(True)
             else:
                 settle(False)
             continue
-        if judge_mode is not None and name in JUDGED_TOOLS:
-            verdict, reason = judge(name, args, judge_base, judge_mode)
-            if verdict == JUDGE_ALLOW:
-                settle(True)
+        if judge_mode is not None:
+            read_only_tool, always_ask = tool_meta_lookup(name) if tool_meta_lookup else (None, False)
+            if name in JUDGED_TOOLS or read_only_tool is not None or always_ask or name.startswith("mcp_"):
+                verdict, reason = judge(
+                    name, args, effective_base, judge_mode,
+                    approval=approval,
+                    sandbox_available=sandbox_available,
+                    policy=sandbox_policy_obj,
+                    read_only_tool=read_only_tool,
+                    always_ask=always_ask,
+                )
+                if verdict == JUDGE_ALLOW:
+                    settle(True)
+                    continue
+                if verdict == JUDGE_DENY:
+                    deny_req(reason or "策略拒绝")
+                    continue
+                desc = f"{name}：{reason}"
+                if name in SHELL_TOOLS and isinstance(args, dict) and args.get("escalate"):
+                    desc = f"{name}（提权 · 本次将在沙箱外执行）：{reason}"
+                elif name in SHELL_TOOLS and judge_mode != MODE_FULL and not sandbox_available:
+                    desc = f"{name}（无沙箱降级 · 本次将直接运行）：{reason}"
+                if ask(name, args, description=desc, allow_always=False, mandatory=True):
+                    if name in JUDGED_TOOLS:
+                        grant_override(override_key(name, args, effective_base))
+                    settle(True)
+                else:
+                    settle(False)
+                    aborted = aborted or f"{name}：{reason}"
                 continue
-            if judge_mode == MODE_FULL:
-                # 完全访问不询问：危险命令直接拒绝，理由回填给模型，本轮继续。
-                settle(False, reason)
-                continue
-            if ask(name, args, description=f"{name}：{reason}", allow_always=False, mandatory=True):
-                settle(True)
-            else:
-                settle(False)
-                aborted = aborted or f"{name}：{reason}"
+        if approval == APPROVAL_NEVER:
+            deny_req("需要用户确认")
             continue
-        if ask(name, args):
-            approved.add(key)
+        if approval == APPROVAL_ON_REQUEST:
+            if key in approved:
+                settle(True)
+                continue
+            if tool_allows is not None and name in tool_allows:
+                approved.add(key)
+                settle(True)
+                continue
+        if ask(name, args, allow_always=(approval == APPROVAL_ON_REQUEST)):
+            if approval == APPROVAL_ON_REQUEST:
+                approved.add(key)
             settle(True)
         else:
             settle(False)
@@ -392,15 +466,11 @@ def stream_run(
     tool_allows: Optional[Set[str]] = None,
     delegation_results: Optional[list[dict]] = None,
     background_wake: bool = False,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
+    sandbox_policy_obj: Optional[SandboxPolicy] = None,
 ) -> Dict:
-    """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。
-
-    `user_id` 决定记忆归属；不传时 Agno 落到 `"default"`。
-    `judge_base` / `judge_mode` 是拦截判定的相对路径起点与当前模式（写类与命令类工具
-    在暂停处逐调用判定）；`confirm_detail` 切换委派确认的概览/详情两档。
-    `channel` 写进 run metadata，供用量账本按 (渠道, 模型) 计价——Agno 自己只记
-    provider 类名，无法区分同一模型的多个渠道。
-    """
+    """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。"""
     render = emitter or HumanEmitter()
     approved = approved if approved is not None else set()
     metadata = {"channel": channel} if channel else {}
@@ -424,6 +494,9 @@ def stream_run(
         metadata=metadata,
         memory=memory,
         tool_allows=tool_allows,
+        approval=approval,
+        sandbox_available=sandbox_available,
+        sandbox_policy_obj=sandbox_policy_obj,
     )
 
 
@@ -463,6 +536,9 @@ def stream_continue(
     handle: Optional[Dict] = None,
     memory: Optional[MemoryHost] = None,
     tool_allows: Optional[Set[str]] = None,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
+    sandbox_policy_obj: Optional[SandboxPolicy] = None,
 ) -> Dict:
     """从某个既有 run 分叉/重生成：`/edit`（fork+新文本）与 `/redo`（regenerate）共用。
 
@@ -493,6 +569,9 @@ def stream_continue(
         metadata=metadata,
         memory=memory,
         tool_allows=tool_allows,
+        approval=approval,
+        sandbox_available=sandbox_available,
+        sandbox_policy_obj=sandbox_policy_obj,
     )
 
 
@@ -510,6 +589,9 @@ def _drain(
     metadata: Optional[Dict] = None,
     memory: Optional[MemoryHost] = None,
     tool_allows: Optional[Set[str]] = None,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
+    sandbox_policy_obj: Optional[SandboxPolicy] = None,
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
     tool_start: Dict[str, float] = {}
@@ -520,6 +602,7 @@ def _drain(
     completed = False
     retired_events: list = []  # 被替换下来的旧事件流，保持引用到本轮结束
     save_token = save_approvals.set({})
+    override_token = approved_overrides.set({})
 
     parent_token = parent_run_id.set(None)
     owner_token = batch_owner.set((user_id or "", session_id))
@@ -634,10 +717,16 @@ def _drain(
             retired_events.append(events)
 
             requirements = paused.requirements or []
-            aborted = approve_requirements(requirements, approved, render, judge_base=judge_base,
-                                           judge_mode=judge_mode, confirm_detail=confirm_detail,
-                                           memory=memory, tool_allows=tool_allows,
-                                           delegate_describer=_describer_for(agent, DELEGATE_TOOL))
+            aborted = approve_requirements(
+                requirements, approved, render, judge_base=judge_base,
+                judge_mode=judge_mode, confirm_detail=confirm_detail,
+                memory=memory, tool_allows=tool_allows,
+                delegate_describer=_describer_for(agent, DELEGATE_TOOL),
+                approval=approval,
+                sandbox_available=sandbox_available,
+                sandbox_policy_obj=sandbox_policy_obj,
+                tool_meta_lookup=lambda tool_name: _tool_meta_for(agent, tool_name),
+            )
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True
                 render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
@@ -686,6 +775,7 @@ def _drain(
         render.event("error", message=str(exc), error_type=error_type, error_id=error_id)
     finally:
         save_approvals.reset(save_token)
+        approved_overrides.reset(override_token)
         parent_run_id.reset(parent_token)
         batch_owner.reset(owner_token)
         if memory is not None and memory_run_token is not None:

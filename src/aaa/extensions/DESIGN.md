@@ -18,14 +18,13 @@ aaa 负责翻译到装配点（Agno 公开接口 + aaa 自有层）。Agno 升�
 
 - `protocol.py` — 扩展可见的全部接口：`ExtensionContext`（工具/事件/提示词块/面板/工具拦截挂载）、`Event`、冻结的事件目录（9 个）、`PanelSpec`/`PromptBlockSpec`/`RenderInfo`/`ToolSpec`/`ToolCall`/`ToolDecision`、`CURRENT_PROTOCOL_VERSION`。
 - `bus.py` — 事件总线：同步派发、异常隔离；同一扩展单会话累计 3 次 handler 异常 → 会话内挂起。发射永不向主循环抛异常。
-- `loader.py` — 发现（`extension.toml [extension] kind="python"`，同名先到先得）、导入（`extension.py` 的 `activate(ctx)`，`PROTOCOL_VERSION` 不得高于 aaa）、注册表（`tools_for(capabilities, mode)` 按模式装配并落确认规则；`render_blocks(mode, cap)`；`activate_panel`；`interceptors`）、`tool_guard`（守门钩子）、失败隔离（加载失败只禁用该扩展）。
+- `loader.py` — 发现（`extension.toml [extension] kind="python"`，同名先到先得）、导入（`extension.py` 的 `activate(ctx)`，`PROTOCOL_VERSION` 不得高于 aaa）、注册表（`tools_for(mode)` 按统一工具面装配并登记 `read_only`/`always_ask` 元数据，全模式挂暂停交双轴 `judge`；`render_blocks(mode, cap)`；`activate_panel`；`interceptors`）、`tool_guard`（守门钩子）、失败隔离（加载失败只禁用该扩展）。
 - `plugins.discover_extensions` — 五类扩展的统一发现入口（aaa 翻译层）：一次扫描 + 信任门控，宿主只消费结果。
 
 ## 关键约定
 
-- **工具命名与信任面**：注册工具名固定 `ext_<扩展名>_<工具名>`；`ext_` 与 `mcp_` 前缀只用于识别来源，不设独立外部门——确认标记按声明的确认规则落，带标记的调用一律询问；用户可在审批时选「本会话总是允许」按工具名放行（会话级、不落盘）。
-- **能力映射**：`capability` 填 boundary 既有能力名时跟随该能力的模式存在性；自定义能力默认 `workspace-write` 以上可得，`read_safe=True` 才全模式可得。
-- **确认规则**：`always` → `requires_confirmation=True`，任何模式下每次询问；`mode` → 只在 `workspace-write` 询问（read-only 与 danger-full-access 不问）。安装类工具（`create_plugin`/`create_skill`）改用户配置，任何模式下必问。
+- **工具命名与信任面**：注册工具名固定 `ext_<扩展名>_<工具名>`；`ext_` 与 `mcp_` 前缀只用于识别来源。全模式统一装配，不再按权限模式或能力名裁剪。
+- **只读声明与确认规则**：`register_tool(fn, *, name, confirm="always", read_only=False)`——`confirm="always"` 在任何模式下必问（`never` 档直接拒绝）；`confirm="mode"` 交由 `boundary.judge` 按双轴策略判定：受限模式下仅 `read_only=True` 直接放行，未声明只读按交互偏好轴走审批（`never` 档拒绝）；`danger-full-access` 下 `hitl` 询问、其余放行。安装类工具（`create_plugin`/`create_skill`）改用户配置，任何模式下必问且不可进「本会话总是允许」缓存。
 - **生效方式**：启动时发现、重启生效；`.disabled` 停用；`/plugin` 启停不变。
 - **MCP 启动命令**：`[mcp] command` 是声明式字符串。POSIX 交给 Agno 拆词；Windows 上按 Windows 规则拆好（保留反斜杠路径、去掉分段引号，拒绝 shell 元字符），以结构化 `server_params` 交给 Agno——Agno 的 `command=` 走 POSIX 拆词，会把 `C:\…` 拆坏。进程怎么起仍由 MCP SDK 决定（它自己把 `.cmd`/`.bat` 经 `cmd /c` 启动）。
 - **信任**：项目级编程扩展属于既有 `extensions` 信任类别（指纹含 `extension.py`），未信任不加载；用户级 `~/.aaa/extensions` 不问信任。
@@ -38,5 +37,5 @@ aaa 负责翻译到装配点（Agno 公开接口 + aaa 自有层）。Agno 升�
 ## 对外接口
 
 - `extensions.load_extensions(discover_python_extensions(dirs), registry)` — 宿主装配用。
-- `registry.tools_for(capabilities, mode)` / `runtime.skills_for_mode` 同层消费；`runtime.agent.build_agent(extensions=registry)` 接线。
+- `registry.tools_for(mode)` / `runtime.agent.build_agent(extensions=registry)` 接线。
 - 记忆引擎不进本协议（宿主级引擎，宪法记忆来源互斥）；MCP 插件维持 `extension.toml [mcp]` 通道，归一在阶段 2。

@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..boundary.policy import MODES
+from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
 from .paths import CONFIG_FILE, KNOWLEDGE_DATA_ROOT, MEMORY_DATA_ROOT
 
 # 生效方式：
@@ -25,6 +25,11 @@ APPLY_RESTART = "restart"
 def _modes() -> Tuple[str, ...]:
     """权限模式名单的唯一来源在 boundary。"""
     return tuple(MODES)
+
+
+def _approvals() -> Tuple[str, ...]:
+    """交互偏好名单的唯一来源在 boundary。"""
+    return tuple(APPROVAL_POLICIES)
 
 
 # 主题名单：cli.ui 的 PT_STYLES 必须与此一致（config 不 import cli）。
@@ -149,6 +154,9 @@ KEYS: Tuple[Key, ...] = (
         minimum=500),
     Key("boundary.default_mode", "read-only", "str", "新会话的默认权限模式",
         choices=_modes, apply=APPLY_RESTART),
+    Key("boundary.default_approval", APPROVAL_ON_REQUEST, "str",
+        "新会话的默认交互偏好（hitl / on-request / never）",
+        choices=_approvals, apply=APPLY_RESTART),
     Key("cli.confirm_detail", False, "bool",
         "委派批次确认弹窗展示详情档（默认概览：入口名、任务数、工具名与输入摘录）",
         apply=APPLY_IMMEDIATE),

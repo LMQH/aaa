@@ -1,9 +1,18 @@
 # HANDOFF
 
-- 更新日期：2026-11-30
+- 更新日期：2026-12-04
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
+
+## 当前主线：OS 沙箱与统一工具面（已实现，未提交）
+
+核心改造已落地主树并通过离线回归、macOS Seatbelt 真机走查、PTY 交互验证与双轴代码审查；完整机制见 `docs/sandbox-design.md` 与 `src/aaa/sandbox/DESIGN.md`：
+
+- **三维度正交**：权限约束轴（`SandboxPolicy`：三模式文件写硬隔离，读与网络不在沙箱层拦截）× 交互偏好轴（`ApprovalPolicy`：`hitl` / `on-request` / `never`，静默绝不扩权，支持 `--approval`、`/approval` 与 `boundary.default_approval`）× 协作模式（Plan 不删工具、不动沙箱）。
+- **执行与平台**：新增 `src/aaa/sandbox/`（`Sandbox` Protocol、`SeatbeltSandbox`、`BwrapSandbox`、`WindowsStubSandbox`、`_posix.py`）；命令/子进程受限模式经 OS 沙箱执行，内置文件工具留在进程内消费同一 `SandboxPolicy` 并取消敏感读排除。`sandbox` 层严格 fail closed，无沙箱时由 `boundary`/`cli` 显式展示降级提示并退回逐条审批（`never`/非交互/子代理硬拒）。
+- **工具、委派与退役**：三模式统一工具面已切换，命令支持两步显式提权（`denied` → `escalate=true` + `justification` 走调用前 HITL 单次放行）；危险命令全模式统一按交互偏好轴生效；Agno 原生绕沙箱技能脚本工具（`get_skill_script`）三档禁用；MCP 透传 `readOnlyHint`、Python 扩展用 `read_only` 声明只读；委派支持 `sandbox_mode` 单向收窄（Team 向成员传播）与子代理锁定 `never`；旧能力裁剪层（`resolve_policy`/`ModePolicy`/`Isolation`/`capabilities`/`tools_for_mode`）及扩展旧别名已彻底删除。
+- **待确认收尾**：临时规格与切片清单（`docs/plans/sandbox-spec.md` 与 `docs/plans/sandbox/01..08-*.md`）待 owner 确认后删除；Windows OS 沙箱按排期列为独立后置专项。
 
 ## 代码结构
 
@@ -13,14 +22,15 @@
 - `model/provider` — `Channel` / `ChannelModel` 值对象、`API_CLASSES`、模型构造。
 - `model/catalog` — 绑定 settings 的渠道目录：`require` / `scope` / `resolve` / `window` / `build` / `fallbacks`，以及按「声明 > 能力字典 > 默认值」解析窗口、最大输出、单价与能否看图。
 - `model/capabilities` — 模型能力字典：随包 models.dev 快照、`/models refresh` 写入的用户缓存、渠道到目录的三跳匹配与差异统计。
-- `runtime/agent` — `build_agent`、`tools_for_mode`、记忆与主 Agent 装配。
-- `runtime/prompt` 与 `runtime/prompts` — 内置中文指令：基础指令、权限模式说明与按工具裁剪的工具指引，`SYSTEM.md` / `APPEND_SYSTEM.md` 覆盖；技能索引由 Agno skills 原生注入。
+- `runtime/agent` — `build_agent`、`tools_for_policy`、记忆与主 Agent 装配。
+- `runtime/prompt` 与 `runtime/prompts` — 内置中文指令：基础指令、权限与交互策略块（`<permission_mode>` / `<approval_policy>` / `<sandbox_status>`）与按工具裁剪的工具指引，`SYSTEM.md` / `APPEND_SYSTEM.md` 覆盖；技能索引由 Agno skills 原生注入（三档禁用 `get_skill_script`）。
 - `runtime/logging_setup` — 日志落盘、轮转与库大小告警。
-- `runtime/delegation*` — [委派](docs/delegation-design.md)的定义注册、发现、原生执行和确认保存；不承担主会话。
+- `runtime/delegation*` — [委派](docs/delegation-design.md)的定义注册、发现、单向 `sandbox_mode` 收窄、原生执行和确认保存；不承担主会话。
 - `context/params` — 历史轮数、摘要预算与压缩阈值。
 - `insight` — 上下文洞察：只读采集十层构成与 token 估算；`/insight` 渲染，机制见 `src/aaa/insight/DESIGN.md`。
-- `boundary/policy` — 权限模式的能力集合、确认名单与隔离范围，以及拦截判定 `judge`；`boundary/dangerous_command` 是危险命令清单；不装配工具。
-- `tools/assemble` — 按能力名装配；`builtin/{files,processes,powershell,todos}`。
+- `boundary/policy` — 正交的 `SandboxPolicy` 与 `ApprovalPolicy`、三态判定 `judge`、单次审批覆盖令牌（`approved_overrides`）与工具元数据表；`boundary/dangerous_command` 是危险命令清单；不装配工具。
+- `sandbox` — OS 级子进程写隔离模块（macOS Seatbelt、Linux `bwrap`、Windows 显式不支持占位、`_posix.py`）；机制见 `src/aaa/sandbox/DESIGN.md`。
+- `tools/assemble` — 统一工具面装配（`build_tools`）；`builtin/{files,processes,powershell,_sandbox_exec,todos,web_search}`。
 - `memory` — 外置协议、发现与宿主；应用持有一个外置实例，内置不属于插件。
 - `knowledge` — 知识库：内置 Agno `Knowledge`（LanceDB + OpenAI 兼容嵌入端点，索引按嵌入模型分目录）与外置检索协议（`search(SearchQuery)`）；只做主动检索，没有轮前注入。
 - `../miniviking` — 随 aaa 分发的外置记忆引擎（独立包）：文件树事实源、SQLite 派生索引、LLM 蒸馏与持久任务队列；经 `aaa.memory_engines` 入口点接入，机制见 `src/miniviking/DESIGN.md`。
@@ -32,7 +42,7 @@
 - `cli/picker` — 自建选择器与单行输入：`❯` 强调色选中、无底色、输入筛选、Esc 逐级返回。
 - `cli/animations` — 启动动画插件：协议、发现与加载；默认 `default`，可选 `sharingan`。默认动画为 6 行块状 `A` 标识 + 半块 `AAA` 字标，版本贴末行，渐变旋转 + 高光扫过。
 
-依赖单向：`cli → runtime/model/boundary/config/context/sessions/usage/memory`；`runtime → model/boundary/config/context/tools/memory`；`sessions → model/config`；`usage → config/model`；`config → model/boundary`；`memory → config.paths`；下层不 import CLI。`miniviking` 只 import `aaa.memory` 的公开协议，`aaa` 核心不 import `miniviking`。`boundary` 与 `tools` 互不 import，由 `runtime.tools_for_mode` 合并。
+依赖单向：`cli → runtime/model/boundary/sandbox/config/context/sessions/usage/memory/knowledge`；`runtime → model/boundary/sandbox/config/context/tools/memory/knowledge`；`tools → sandbox/boundary`；`sandbox → boundary`；`sessions → model/config`；`usage → config/model`；`config → model/boundary`；`memory / knowledge → config.paths`；下层不 import CLI。`miniviking` 只 import `aaa.memory` 的公开协议，`aaa` 核心不 import `miniviking`。
 
 ## 关键约定
 
@@ -43,31 +53,31 @@
 - **知识库**：`/knowledge` 查看来源并切换（`off` / `builtin` / `external:<id>`），重启生效，默认关闭。检索只由模型主动调用 `search_knowledge_base` 触发，说明块并入系统提示词、`add_knowledge_to_context` 关闭；内置缺嵌入端点时启动即关闭并提示。`/knowledge add <路径>` 入库：确认一次后交给当前引擎——内置走 Agno 原生 `insert`，外置转给插件的 `insert`。外置引擎必须实现 `search` 与 `insert`（可选 `close`），切块、嵌入与去重自管。存储后端可切换：用户目录 `~/.aaa/knowledge_stores/<id>.py` 或入口点 `aaa.knowledge_stores`，插件直接实现 Agno `VectorDb`，经 `knowledge.vector_db` 选择，重启生效。
 - **用量账本**：`/usage` 读 `usage.db`；账本从终态 run 增量生成，按 `(渠道, 模型)` 计价，金额入账时冻结。会话分叉复制来的轮次不重复入账。
 - **后台任务**：job 状态只在进程内，有界缓冲；进程退出时 `atexit` 杀掉未结束进程组。
-- **工具与权限**：`boundary` 只授权能力名并给出拦截判定，`tools.assemble` 装配，数值上限来自配置；`update_user_memory` 由 Agno 内部注册，不受权限模式约束。
-- **模型/执行体**：模型身份是 `(provider, model_id)`；换模型、权限模式或运行相关配置会重建主 Agent，不改变当前会话 id。
+- **工具与权限**：三模式暴露统一工具面，`boundary` 声明正交的 `SandboxPolicy` 与 `ApprovalPolicy` 并给出三态判定 `judge`，`tools.assemble` 按统一面装配，命令走 `sandbox` 写隔离、文件工具进程内校验；`update_user_memory` 由 Agno 内部注册，不受权限模式约束。
+- **模型/执行体**：模型身份是 `(provider, model_id)`；换模型、权限模式、交互偏好或运行相关配置会重建主 Agent，不改变当前会话 id。
 - **会话恢复**：`-c` 续接当前目录最近的 Agent 会话——先查库内目录索引，索引命中非 Agent 记录时跳过，按 `metadata.cwd` 回落到该目录最近的 Agent 会话；`-r` 按完整 id 或前缀匹配 Agent 会话；`/session` 列出并按更新时间切换 Agent 会话。旧库中已有的 Team 记录不再列出、不可续接，不迁移也不删除。
-- **审批**：`boundary` 声明确认规则、拦截判定与签名，`cli` 在暂停处判定并询问、记忆签名、非交互拒绝。需要拦截的动作每次都问，只有批准或中止；拒绝即中止本轮。
+- **审批**：`boundary` 声明 `SandboxPolicy`、`ApprovalPolicy`、三态 `judge` 与单次覆盖令牌，`cli` 在暂停处判定并询问、发放一次性覆盖令牌与非交互拒绝。越界写、危险命令、提权、降级命令与 `ALWAYS_ASK_TOOLS` 每次都问，不进「本会话总是允许」缓存；切模式或切偏好会清空会话审批缓存。
 - **取消与续跑**：取消事件不等于完成，不伪造 `cancelled` 终态；非交互 JSON 不新增字段、退出码 130；取消失败要可见且不算取消；`continue_run` 保留 run id、事件 id 与 channel；审批前或审批中被取消都不续跑。
 - **历史**：Agno 原生历史是唯一回放来源；不提供清空上下文的命令，不伪造运行成功或自建回放层。
 - **会话分叉**：`/fork` 回到某一轮之前——当前会话整份复制成新会话，副本只保留目标轮次之前的轮次，原会话不动；同一会话内不做树状导航。
 - **插话与打断**：运行中 Enter = 温和插话——登记「停止后发送」后等工具边界（当前工具结束或新工具发起时）才请求原生取消，取消终态确认后带现场发出；Esc = 立即打断，温和插话挂起时 Esc 升级为立即；Alt+Enter = 排队（FIFO，轮间自动派发；`ESC`+CR 由 prompt_toolkit 原生解析为 `escape`+`enter`，扩展键终端的 `ESC[27;3;13~` 还原为同键序）。Agno 3.1.12 无轮内消息注入挂点，真 steer 待上游装配点。
-- **非交互**：无法询问，需要确认的动作一律拒绝；不危险的命令直接执行，危险的被拒并以退出码 130 收尾。
+- **非交互**：强制落 `ApprovalPolicy=never`——沙箱边界内的合法操作直接执行，需要审批的越界写、危险命令、提权、未声明只读外部工具与无沙箱降级命令直接拒绝并回填理由（拒绝触发中止时退出码 130）。
 - **`@文件`**：消息里的 `@路径` 在发送时附加内容——图片走图片通道，文本以 `<file>` 块拼进消息（10 万字符截断）；目录与读不了的路径保留原文并提示，补全逻辑不变。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
 
 ## 待定 / 阻塞
 
-- **沙箱**：本期不做。接入点是 `boundary.Isolation` 的声明与可替换的 `PolicySource`。
-- **隔离强度**：文件工具、`grep` 与 `find` 共用排除路径，任何档都生效；`read-only` 的文件根是启动目录，其余两档是整个文件系统；相对路径按启动目录解析，shell 的工作目录是启动目录。`workspace-write` 只拦危险命令与可写范围之外的改动，不解析命令判越界——审批制近似，不是 OS 级隔离；排除路径只约束文件工具，命令不受其约束。
+- **Windows OS 沙箱（后置专项）**：macOS Seatbelt 与 Linux `bwrap` 已落地；Windows OS 沙箱（Restricted Token + 目录 ACL + MIC）按排期列为独立后置专项，当前显式返回不可用并由外层降级为逐条审批（非交互/子代理硬拒）。
+- **隔离强度**：命令与子进程在受限模式下为 OS 内核级文件写隔离（macOS Seatbelt 同时拦截新建尚不存在的 `.git`/`.agents`/`.aws`/`.aaa`；Linux `bwrap` 以 `--ro-bind` 保护已存在的顶层受保护子目录，不为不存在路径在宿主机工作区建占位文件）；内置文件工具在全平台为进程内 `SandboxPolicy` 强校验。读与网络不在 OS 沙箱层拦截。
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 的真实渠道验收；压缩与归档检索已在 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准，未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：三处均已用 `scripts/terminal-probe.py` 实测。iTerm2：Shift+Enter `ESC[27;2;13~`、Alt+Enter `ESC[27;3;13~`、Ctrl+Enter `ESC[27;5;13~`、Shift+Tab `ESC[Z`，四者互不混淆，owner 另用物理按键确认换行生效。Terminal.app：不支持扩展键——Shift+Enter 与 Enter 同为 CR、Alt+Enter 为 `ESC`+CR、Ctrl+Enter 无任何字节（被终端吞掉），全程无 CSI u / modifyOtherKeys 序列；外部依据为 fsck.com 终端键盘协议综述（2026-02）与仓库两处笔记，反证源 terminfo.dev（2026-10）同页正文与表格自相矛盾，不采信。另在真实 Terminal.app 窗口里读过未改动的环境（2026-11-25）：`TERM_PROGRAM=Apple_Terminal`、`TERM=xterm-256color`、`COLORTERM=truecolor`，`supports_modified_keys()` 判为 False，白名单依据的环境变量名属实。本机 tmux 3.6a（2026-11-25，脚本模拟外层终端向 tmux 客户端写入 `ESC[27;2;13~`）：默认配置下窗格内只收到裸 `CR`；加上 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` 后原样透传。Omarchy 主机（`thinkbook-omarchy`，tmux 3.8，owner 授权的只读检查）：`~/.config/tmux/tmux.conf` 已设 `extended-keys on` 与 `extended-keys-format csi-u`，外层特性只登记 `xterm-kitty:extkeys`；脚本模拟外层 iTerm2 向 tmux 写入 `ESC[27;2;13~` 或 `ESC[13;2u`，窗格内均收到 `ESC[13;2u`，`cli/key_input.py` 认该形式，兼容。外层为 `xterm-kitty` 时 tmux 起不来（远端没有该 terminfo），只影响从 Mac 以 `TERM=xterm-kitty` ssh 过去的场景。代码事实是 `supports_modified_keys` 用白名单（iTerm2/WezTerm/vscode/ghostty/Windows Terminal/tmux），不含 `Apple_Terminal`。aaa 现在在 tmux 内且未开启 `extended-keys` 时启动会提示怎么修（`key_input.tmux_extended_keys_hint`）。已知限制（只说明、不修）：经 ssh 直连远端时终端类型不随 ssh 传递，Shift+Enter 不可用，见 `docs/commands.md`。未覆盖：WezTerm、ghostty、VS Code、Warp、Windows Terminal 本机未安装（或需 Windows）；「iTerm2 + 本机 tmux」未在真机合测。
 - **发布**：发版门已就绪（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release）；尚未发版，`release.py tag` 的完整成功路径未跑（会创建真实 tag），早期检查与 pre-push 兜底已验证。PyPI/testPyPI 通道未实现；发行名待定——`aaa` 在 PyPI 与 testPyPI 均已被占，候选 `amaterasu-agno-agent` 两边可用，owner 未拍板。
 - **平台**：Windows 已修复并在 GitHub 的 Windows 机器上实测通过（2026-11-25，见「Windows 实测」节）：启动、中文输出、文件与命令工具、后台任务、假模型对话、打包均正常；单测 486 项全过（跳过 15 项均为平台性限制：扩展键开关只在 POSIX 终端、`/bin/echo` 参数传递、shell 假渲染器、符号链接需权限）。界面符号与图标全平台统一，不再回退 ASCII。剩余项见「下一步」。
 
-## 下一步
+## 下一步（既有欠账）
 
-按优先级排列。扩展协议五阶段与终端呈现升级（图片协议、可插拔外部渲染器、主题语义 token）均已交付（见「当前验证证据」），其余为既有欠账。
+沙箱实施主线优先于本节各项，见上方「当前主线：OS 沙箱与统一工具面」。以下按优先级排列。扩展协议五阶段与终端呈现升级（图片协议、可插拔外部渲染器、主题语义 token）均已交付（见「当前验证证据」），其余为既有欠账。
 
 1. 终端键位与全路径：本机可做的都已完成（见「物理终端」条与各验证节）。剩余——
    a. SSH 直连远端时 Shift+Enter 不可用：终端类型（`TERM_PROGRAM`）不随 ssh 传递，远端的 aaa 认不出终端、不开启扩展键；套 tmux 不受影响。owner 2026-11-25 决定：不属于产品问题，只在 `docs/commands.md` 说明，不修。
@@ -103,7 +113,7 @@
 
 ## 权限模型（`workspace-write` 的两类拦截语义；已实施，未提交）
 
-规格 `docs/permissions-design.md`（owner 2026-11-27 批准）已实施在主树：只拦两类动作——命中危险清单的命令、改动可写范围之外的文件，其余一律放行。可写范围是工作区、`/tmp` 与系统临时目录；工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需确认。判定在 `boundary.judge`，询问在 `cli`，工具层没有审批通道。`danger-full-access` 不询问：危险命令直接拒绝，本轮继续。子代理沿用同一规则，没有审批通道就直接拒绝。委派批确认（`workspace-write` 每批一次）、概览/详情两档（`cli.confirm_detail`）与 per-file 变更队列保留。`read-only` 不动；OS 级沙箱在 `docs/memo.md`。
+规格 `docs/permissions-design.md`（owner 2026-11-27 批准）已实施在主树：只拦两类动作——命中危险清单的命令、改动可写范围之外的文件，其余一律放行。可写范围是工作区、`/tmp` 与系统临时目录；工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需确认。判定在 `boundary.judge`，询问在 `cli`，工具层没有审批通道。`danger-full-access` 不询问：危险命令直接拒绝，本轮继续。子代理沿用同一规则，没有审批通道就直接拒绝。委派批确认（`workspace-write` 每批一次）、概览/详情两档（`cli.confirm_detail`）与 per-file 变更队列保留。`read-only` 不动；OS 级沙箱已转主线，见 `docs/sandbox-design.md`。
 
 - **对外可见的变化**：需要拦截的动作每次都问，只有批准与拒绝，没有「本会话总是允许」，也不进审批缓存；用户拒绝即中止本轮——界面显示「已中止」，非交互退出码 130。`--allow-shell` 已删除（owner 2026-11-27），非交互只按判定走。`boundary.command_approval` 配置键、`boundary/danger.py` 与 `cli/diff.py` 已删除；旧配置里的 `boundary.command_approval` 会以「未知配置项已忽略」告警一次，直至下次 `/config` 写回。
 - **已知边界**：命令清单是对部分可静态识别动作的预警，不是沙箱；不判断命令写入是否越界，文件工具的排除规则也不约束命令。混合回合里用户拒绝危险命令后，模型可能仍被调用一次，输出丢弃。Windows 的 PowerShell 清单与跨盘路径未在 Windows 实测。
@@ -117,6 +127,26 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### OS 沙箱与统一工具面（2026-12-04）
+
+- 日期：2026-12-04
+- 环境：macOS arm64，项目 `.venv`（Python 3.13.12，Agno 3.1.12）；离线模型夹具 + 真实 macOS `/usr/bin/sandbox-exec`（Seatbelt）与 PTY 终端。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src tests`
+  2. `./tests/run.sh`（全量离线回归）
+  3. `PYTHONPATH=src:tests AAA_PYTHON=/Users/lmqhx/code_space/aaa/.venv/bin/python ./.venv/bin/python` 运行 `pty_cases.hitl_case` 与 `pty_cases.background_delegation_case`
+  4. 真实 macOS Seatbelt 端到端走查（`Agent` + `stream_run` + `SeatbeltSandbox`：`read-only` 读放行/写拦截、`workspace-write` 区内写与 `.git` 写拦截后显式 `escalate=True` HITL 审批落盘、`~/.aaa/*` 写触发越界审批、`danger-full-access` 危险命令按 `ApprovalPolicy` 生效）
+- 预期依据：`docs/sandbox-design.md`、`src/aaa/sandbox/DESIGN.md`、`src/aaa/boundary/DESIGN.md`、`src/aaa/tools/DESIGN.md`、`src/aaa/runtime/DESIGN.md`。
+- 结果：
+  - `ruff check src tests`：`All checks passed!`（0 告警）。
+  - `./tests/run.sh`：共跑 669 项，零新增失败、零 `ResourceWarning`（仅保留基线既有的 2 项 `test_delegation.py::test_print_json_*` 报错——Agno 原生 `INFO Background run ... created with PENDING status` 日志混入 `stdout` 所致，以及 1 项 Windows 平台跳过）。
+  - `test_sandbox.py` 全部通过（macOS Seatbelt 真实写边界、未创建 `.aaa`/`.agents` 拦截、符号链接越界拦截、`/dev/null` 放行、`EPERM`/`EROFS` 与普通非零退出/`EACCES` 区分、超时进程组强杀；Linux `bwrap` 参数构造/禁 `--unshare-net`/探针 fail-closed shim；Windows 显式不支持占位）。
+  - `test_sandbox_integration.py` 全部通过（统一工具面、3×3 双轴矩阵、取消 `.env` 敏感读排除、进程内文件写校验、两步提权流、无沙箱降级态、MCP `readOnlyHint` 与扩展 `read_only`、三档禁用 `get_skill_script`、委派单向收窄与 Team 传播、审批缓存不可绕过 `always_ask`/切偏好、提示词 `<approval_policy>`/`<sandbox_status>`）。
+  - 真实 PTY：`P2.11 HITL 真实确认（PTY）` PASS，`background_delegation_case` PASS；真实 macOS Seatbelt 端到端走查 `ALL_PASS`。
+  - 双轴代码审查（Standards + Spec）发现的跨适配器耦合、审批缓存绕过 `ALWAYS_ASK_TOOLS`/偏好切换、Team 成员未继承 Team `sandbox_mode`、扩展 `confirm="mode"` 在 `hitl` 漏审、`delegate_task` 在 `never` 降级态过严、系统提示词缺偏好/降级态与遗留死代码均已修复并补齐回归。
+- 证据位置：`tests/test_sandbox.py`、`tests/test_sandbox_integration.py`、`tests/test_agent_build.py`、`tests/test_extensions.py`、`tests/test_delegation.py`、`tests/pty_cases.py` 及本次运行输出。
+- 未覆盖风险：Linux 真机 `bubblewrap` 实际内核写隔离（本机为 macOS，仅经 shim 验证参数、探针失败语义与 `EROFS` 归类）；Windows 真机降级与 PowerShell 路径；真实 LLM 渠道端到端对话；`test_delegation.py::test_print_json_*` 既有 Agno 日志污染 stdout 问题未在本轮顺手改动。
 
 ### 网页搜索（2026-11-30）
 

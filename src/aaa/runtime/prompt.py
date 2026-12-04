@@ -7,6 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Collection
 
+from ..boundary.policy import APPROVAL_ON_REQUEST, MODE_FULL
 from ..config.paths import APPEND_SYSTEM_PROMPT_FILE, SYSTEM_PROMPT_FILE
 from ..plugins import project_dirs
 
@@ -57,8 +58,15 @@ def _prune(text: str, tools: Collection[str]) -> str:
     )
 
 
-def instructions_for(mode: str, tools: Collection[str], project_text: str = "") -> str:
-    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限模式 → 工具指引。"""
+def instructions_for(
+    mode: str,
+    tools: Collection[str],
+    project_text: str = "",
+    *,
+    approval: str = APPROVAL_ON_REQUEST,
+    sandbox_available: bool = True,
+) -> str:
+    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引。"""
     parts = [_optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM.md")]
     append = _optional(APPEND_SYSTEM_PROMPT_FILE)
     if append:
@@ -67,7 +75,12 @@ def instructions_for(mode: str, tools: Collection[str], project_text: str = "") 
         parts.append(project_text)
     parts.append(f"<cwd>{Path.cwd()}</cwd>")
     parts.append(_builtin("permission-modes.md"))
-    parts.append(f"<permission_mode>{mode}</permission_mode>")
+    sandbox_status = "off" if mode == MODE_FULL else ("active" if sandbox_available else "degraded")
+    parts.append(
+        f"<permission_mode>{mode}</permission_mode>\n"
+        f"<approval_policy>{approval}</approval_policy>\n"
+        f"<sandbox_status>{sandbox_status}</sandbox_status>"
+    )
     if "run_shell_command" in tools:
         parts.append(_builtin("shell-windows.md" if os.name == "nt" else "shell-posix.md"))
     if "run_powershell" in tools:

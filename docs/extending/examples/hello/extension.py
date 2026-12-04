@@ -12,7 +12,7 @@ PROTOCOL_VERSION = 1
 
 def activate(ctx):
     ctx.log.info("hello 扩展激活，目录 %s", ctx.home)
-    ctx.register_tool(ctx_greet, name="greet", capability="ext/hello/greet", read_safe=True)
+    ctx.register_tool(ctx_greet, name="greet", read_only=True)
     ctx.subscribe("run.completed", _on_run_completed)
     ctx.intercept_tool(_guard)
     ctx.register_prompt_block(name="mode", render=_prompt_block)

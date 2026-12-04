@@ -117,12 +117,12 @@ class BuildAgentTest(unittest.TestCase):
         self.assertIn("你是运行在用户终端里的 aaa 助手", system)
         self.assertNotIn("mcp_echo", system)
 
-    def test_mcp_tool_confirmation_follows_mode(self) -> None:
-        # MCP 工具的确认标记由装配点按模式名单落：read-only 与
-        # danger-full-access 不问，workspace-write 进入审批循环按策略判定。
-        for mode, expected in (("read-only", False), ("workspace-write", True), ("danger-full-access", False)):
+    def test_mcp_tool_confirmation_stays_paused_for_policy_judge(self) -> None:
+        # MCP 工具在全部模式下均保持确认拦截，交由调用期 judge 按
+        # readOnlyHint 与双轴策略（SandboxPolicy + ApprovalPolicy）判定。
+        for mode in ("read-only", "workspace-write", "danger-full-access"):
             fn = agent_mod._extension_tools([_plugin_tool()], mode)[0]
-            self.assertIs(fn.requires_confirmation, expected, mode)
+            self.assertIs(fn.requires_confirmation, True, mode)
 
     def test_user_prompt_keeps_native_context_and_uses_skill_references_on_demand(self) -> None:
         (self.tmp / "SYSTEM.md").write_text("自定义基础指令", encoding="utf-8")
@@ -153,16 +153,15 @@ class BuildAgentTest(unittest.TestCase):
         self.assertIn("animations.md", results[0])
         self.assertIn("ANIMATION = frames", results[1])
 
-    def test_skill_script_tool_only_outside_read_only(self) -> None:
+    def test_skill_script_tool_disabled_in_all_modes(self) -> None:
         skills, _sources = build_skills([(BUILTIN_SKILLS_DIR, "builtin")])
-        agent = self._build(skills=skills, script=[text("好")], mode="workspace-write")
-        agent.run("你好")
-        tools = {item["function"]["name"] for item in agent.model.invocations[0]["tools"]}
-        self.assertIn("get_skill_script", tools)
-        agent_ro = self._build(skills=skills, script=[text("好")])
-        agent_ro.run("你好")
-        tools_ro = {item["function"]["name"] for item in agent_ro.model.invocations[0]["tools"]}
-        self.assertNotIn("get_skill_script", tools_ro)
+        for mode in ("read-only", "workspace-write", "danger-full-access"):
+            agent = self._build(skills=skills, script=[text("好")], mode=mode)
+            agent.run("你好")
+            tools = {item["function"]["name"] for item in agent.model.invocations[0]["tools"]}
+            self.assertNotIn("get_skill_script", tools, mode)
+            self.assertIn("get_skill_instructions", tools, mode)
+            self.assertIn("get_skill_reference", tools, mode)
 
     def test_manager_uses_original_model_and_db(self) -> None:
         agent = self._build(memory="builtin")

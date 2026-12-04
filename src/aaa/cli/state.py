@@ -11,7 +11,7 @@ from agno.session import AgentSession
 from agno.skills import Skills
 
 from .. import plugins, trust
-from ..boundary.policy import resolve_policy
+from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES
 from ..config.loader import save_config
 from ..config.paths import DELEGATIONS_DIR, MODEL_CATALOG_CACHE, SKILLS_DIRS
 from ..config.settings import Settings, save
@@ -26,6 +26,7 @@ from ..model.provider import Channel, ChannelModel
 from ..runtime.agent import build_agent
 from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
+from ..sandbox import Sandbox, default_sandbox
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
 from .errors import display_message, identify_exc
@@ -150,6 +151,10 @@ class AppState:
     background_delegation: Optional[BackgroundDelegation] = None
     # 项目级扩展的加载摘要；仅交互启动时打印一行。
     project_note: str = ""
+    # 交互偏好轴（默认边界内静默·越界才问）；与权限约束轴正交。
+    approval: str = APPROVAL_ON_REQUEST
+    # OS 子进程沙箱实例；启动时探测一次，供命令工具、状态提示与降级判定共用。
+    sandbox: Sandbox = field(default_factory=default_sandbox)
     # 交互报告收集器：非 None 时命令把（文本, 样式）追加到这里而不是打印。
     report_lines: Optional[List] = None
 
@@ -161,6 +166,7 @@ class AppState:
         default = config["default"]
         provider, model_id = default["provider"], default["model"]
         mode = settings.get("boundary.default_mode")
+        approval = settings.get("boundary.default_approval")
         scope = catalog.scope(config.get("enabled_models") or [])
 
         project = plugins.project_dirs() if bool(settings.get("project.enabled")) else None
@@ -215,13 +221,15 @@ class AppState:
                 for c in commands.values()
             ],
         )
+        sandbox = default_sandbox()
         memory = _open_memory(settings)
         knowledge = _open_knowledge(settings)
         try:
             runnable = build_agent(
                 catalog, provider, model_id, mode, settings, extra_tools=extra_tools, skills=skills,
                 memory=memory, knowledge=knowledge, delegation=delegation, delegation_models=scope,
-                background_delegation=background_delegation,
+                background_delegation=background_delegation, extensions=registry, sandbox=sandbox,
+                approval=approval,
             )
         except BaseException:
             if isinstance(memory, MemoryHost):
@@ -254,6 +262,8 @@ class AppState:
             delegation=delegation,
             background_delegation=background_delegation,
             project_note=project_note,
+            approval=approval,
+            sandbox=sandbox,
         )
         return state
 
@@ -294,6 +304,36 @@ class AppState:
         self.approved.clear()
         self.context_tokens = None
 
+    def set_approval(self, approval: str) -> None:
+        """切换交互偏好轴（hitl / on-request / never），清审批缓存并重建执行体同步提示词。"""
+        if approval not in APPROVAL_POLICIES:
+            raise ValueError(f"未知交互偏好：{approval}")
+        previous = self.approval
+        self.approval = approval
+        try:
+            self.rebuild_runnable()
+        except Exception:
+            self.approval = previous
+            raise
+        if approval != previous:
+            self.approved.clear()
+            self.tool_allows.clear()
+
+    def sandbox_probe(self):
+        """返回当前 OS 沙箱探测状态。"""
+        return self.sandbox.probe()
+
+    def degraded_notice(self) -> str:
+        """无沙箱降级提示；沙箱可用时返回空字符串。"""
+        probe = self.sandbox_probe()
+        if probe.available:
+            return ""
+        parts = [f"无沙箱降级：{probe.reason or '当前环境无可用 OS 沙箱'}"]
+        if probe.hint:
+            parts.append(probe.hint)
+        parts.append("受限模式下命令将逐条确认后直接运行；文件工具照常受进程内策略保护。")
+        return "；".join(parts)
+
     def set_mode(self, mode: str) -> None:
         """权限模式与执行体一起生效；构造失败时保留原模式。"""
         previous = self.mode
@@ -315,6 +355,8 @@ class AppState:
             delegation=self.delegation, delegation_models=self.scope(),
             background_delegation=self.background_delegation,
             extensions=self.extension_registry,
+            sandbox=self.sandbox,
+            approval=self.approval,
         )
         self.completer = SlashCompleter(
             [ref.display for ref in self.scope()], self.settings,
@@ -330,8 +372,9 @@ class AppState:
         return self.catalog.scope(self.config.get("enabled_models") or [])
 
     def review_root(self) -> Path:
-        """文件改动 diff 预览的根：当前模式的隔离声明，与工具装配同源。"""
-        return resolve_policy(self.mode).isolation.file_root
+        """文件改动 diff 预览的根：统一文件工具读根为文件系统锚点。"""
+        cwd = Path.cwd().resolve()
+        return Path(cwd.anchor) if cwd.anchor else Path("/")
 
     def set_model(self, provider: str, model_id: str, *, persist: bool = True) -> None:
         """切换模型：先确认存在，再重建，最后才落盘。"""

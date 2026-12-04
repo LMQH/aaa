@@ -6,6 +6,7 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
 
 from .. import trust as trust_mod
+from ..boundary.policy import APPROVAL_POLICIES, MODES
 from ..knowledge import engine_ids as knowledge_engine_ids
 from ..memory import engine_ids
 from . import usage_stats
@@ -65,6 +66,20 @@ class SlashCompleter(Completer):
                     path = key.path
                     if path.startswith(prefix):
                         yield Completion(path, start_position=-len(prefix), display_meta=key.label)
+            return
+
+        if text.startswith("/mode "):
+            prefix = text[len("/mode "):]
+            for value in MODES:
+                if value.startswith(prefix):
+                    yield Completion(value, start_position=-len(prefix), display_meta="权限模式")
+            return
+
+        if text.startswith("/approval "):
+            prefix = text[len("/approval "):]
+            for value in APPROVAL_POLICIES:
+                if value.startswith(prefix):
+                    yield Completion(value, start_position=-len(prefix), display_meta="交互偏好")
             return
 
         if text.startswith("/models "):

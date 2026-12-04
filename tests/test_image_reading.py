@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from aaa.boundary.policy import MODE_READ, sandbox_policy
 from aaa.cli.app import fit_images
 from aaa.tools.builtin.files import workspace_tool
 
@@ -24,7 +25,12 @@ class ReadImageTests(unittest.TestCase):
 
     def tools(self, vision, max_image_bytes=None):
         caps = {} if max_image_bytes is None else {"max_image_bytes": max_image_bytes}
-        return workspace_tool(self.root, {"read"}, caps, base=self.root, vision=vision)
+        return workspace_tool(
+            sandbox_policy(MODE_READ, self.root),
+            base=self.root,
+            file_caps=caps or None,
+            vision=vision,
+        )
 
     def test_vision_model_gets_the_image_attached(self):
         result = self.tools(True).read_file(path="chart.png")

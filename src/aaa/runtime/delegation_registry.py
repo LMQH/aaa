@@ -32,14 +32,16 @@ def _text(value):
         raise ValueError("预期非空文本")
 
 
-def _actor(spec, check_actor):
+def _actor(spec, check_actor, *, parent_mode=None):
     _text(spec["instructions"])
     if "model" in spec:
         _text(spec["model"])
+    if "sandbox_mode" in spec:
+        _text(spec["sandbox_mode"])
     tools = spec.get("tools", [])
     if not isinstance(tools, list) or not all(isinstance(name, str) for name in tools):
         raise ValueError("tools 必须为工具名称列表")
-    check_actor(spec)
+    check_actor(spec, parent_mode)
 
 
 def _steps(steps, resolve, seen, previous):
@@ -76,7 +78,7 @@ def validate(bundle, load_public, check_actor):
     active = set()
     bundles = {}
 
-    def visit(package, name, kinds):
+    def visit(package, name, kinds, parent_mode=None):
         root = package["entry"]
         definitions = package["definitions"]
         spec = definitions[name]
@@ -87,10 +89,12 @@ def validate(bundle, load_public, check_actor):
         if key in active:
             raise ValueError(f"循环引用：{name}")
         if key in visited:
+            if parent_mode is not None and kind in ("agent", "team"):
+                check_actor(spec, parent_mode)
             return
         active.add(key)
 
-        def resolve(ref, allowed):
+        def resolve(ref, allowed, child_parent_mode=parent_mode):
             if not isinstance(ref, str):
                 raise ValueError("引用必须为文本")
             if ref.startswith("public:"):
@@ -99,25 +103,26 @@ def validate(bundle, load_public, check_actor):
                 if public is None:
                     public = load_public(public_name)
                     bundles[public_name] = public
-                visit(public, public_name, allowed)
+                visit(public, public_name, allowed, parent_mode=child_parent_mode)
             else:
                 if identifier(ref) not in definitions:
                     raise ValueError(f"不存在的私有引用：{ref}")
-                visit(package, ref, allowed)
+                visit(package, ref, allowed, parent_mode=child_parent_mode)
 
         if "description" in spec:
             _text(spec["description"])
         if kind == "agent":
-            _object(spec, ("kind", "instructions"), ("description", "model", "tools"))
-            _actor(spec, check_actor)
+            _object(spec, ("kind", "instructions"), ("description", "model", "tools", "sandbox_mode"))
+            _actor(spec, check_actor, parent_mode=parent_mode)
         elif kind == "team":
-            _object(spec, ("kind", "instructions", "mode", "members"), ("description", "model", "tools"))
+            _object(spec, ("kind", "instructions", "mode", "members"), ("description", "model", "tools", "sandbox_mode"))
             if not isinstance(spec["mode"], str) or spec["mode"] not in _MODES:
                 raise ValueError("不支持的 Team 模式")
-            _actor(spec, check_actor)
+            _actor(spec, check_actor, parent_mode=parent_mode)
+            team_mode = spec.get("sandbox_mode") or parent_mode
             members = _array(spec["members"])
             for ref in members:
-                resolve(ref, {"agent"})
+                resolve(ref, {"agent"}, child_parent_mode=team_mode)
             if len(members) != len({ref.removeprefix("public:") for ref in members}):
                 raise ValueError("Team 成员 ID 冲突")
         else:

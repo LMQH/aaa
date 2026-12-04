@@ -2,6 +2,8 @@
 
 状态：全部条款于 2026-11-27 经 owner 批准并实施；验证证据见 `HANDOFF.md`。四项机制的语义取自上游实现（`openai/codex` 提交 `f229915`）：命令审批判定在 `core/src/exec_policy.rs`，文件写审批在 `core/src/safety.rs`，危险命令清单在 `shell-command/src/command_safety/`，可写范围在 `protocol/src/permissions.rs`。
 
+**方向变更（owner 2026-12-01）**：改为 OS 级沙箱 + 统一工具面，三模式直接映射沙箱权限；本规格的审批制近似将在沙箱落地后对齐或替换。见 `docs/sandbox-design.md`。
+
 ## 原则
 
 只拦两类动作：**危险动作**、**改动可写范围之外**。其余一律放行，不询问。判定的对象是动作本身，不是参数的写法。

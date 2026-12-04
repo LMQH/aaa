@@ -18,6 +18,10 @@ from typing import Dict, List, Optional
 
 from agno.tools.shell import ShellTools
 
+from ...boundary.policy import SandboxPolicy
+from ...sandbox import Sandbox, SandboxUnavailableError
+from ._sandbox_exec import resolve_command_execution, run_via_sandbox
+
 # 与前台保持一致：前台用 Popen(text=True) 按区域编码解码，后台也按同一编码解。
 _ENCODING = locale.getencoding() if hasattr(locale, "getencoding") else locale.getpreferredencoding(False)
 
@@ -190,31 +194,75 @@ class ProcessTools(ShellTools):
         timeout_seconds: Optional[int] = None,
         max_output_bytes: Optional[int] = None,
         default_tail: Optional[int] = None,
+        policy: Optional[SandboxPolicy] = None,
+        sandbox: Optional[Sandbox] = None,
         **kwargs,
     ) -> None:
         super().__init__(base_dir=base_dir, **kwargs)
         self.timeout_seconds = int(timeout_seconds or TIMEOUT_SECONDS)
         self.max_output_bytes = int(max_output_bytes or MAX_OUTPUT_BYTES)
         self.default_tail = int(default_tail or 100)
+        self.policy = policy
+        self.sandbox = sandbox
         self._jobs: Dict[str, _Job] = {}
         # run_shell_command 由父类注册；后台轮询的入口在这里补上。
         self.register(self.job_output)
         self.register(self.job_kill)
         atexit.register(self._shutdown)
 
+    def _resolve_execution_mode(self, args: List[str], escalate: bool) -> tuple[bool, Optional[str]]:
+        return resolve_command_execution(
+            "run_shell_command",
+            {"args": args},
+            base_dir=self.base_dir,
+            policy=self.policy,
+            sandbox=self.sandbox,
+            escalate=escalate,
+        )
+
     # ------------------------------------------------------------ 前台
 
-    def run_shell_command(self, args: List[str], tail: Optional[int] = None, background: bool = False) -> str:
+    def run_shell_command(
+        self,
+        args: List[str],
+        tail: Optional[int] = None,
+        background: bool = False,
+        escalate: bool = False,
+        justification: str = "",
+    ) -> str:
         """Runs a shell command and returns the output or error.
+
+        Commands run inside the OS sandbox by default in restricted modes. Only set
+        escalate=true with a clear justification when a previous sandboxed run was denied
+        for writing a protected or out-of-workspace path and unsandboxed execution is truly needed.
 
         Args:
             args: The command to run as a list of strings.
             tail: The number of lines to return from the output.
             background: Start the command as a background job and return its job id; poll with job_output.
+            escalate: Request one-shot unsandboxed execution after approval (default False).
+            justification: Short reason shown to the user when escalate=true.
         """
         lines = int(tail) if tail else self.default_tail
+        bypass, err = self._resolve_execution_mode(args, escalate)
+        if err:
+            return err
         if background:
-            return self._start_job(args)
+            return self._start_job(args, bypass_sandbox=bypass)
+        cwd_path = Path(self.base_dir) if self.base_dir else Path.cwd()
+        if not bypass and self.sandbox is not None and self.policy is not None:
+            return run_via_sandbox(
+                self.sandbox,
+                args,
+                cwd=cwd_path,
+                policy=self.policy,
+                timeout_seconds=self.timeout_seconds,
+                max_output_bytes=self.max_output_bytes,
+                tail_lines=lines,
+                encoding=_ENCODING,
+                background_hint=True,
+            )
+
         cwd = str(self.base_dir) if self.base_dir else None
         # POSIX 建新会话、按进程组回收；Windows 建独立进程组并隐藏窗口，超时走整树终止。
         platform_args = (
@@ -256,9 +304,16 @@ class ProcessTools(ShellTools):
 
     # ------------------------------------------------------------ 后台
 
-    def _start_job(self, args: List[str]) -> str:
+    def _start_job(self, args: List[str], *, bypass_sandbox: bool = False) -> str:
         """起一个后台进程，返回 job id；长任务靠 job_output 轮询。"""
         job_id = uuid.uuid4().hex[:8]
+        cwd_path = Path(self.base_dir) if self.base_dir else Path.cwd()
+        launch_argv: List[str] = list(args)
+        if not bypass_sandbox and self.sandbox is not None and self.policy is not None:
+            try:
+                launch_argv = list(self.sandbox.wrap_argv(args, cwd=cwd_path, policy=self.policy))
+            except SandboxUnavailableError as exc:
+                return f"Error: 沙箱不可用（{exc}）"
         cwd = str(self.base_dir) if self.base_dir else None
         platform_args = (
             {"creationflags": _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW}
@@ -267,7 +322,7 @@ class ProcessTools(ShellTools):
         )
         try:
             process = subprocess.Popen(
-                args,
+                launch_argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 cwd=cwd,

@@ -6,13 +6,14 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
+from ..boundary.policy import sandbox_policy
 from ..memory.host import MemoryHost
 from ..runtime.agent import (
     extension_prompt_blocks,
     skills_for_mode,
     system_instructions,
     tool_names,
-    tools_for_mode,
+    tools_for_policy,
 )
 from .tokens import (
     CountResult,
@@ -130,7 +131,7 @@ def collect(state: Any) -> Insight:
     skill_text = snippet_fn() if callable(snippet_fn) else ""
 
     try:
-        builtin_names = set(tool_names(tools_for_mode(state.mode, state.settings)))
+        builtin_names = set(tool_names(tools_for_policy(sandbox_policy(state.mode), state.settings)))
     except Exception:
         builtin_names = set()
         warnings.append("内置工具清单读取失败，工具未按内置/自定义分栏")

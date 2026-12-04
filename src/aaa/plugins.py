@@ -37,6 +37,7 @@ from agno.skills import Skills
 from agno.skills.loaders.local import LocalSkills
 from agno.tools.function import Function
 
+from .boundary.policy import set_tool_meta
 from .config.settings import _toml_value
 from .extensions.loader import PythonExtension, discover_python_extensions
 
@@ -592,23 +593,41 @@ def open_mcp_tools(exts: List[McpExtension], timeout: float) -> Tuple[List[Funct
             continue
         try:
             kwargs = _session_kwargs(ext.spec, timeout)
-            mcp_tools = asyncio.run_coroutine_threadsafe(_open_mcp(kwargs, MCPTools), _mcp_loop()).result(timeout=timeout + 10)
+            mcp_tools, readonly_map = asyncio.run_coroutine_threadsafe(
+                _open_mcp(kwargs, MCPTools), _mcp_loop()
+            ).result(timeout=timeout + 10)
         except Exception:
             failed.append(ext.name)
             continue
-        for f in mcp_tools.functions.values():
+        for raw_name, f in mcp_tools.functions.items():
             f.entrypoint = _bridge(f.entrypoint, timeout)
             f.name = f"mcp_{f.name}"[:64]
             f.requires_confirmation = True
+            set_tool_meta(f, read_only=bool(readonly_map.get(raw_name, False)))
             functions.append(f)
     return functions, failed
 
 
 async def _open_mcp(kwargs: Dict[str, Any], mcp_tools_cls):
-    """打开 MCP 会话并保持：工具的桥接入口在会话存续期间调用。"""
+    """打开 MCP 会话并保持，同时采集各工具的 `annotations.readOnlyHint` 元数据。"""
     mcp_tools = mcp_tools_cls(**kwargs)
     await mcp_tools.__aenter__()
-    return mcp_tools
+    readonly_map: Dict[str, bool] = {}
+    session = getattr(mcp_tools, "session", None)
+    if session is not None and hasattr(session, "list_tools"):
+        try:
+            listed = await session.list_tools()
+            items = listed if isinstance(listed, list) else getattr(listed, "tools", ())
+            prefix = f"{mcp_tools.tool_name_prefix}_" if getattr(mcp_tools, "tool_name_prefix", None) else ""
+            for tool in items or ():
+                annotations = getattr(tool, "annotations", None)
+                hint = getattr(annotations, "readOnlyHint", None)
+                if hint is None and isinstance(annotations, dict):
+                    hint = annotations.get("readOnlyHint")
+                readonly_map[prefix + tool.name] = hint is True
+        except Exception:
+            pass
+    return mcp_tools, readonly_map
 
 
 COMMANDS_DIR_DEFAULT = Path.home() / ".aaa" / "commands"

@@ -49,7 +49,7 @@ def _patched_collect(state, tools_count=None, builtin_tools=None):
             mock.patch.object(collect_mod, "count_tool_schemas",
                               side_effect=tools_count or schemas), \
             mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
-            mock.patch.object(collect_mod, "tools_for_mode",
+            mock.patch.object(collect_mod, "tools_for_policy",
                               return_value=builtin_tools or []):
         return collect_mod.collect(state)
 
@@ -125,7 +125,7 @@ class CollectTest(unittest.TestCase):
                 mock.patch.object(collect_mod, "count_tool_schemas",
                                   side_effect=lambda payloads, model_id: tokens_mod.CountResult(0, False)), \
                 mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
-                mock.patch.object(collect_mod, "tools_for_mode", return_value=[]):
+                mock.patch.object(collect_mod, "tools_for_policy", return_value=[]):
             data = collect_mod.collect(state)
         by = {seg.name: seg for seg in data.segments}
         self.assertEqual(by["记忆注入"].count, None)
@@ -141,7 +141,7 @@ class CommandTest(unittest.TestCase):
                 mock.patch.object(collect_mod, "count_tool_schemas",
                                   side_effect=lambda payloads, model_id: tokens_mod.CountResult(0, False)), \
                 mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
-                mock.patch.object(collect_mod, "tools_for_mode", return_value=[]), \
+                mock.patch.object(collect_mod, "tools_for_policy", return_value=[]), \
                 mock.patch.object(collect_mod, "collect",
                                   side_effect=lambda s: _patched_collect(s)), \
                 contextlib.redirect_stdout(buf):
