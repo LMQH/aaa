@@ -1264,6 +1264,10 @@ class McpBridgeTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
 
+    def tearDown(self) -> None:
+        # 显式关掉打开的会话：否则进程退出时 daemon 线程被硬杀，喷 Task destroyed 警告。
+        plugins.close_mcp_sessions()
+
     def test_open_bridge_and_call(self) -> None:
         exts = [plugins.McpExtension(
             name="toy", path=self.tmp / "toy",
@@ -1278,6 +1282,19 @@ class McpBridgeTest(unittest.TestCase):
         original = entrypoint  # entrypoint 已是同步桥；直接调用验证跨 loop 结果
         result = original(**{"text": "hi"})
         self.assertEqual(getattr(result, "content", result), "echo:hi")
+
+    def test_close_mcp_sessions_closes_and_is_idempotent(self) -> None:
+        exts = [plugins.McpExtension(
+            name="toy", path=self.tmp / "toy",
+            spec={"command": f"{sys.executable} {self.SERVER}"}, enabled=True,
+        )]
+        functions, failed = plugins.open_mcp_tools(exts, timeout=30)
+        self.assertEqual(failed, [])
+        self.assertEqual(len(plugins._mcp_sessions), 1)
+        plugins.close_mcp_sessions()
+        self.assertEqual(plugins._mcp_sessions, [])
+        # 再关一次安全；会话已关后桥接调用不再可用（子进程已断开）。
+        plugins.close_mcp_sessions()
 
     def test_open_failure_reported(self) -> None:
         exts = [plugins.McpExtension(

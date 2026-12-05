@@ -493,6 +493,9 @@ def toggle_extension(path: Path) -> bool:
 
 _loop: Optional[asyncio.AbstractEventLoop] = None
 _loop_lock = threading.Lock()
+# 已打开并保持的 MCP 会话（MCPTools 实例）；退出时逐一显式关闭。
+_mcp_sessions: List = []
+_sessions_lock = threading.Lock()
 
 
 def _mcp_loop() -> asyncio.AbstractEventLoop:
@@ -612,6 +615,9 @@ async def _open_mcp(kwargs: Dict[str, Any], mcp_tools_cls):
     """打开 MCP 会话并保持，同时采集各工具的 `annotations.readOnlyHint` 元数据。"""
     mcp_tools = mcp_tools_cls(**kwargs)
     await mcp_tools.__aenter__()
+    # 进入即登记：即使调用方等待超时拿不到返回值，退出清理也能关到它。
+    with _sessions_lock:
+        _mcp_sessions.append(mcp_tools)
     readonly_map: Dict[str, bool] = {}
     session = getattr(mcp_tools, "session", None)
     if session is not None and hasattr(session, "list_tools"):
@@ -628,6 +634,22 @@ async def _open_mcp(kwargs: Dict[str, Any], mcp_tools_cls):
         except Exception:
             pass
     return mcp_tools, readonly_map
+
+
+def close_mcp_sessions(timeout: float = 10.0) -> None:
+    """关闭全部已打开的 MCP 会话；进程退出清理用，失败不抛、可重复调用。"""
+    with _sessions_lock:
+        sessions, _mcp_sessions[:] = _mcp_sessions[:], []
+    if not sessions:
+        return
+    loop = _mcp_loop()
+    for mcp_tools in sessions:
+        try:
+            asyncio.run_coroutine_threadsafe(
+                mcp_tools.__aexit__(None, None, None), loop
+            ).result(timeout=timeout)
+        except Exception:
+            pass
 
 
 COMMANDS_DIR_DEFAULT = Path.home() / ".aaa" / "commands"

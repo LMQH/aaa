@@ -138,7 +138,7 @@
 - 日期与环境：2026-12-04，macOS arm64、项目 `.venv`，离线假模型与隔离临时 HOME。
 - 命令或步骤：定向 `unittest` 覆盖 CLI 渲染、详情、菜单、生命周期、打断、控制器、主题、渠道预置与设置；使用 `tests/pty_cases.py` 的 `hitl_case`、`visual_case`；变更文件执行 `uvx --offline ruff check`。
 - 预期依据：`docs/plans/cli-visual-ux-spec.md` 与本模块现行设计；编辑片段仅为拟议内容，不冒充实际文件 diff。
-- 结果：最后一次 diff 修复前定向 227 项通过；最后一次代码变更后相关定向 97 项通过，审批与视觉 PTY 两项通过，受影响文件 ruff 通过。227 项运行结束后出现 FastMCP 后台任务未清理警告；本轮未查明归属。
+- 结果：最后一次 diff 修复前定向 227 项通过；最后一次代码变更后相关定向 97 项通过，审批与视觉 PTY 两项通过，受影响文件 ruff 通过。227 项运行结束后出现 FastMCP 后台任务未清理警告；本轮未查明归属（2026-12-06 已查明：测试进程经 MCP 桥接真连过插件、退出时未关会话所致；退出清理已补，`plugins.close_mcp_sessions` 挂 `app.main` finally，见 `McpBridgeTest`）。
 - 证据位置：`tests/test_cli_render.py`、`tests/test_cli_details.py`、`tests/test_cli_menu.py`、`tests/test_cli_run_lifecycle.py`、`tests/test_channels_presets.py`、`tests/pty_cases.py`；独立 QA [CliFixIndependentQa](agent://CliFixIndependentQa)，受验 HEAD `dc73c3d` 加工作区，文件指纹见其报告。QA 复验窄屏 diff、五主题热切、极矮窗口拒绝不可见确认、审批详情翻页与本地密钥遮蔽通过。
 - 未覆盖：本次最终版本未重跑全量回归；浅底与 16 色实体终端观感、完整色深矩阵和 Windows 真机未验；`ui.motion=reduced` 秒级计时未单独走查。
 

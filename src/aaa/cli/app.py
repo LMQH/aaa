@@ -507,6 +507,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         state.close_knowledge()
         if state.background_delegation is not None:
             state.background_delegation.dispose()
+        plugins.close_mcp_sessions()
         clear_credentials(state.runnable)
 
 
