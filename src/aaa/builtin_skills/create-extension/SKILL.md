@@ -10,6 +10,7 @@ description: 为 aaa 创建扩展或插件：启动动画、自定义斜杠命�
 |---|---|---|
 | 自定义开场动画 | `animations.md` | 给用户完整文件内容，由用户自己保存到动画目录 |
 | 增加斜杠命令 | `commands.md` | `create_plugin(kind="command", ...)` |
+| 自定义协作模式 | `collaboration-modes.md` | `create_plugin(kind="mode", ...)` |
 | 接入 MCP 服务 | `mcp-extensions.md` | `create_plugin(kind="extension", ...)` |
 | 接入记忆引擎 | `memory-engine.md` | 给用户完整文件内容，由用户保存到 `~/.aaa/memory_engines/`；或提供 entry_points 声明 |
 | 接入知识引擎 | `knowledge-engines.md` | 给用户完整文件内容，由用户保存到 `~/.aaa/knowledge_engines/`；或提供 entry_points 声明 |

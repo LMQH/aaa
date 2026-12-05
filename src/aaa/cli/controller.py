@@ -92,6 +92,10 @@ class Controller:
         self.background = getattr(state, "background_delegation", None)
         self.background_paused = False
         self.start_background = None
+        # 计划审查：plan_review 由 REPL 注入（轮末摘要 → PlanProposal 或 None）；
+        # plan_proposal 是当前挂起的四选一面板内容，关闭即清空。
+        self.plan_review = None
+        self.plan_proposal = None
 
     def elapsed_seconds(self) -> int:
         """本轮已耗时的整数秒；空闲为 0。"""
@@ -215,24 +219,58 @@ class Controller:
             if self.queue:
                 print(f"{GLYPH['dot']} 队列已暂停；切回所属会话后用 Alt+Up 取回。")
             return
-        if not self.shutdown and not self.queue_paused and self.queue:
-            text, session_id = self.queue.popleft()
-            if session_id != self.state.session_id:
-                self.queue.appendleft((text, session_id))
+        if (self.plan_review is not None and token == self.token
+                and self.state.session_id == self.session_id
+                and not summary.get("error") and not summary.get("cancelled")
+                and not summary.get("interrupted") and not handle["cancel_requested"]):
+            try:
+                proposal = self.plan_review(summary)
+            except Exception:
+                logger.exception("plan review parsing failed")
+                proposal = None
+            if proposal is not None:
+                # 审查面板优先于排队消息：暂停 FIFO，面板关闭后按选择恢复或保留。
                 self.queue_paused = True
-                print(f"{GLYPH['fail']} 队列属于其他会话，已暂停。")
-            else:
-                try:
-                    self.dispatch(text, True)
-                except Exception as exc:
-                    self.queue.appendleft((text, session_id))
-                    self.queue_paused = True
-                    logger.exception("queued command dispatch failed")
-                    print(f"{GLYPH['fail']} 队列已暂停：{exc}")
+                self.plan_proposal = proposal
+                self.state.active_plan_proposal = proposal
+                self.redraw()
+                return
+        if not self.shutdown and not self.queue_paused and self.queue:
+            self._dispatch_queue_head()
             self.redraw()
             if self.busy:
                 return
         self._wake_background()
+
+    def _dispatch_queue_head(self) -> bool:
+        """派发队首一条排队消息；跨会话或派发失败则暂停队列。"""
+        if not self.queue:
+            return False
+        text, session_id = self.queue.popleft()
+        if session_id != self.state.session_id:
+            self.queue.appendleft((text, session_id))
+            self.queue_paused = True
+            print(f"{GLYPH['fail']} 队列属于其他会话，已暂停。")
+            return False
+        try:
+            self.dispatch(text, True)
+        except Exception as exc:
+            self.queue.appendleft((text, session_id))
+            self.queue_paused = True
+            logger.exception("queued command dispatch failed")
+            print(f"{GLYPH['fail']} 队列已暂停：{exc}")
+            return False
+        return True
+
+    def resume_queue(self) -> None:
+        """恢复队列 FIFO 自动派发（计划面板选「继续规划」后调用）。"""
+        if self.shutdown:
+            return
+        self.queue_paused = False
+        self._dispatch_queue_head()
+        self.redraw()
+        if not self.busy:
+            self._wake_background()
 
     def deliver(self, token, kind, data, session_id=None):
         if (token != self.token or not self.busy or

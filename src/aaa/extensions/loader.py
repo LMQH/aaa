@@ -19,6 +19,7 @@ from ..boundary.policy import set_tool_meta
 from .bus import SUSPEND_AFTER_FAILURES, EventBus
 from .protocol import (
     CURRENT_PROTOCOL_VERSION,
+    CollaborationModeSpec,
     CommandSpec,
     ExtensionContext,
     PanelSpec,
@@ -48,6 +49,8 @@ class ExtensionRegistry:
     blocks: List[PromptBlockSpec] = field(default_factory=list)
     panels: List[PanelSpec] = field(default_factory=list)
     commands: List[CommandSpec] = field(default_factory=list)
+    # 协作模式：(扩展名, spec)；同 id 时文件声明优先，合并由宿主完成。
+    modes: List[Tuple[str, CollaborationModeSpec]] = field(default_factory=list)
     # 工具调用前的拦截器：(扩展名, handler)；异常/超时即拒绝并计数。
     interceptors: List[Tuple[str, Callable[[ToolCall], object]]] = field(default_factory=list)
     interceptor_failures: Dict[str, int] = field(default_factory=dict)
@@ -68,6 +71,12 @@ class ExtensionRegistry:
         if any(c.owner == spec.owner and c.name == spec.name for c in self.commands):
             raise ValueError(f"命令重复：{spec.name}（扩展 {spec.owner}）")
         self.commands.append(spec)
+
+    def register_mode(self, owner: str, spec: CollaborationModeSpec) -> None:
+        """登记协作模式声明；同一扩展内同 id 重复即失败（隔离为该扩展加载失败）。"""
+        if any(o == owner and m.id == spec.id for o, m in self.modes):
+            raise ValueError(f"协作模式重复：{spec.id}（扩展 {owner}）")
+        self.modes.append((owner, spec))
 
     def register_panel(self, spec: PanelSpec) -> None:
         # 面板名自动加扩展名前缀：不同扩展的同名面板可以共存。
@@ -94,14 +103,16 @@ class ExtensionRegistry:
     def panel(self, name: str) -> Optional[PanelSpec]:
         return next((p for p in self.panels if p.name == name), None)
 
-    def render_blocks(self, mode: str, cap: int) -> str:
+    def render_blocks(self, mode: str, cap: int, collaboration_mode: str = "default") -> str:
         """渲染全部提示词块；`cap` 为单块字符上限，0 表示关闭。"""
         if cap <= 0 or not self.blocks:
             return ""
         parts: List[str] = []
         for spec in self.blocks:
             try:
-                text = spec.render(RenderInfo(mode=mode, extension=spec.owner)).strip()
+                text = spec.render(RenderInfo(
+                    mode=mode, extension=spec.owner, collaboration_mode=collaboration_mode,
+                )).strip()
             except Exception:
                 logger.warning("扩展 %s 的提示词块 %s 渲染失败，跳过", spec.owner, spec.name, exc_info=True)
                 continue
@@ -217,7 +228,8 @@ def _run_bounded(handler: Callable[[ToolCall], object], call: ToolCall, timeout:
     return box[0] if box else None
 
 
-def tool_guard(registry: "ExtensionRegistry", timeout: float) -> Callable:
+def tool_guard(registry: "ExtensionRegistry", timeout: float,
+               collaboration_mode: str = "default") -> Callable:
     """生成挂到 Agno `tool_hooks` 的守门钩子：工具调用前依次询问扩展拦截器。
 
     只能收紧：拒绝以说明作为工具结果短路，不改确认流程；不支持改参（Agno 的
@@ -226,7 +238,7 @@ def tool_guard(registry: "ExtensionRegistry", timeout: float) -> Callable:
     """
 
     def guard(function_call, arguments, name: str):
-        call = ToolCall(name=name, args=dict(arguments or {}))
+        call = ToolCall(name=name, args=dict(arguments or {}), collaboration_mode=collaboration_mode)
         for owner, handler in list(registry.interceptors):
             if owner in registry.bus.suspended():
                 continue

@@ -46,7 +46,6 @@ from ..boundary.policy import (
     APPROVAL_ON_REQUEST,
     MODE_FULL,
     MODE_READ,
-    MODES,
     sandbox_policy,
 )
 from ..config.loader import ConfigError, load_config
@@ -86,6 +85,7 @@ from .key_input import (
     is_shift_enter,
     tmux_extended_keys_hint,
 )
+from .plan import parse_plan
 from .render import render_markdown, sanitize
 from .run import (
     ALWAYS_ALLOW,
@@ -220,6 +220,43 @@ def load_images(paths: List[str]) -> Optional[List]:
 
 AT_FILE_TOKEN = re.compile(r'(?<!\S)@(?:"([^"\n]+)"|([^\s"@]+))')
 AT_FILE_CHAR_CAP = 100_000
+# `$技能名` 显式调用：只匹配行首或空白之后的 `$<token>`，未命中技能时静默原样保留。
+SKILL_MENTION_TOKEN = re.compile(r"(?<!\S)\$([a-z0-9][a-z0-9_-]*)")
+
+
+def collect_skill_blocks(text: str, skills) -> List[str]:
+    """扫描用户原始输入里的 `$技能名`；命中已发现技能时返回正文块（去重保序）。
+
+    只扫原始输入，绝不扫 `@文件` 展开后的附件正文；`$HOME`、`$100` 等
+    未命中任何技能的 token 不产生块、不告警。`references/` 不自动展开。
+    """
+    if skills is None or "$" not in text:
+        return []
+    blocks: List[str] = []
+    seen: set = set()
+    for match in SKILL_MENTION_TOKEN.finditer(text):
+        name = match.group(1)
+        if name in seen:
+            continue
+        try:
+            skill = skills.get_skill(name)
+        except Exception:
+            skill = None
+        body = str(getattr(skill, "instructions", "") or "").strip() if skill is not None else ""
+        if not body:
+            continue
+        seen.add(name)
+        blocks.append(f'<skill name="{name}">\n{body}\n</skill>')
+    return blocks
+
+
+def expand_user_message(text: str, skills=None) -> tuple[str, Optional[List], List[str]]:
+    """发送前消息展开：`@文件` 附件与 `$技能` 正文都只扫描用户原始输入，统一拼到消息尾部。"""
+    skill_blocks = collect_skill_blocks(text, skills)
+    text, images, notices = expand_at_files(text)
+    if skill_blocks:
+        text = text.rstrip() + "\n\n" + "\n\n".join(skill_blocks)
+    return text, images, notices
 
 
 def expand_at_files(text: str) -> tuple[str, Optional[List], List[str]]:
@@ -296,7 +333,7 @@ def run_once(
     else:
         emitter = PlainEmitter()
     remember_session(str(Path.cwd()), state.session_id)
-    message, at_images, at_notices = expand_at_files(message)
+    message, at_images, at_notices = expand_user_message(message, getattr(state, "plugin_skills", None))
     for notice in at_notices:
         print(f"@ 附件：{notice}", file=sys.stderr)
     if at_images:
@@ -651,6 +688,18 @@ def _run_application(
 
         approval_filter = Condition(approval_active)
 
+        # 计划审查面板：复用审批面板的选择状态（含 500ms 防误触挂载保护）。
+        PLAN_CHOICES = ("执行当前会话", "清空上下文并执行", "留在 Plan 模式继续规划", "退出 Plan 模式但不执行")
+
+        def plan_active() -> bool:
+            return controller is not None and controller.plan_proposal is not None
+
+        plan_filter = Condition(plan_active)
+        plan_ui = ApprovalSelection()
+
+        def sync_plan_selection() -> None:
+            plan_ui.sync(controller.plan_proposal)
+
         def sync_approval() -> None:
             approval_ui.sync(controller.approval if controller is not None else None)
 
@@ -732,6 +781,36 @@ def _run_application(
         def _(event) -> None:
             """审批期间不把 PageUp/PageDown 交给历史，避免替换草稿。"""
 
+        @kb.add("up", filter=plan_filter & ~approval_filter, eager=True)
+        def _(event) -> None:
+            sync_plan_selection()
+            plan_ui.move(-1, len(PLAN_CHOICES))
+
+        @kb.add("down", filter=plan_filter & ~approval_filter, eager=True)
+        def _(event) -> None:
+            sync_plan_selection()
+            plan_ui.move(1, len(PLAN_CHOICES))
+
+        @kb.add("enter", filter=plan_filter & ~approval_filter, eager=True)
+        def _(event) -> None:
+            data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
+            if is_shift_enter(data):
+                event.current_buffer.insert_text("\n")
+                return
+            buffer = event.current_buffer
+            if buffer.text.strip():
+                # 草稿非空：按普通提交处理；dispatch 会先关闭面板并清除待确认计划。
+                buffer.validate_and_handle()
+                return
+            if not plan_ui.ready():
+                return
+            plan_choice(plan_ui.index)
+
+        @kb.add("escape", filter=plan_filter & ~approval_filter, eager=True)
+        def _(event) -> None:
+            # Esc 等同第 3 项：留在 Plan 模式继续规划。
+            plan_choice(2)
+
         SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         motion_state = {"frame": 0, "task": None}
 
@@ -785,7 +864,7 @@ def _run_application(
             elif controller.busy:
                 text = "Enter 插话 · Alt+Enter 排队 · Esc 打断" if session.default_buffer.text.strip() else "Esc 打断"
             else:
-                text = "Shift+Tab 切换权限"
+                text = "⇧Tab 切换协作模式"
             return FormattedText([("class:status.hint", " " + text)])
 
         def invalidate() -> None:
@@ -819,7 +898,7 @@ def _run_application(
             tool_details.scroll(1)
             event.app.invalidate()
 
-        @kb.add("escape", filter=~approval_filter)
+        @kb.add("escape", filter=~approval_filter & ~plan_filter)
         def _(event) -> None:
             if event.current_buffer.complete_state:
                 event.current_buffer.cancel_completion()
@@ -834,23 +913,24 @@ def _run_application(
         @kb.add("s-tab", filter=~approval_filter)
         def _(event) -> None:
             if controller.busy:
-                print(f"{GLYPH['dot']} 运行中不能切换权限模式，请空闲后重试。")
+                print(f"{GLYPH['dot']} 运行中不能切换协作模式，请空闲后重试。")
                 return
-            if not state.scope():
+            if len([m for m in state.collaboration_modes if m.enabled]) < 2:
                 return
-            modes = list(MODES)
             try:
-                state.set_mode(modes[(modes.index(state.mode) + 1) % len(modes)])
+                target = state.cycle_collaboration_mode()
             except ValueError as exc:
                 print(f"{GLYPH['fail']} {exc}")
                 return
+            print(f"{GLYPH['ok']} 协作模式：{target}")
+            session.completer = state.completer
             event.app.invalidate()
 
         @kb.add("c-j", filter=~approval_filter)
         def _(event) -> None:
             event.current_buffer.insert_text("\n")
 
-        @kb.add("enter", filter=~approval_filter)
+        @kb.add("enter", filter=~approval_filter & ~plan_filter)
         def _(event) -> None:
             data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
             known = {item[0][1:] for item in COMMANDS} | set(state.plugin_commands)
@@ -1018,7 +1098,10 @@ def _run_application(
 
         def layout_rows() -> tuple[int, int]:
             size = session.app.output.get_size()
-            above = 2 + bool(activity()) + (approval_size["rows"] if controller and controller.approval else 0)
+            above = (2 + bool(activity())
+                     + (approval_size["rows"] if controller and controller.approval else 0)
+                     + (len(plan_lines()) if plan_active() else 0)
+                     + (1 if bool(collaboration_badge()) else 0))
             # Leave a terminal line outside the active area; long drafts scroll in the editor.
             available = max(1, size.rows - above - 1 - len(menu_rows()))
             draft_rows = editor.content.preferred_height(
@@ -1027,7 +1110,8 @@ def _run_application(
             return draft_rows, available - draft_rows
 
         session.app.before_render += lambda app: (
-            sync_approval(), approval_rows() if approval_active() else None, sync_motion()
+            sync_approval(), approval_rows() if approval_active() else None,
+            sync_plan_selection(), sync_motion()
         )
 
         def pane_rows() -> int:
@@ -1092,6 +1176,48 @@ def _run_application(
             Window(FormattedTextControl(approval_rows), height=lambda: max(approval_size["rows"], 1), wrap_lines=False),
             filter=~is_done & approval_filter,
         )
+
+        def collaboration_badge() -> FormattedText:
+            """非 default 协作模式的角标行：default 态隐藏不占位。"""
+            spec = state.collaboration_spec(state.collaboration_mode)
+            if spec is None or state.collaboration_mode == "default" or not spec.badge:
+                return FormattedText([])
+            return FormattedText([("class:picker.selected", f" {GLYPH['title']} {spec.badge}")])
+
+        badge_view = ConditionalContainer(
+            Window(FormattedTextControl(collaboration_badge), height=1, wrap_lines=False),
+            filter=~is_done & Condition(lambda: bool(collaboration_badge())),
+        )
+
+        def plan_lines() -> list:
+            """计划审查面板的行：标题 + 正文预览 + 四个选项 + 操作提示。"""
+            sync_plan_selection()
+            proposal = controller.plan_proposal
+            columns = max(20, session.app.output.get_size().columns)
+            lines = [[("class:picker.title", f"计划 · {proposal.title}")]]
+            for ln in [item for item in proposal.content.splitlines() if item.strip()][:2]:
+                lines.append([("class:picker.description", ellipsize(sanitize(ln), columns))])
+            for index, label in enumerate(PLAN_CHOICES):
+                selected = index == plan_ui.index
+                lines.append([
+                    ("class:picker.pointer" if selected else "", GLYPH["pointer"] + " " if selected else "  "),
+                    ("class:picker.selected" if selected else "class:picker.description", label),
+                ])
+            lines.append([("class:picker.hint", "↑↓ 选择 · Enter 确认 · Esc 继续规划 · 直接输入可放弃本面板")])
+            return lines
+
+        def plan_rows() -> FormattedText:
+            fragments = []
+            for index, line in enumerate(plan_lines()):
+                if index:
+                    fragments.append(("", "\n"))
+                fragments.extend(line)
+            return FormattedText(fragments)
+
+        plan_view = ConditionalContainer(
+            Window(FormattedTextControl(plan_rows), height=lambda: len(plan_lines()), wrap_lines=False),
+            filter=~is_done & plan_filter,
+        )
         panel_height = Condition(lambda: bool(panel_lines()))
         panel_view = ConditionalContainer(
             Window(
@@ -1127,7 +1253,8 @@ def _run_application(
         )
         session.layout.container = HSplit(
             [
-                todo_view, detail_view, approval_view, activity_view, panel_view, rule_view, status_view,
+                todo_view, detail_view, approval_view, plan_view, activity_view, panel_view,
+                badge_view, rule_view, status_view,
                 session.layout.container, menu_view,
             ],
             align=VerticalAlign.TOP,
@@ -1272,16 +1399,78 @@ def _run_application(
                     print(f"{GLYPH['fail']} 没有第 {number} 轮；可用的轮次是 1–{turns[-1].number}。")
                     return
             if turn.number == 1:
-                state.select_session(None)
+                state.select_session(None, keep_collaboration=True)
                 print(f"{GLYPH['ok']} 已新建会话 {state.session_id}，回到第 1 轮之前。")
             else:
                 new_id = fork_before(state.runnable, state.session_id, turn.run_id, user_id=_user_id(state))
-                state.select_session(find_session(state.runnable, new_id, state.settings))
+                state.select_session(find_session(state.runnable, new_id, state.settings), keep_collaboration=True)
                 print(f"{GLYPH['ok']} 已分叉到会话 {state.session_id}，回到第 {turn.number} 轮之前；原会话保持不变。")
             if message:
                 start_turn(message)
             else:
                 prefill.append(turn.text)
+
+        def close_plan_panel() -> None:
+            """关闭计划审查面板：面板一关，本次内存中的待确认计划立即清除失效。"""
+            controller.plan_proposal = None
+            state.active_plan_proposal = None
+            invalidate()
+
+        def plan_choice(index: int) -> None:
+            """执行四选一审查面板的选择；只有第 1、2 项算确认执行。"""
+            proposal = controller.plan_proposal
+            if proposal is None:
+                return
+            close_plan_panel()
+            if index == 0:
+                state.set_collaboration_mode("default")
+                session.completer = state.completer
+                print(f"{GLYPH['ok']} 已切回 default，按计划开始执行。")
+                start_turn("请按上述计划开始实施。")
+            elif index == 1:
+                state.select_session(None)
+                session.completer = state.completer
+                print(f"{GLYPH['ok']} 已新建会话 {state.session_id} 并切回 default，仅携带计划正文。")
+                start_turn(proposal.content)
+            elif index == 2:
+                # 留在 Plan 模式：不重建 Agent；队列若有待发消息则恢复 FIFO 派发。
+                controller.resume_queue()
+            else:
+                state.set_collaboration_mode("default")
+                session.completer = state.completer
+                print(f"{GLYPH['ok']} 已退出 Plan 模式；未发送的排队消息保留在队列（Alt+Up 取回）。")
+                controller.redraw()
+
+        def send_user_message(text: str, images: Optional[List] = None) -> None:
+            """按普通用户消息通道发送：发送前做 `@文件` 与 `$技能` 展开。"""
+            text, at_images, at_notices = expand_user_message(text, getattr(state, "plugin_skills", None))
+            for notice in at_notices:
+                print(f"{GLYPH['dot']} {notice}")
+            start_turn(text, images or at_images)
+
+        def dispatch_mode_command(mode_id: str, text: str) -> None:
+            """协作模式命令：无参 toggle（default ↔ <id>）；带正文切入后直发正文。"""
+            body = text[len(f"/{mode_id}"):].strip()
+            if not body:
+                target = "default" if state.collaboration_mode == mode_id else mode_id
+                try:
+                    state.set_collaboration_mode(target)
+                except ValueError as exc:
+                    print(f"{GLYPH['fail']} {exc}")
+                    return
+                print(f"{GLYPH['ok']} 协作模式：{state.collaboration_mode}")
+                session.completer = state.completer
+                return
+            if state.collaboration_mode != mode_id:
+                try:
+                    state.set_collaboration_mode(mode_id)
+                except ValueError as exc:
+                    print(f"{GLYPH['fail']} {exc}")
+                    return
+                print(f"{GLYPH['ok']} 协作模式：{state.collaboration_mode}")
+                session.completer = state.completer
+            # 正文不再按命令解析，保留 @ 与 $ 展开后直发；回合结束停留在新模式。
+            send_user_message(body)
 
         def dispatch(text: str, from_queue: bool = False, queue_only: bool = False) -> None:
             text = text.strip()
@@ -1289,8 +1478,13 @@ def _run_application(
                 return
             name = text[1:].split(None, 1)[0] if text.startswith("/") and text[1:].strip() else ""
             builtin = {item[0][1:] for item in COMMANDS}
+            mode_ids = {m.id for m in state.collaboration_modes if m.enabled and m.id != "default"}
+            if controller.plan_proposal is not None and not from_queue:
+                # 面板挂起期间提交普通消息或斜杠命令：面板立即失效，按当前输入处理。
+                close_plan_panel()
             # 用户主动敲下的命令记一次使用；排队重放与菜单内部转派不重复计。
-            if name and not from_queue and (name in builtin or name in state.plugin_commands):
+            if name and not from_queue and (name in builtin or name in mode_ids
+                                            or name in state.plugin_commands):
                 note_used(name)
             if text == "/exit":
                 controller.request_exit()
@@ -1304,6 +1498,8 @@ def _run_application(
                     show_knowledge_status(state)
                 elif name == "session" and text.split()[1:2] == ["results"]:
                     handle_command(state, text)
+                elif name == "default" or name in mode_ids:
+                    print(f"{GLYPH['dot']} 运行中不能切换协作模式，请空闲后重试。")
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
                     if queue_only:
                         controller.enqueue(text)
@@ -1318,6 +1514,12 @@ def _run_application(
             handled = run_report(text) if is_report(text) else handle_command(state, text)
             if handled:
                 session.completer = state.completer
+                return
+            if name == "default":
+                dispatch_mode_command("default", text)
+                return
+            if name in mode_ids:
+                dispatch_mode_command(name, text)
                 return
             if name in state.plugin_commands:
                 _, _, argument = text.partition(" ")
@@ -1348,10 +1550,7 @@ def _run_application(
                 start_continue({"run_id": last, "regenerate": True} if text == "/redo"
                                else {"run_id": last, "input": new_text, "fork": True})
                 return
-            text, at_images, at_notices = expand_at_files(text)
-            for notice in at_notices:
-                print(f"{GLYPH['dot']} {notice}")
-            start_turn(text, at_images)
+            send_user_message(text)
 
         protocol = images_mod.detect_protocol()
         image_max_bytes = int(settings.get("ui.image_max_kb")) * 1024
@@ -1477,6 +1676,18 @@ def _run_application(
         controller = Controller(
             state, asyncio.get_running_loop(), refresh_hud, dispatch, invalidate, render=renderer
         )
+
+        def plan_from_summary(summary: Dict):
+            """plan 模式且本轮正常完成时，解析助手最终文本中的 <proposed_plan> 块。"""
+            if state.collaboration_mode != "plan":
+                return None
+            result = parse_plan(str(summary.get("content") or ""))
+            if result.unclosed:
+                print(f"{GLYPH['dot']} 检测到未闭合的 <proposed_plan> 标签，已停留在 Plan 模式。")
+                return None
+            return result.proposal
+
+        controller.plan_review = plan_from_summary
         background = state.background_delegation
         if background is not None:
             background.attach(asyncio.get_running_loop(), controller.receive_background)

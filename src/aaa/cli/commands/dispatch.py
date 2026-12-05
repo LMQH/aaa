@@ -149,6 +149,12 @@ def handle_command(state: AppState, text: str) -> bool:
         print(f"{GLYPH['ok']} Approval: {state.approval}")
         return True
 
+    if text == "/default":
+        if state.collaboration_mode != "default":
+            state.set_collaboration_mode("default")
+            print(f"{GLYPH['ok']} 协作模式：default")
+        return True
+
     if text == "/model" or text.startswith("/model "):
         argument = text[len("/model"):].strip()
         scope = state.scope()

@@ -7,11 +7,11 @@
 ## 拥有者与不变量
 
 - `build_agent` 是主 Agent 的唯一装配入口。
-- 切换模型、权限模式或交互偏好均重建执行体，不原地改模型或 fallback 配置。
+- 切换模型、权限模式、交互偏好或协作模式均重建执行体，不原地改模型或 fallback 配置；协作模式只改提示词，不改权限轴、交互偏好轴与工具面，也不改会话 id。
 - 持久化固定为 `~/.aaa/data/sessions.db`（`SqliteDb`）；`metadata={"cwd": …}` 写进会话记录，是 `-c` 的目录归属依据。
 - 压缩参数全部来自 `context`（其值来自 `config.toml`）：阈值 `compact_threshold(window, settings)`、`uncompacted_runs=history_runs(settings)`、预算 `compaction_budget(settings)`，并开启压缩消息存储/搜索与溢出即压缩。
 - `tools_for_policy(policy, settings, *, cwd=None, sandbox=None, changed=None, vision=False)` 按统一工具面装配全部内置工具（写类与命令类工具挂 `requires_confirmation` 暂停，由外层 `boundary.judge` 按双轴策略判定），并把 `SandboxPolicy` 与 `Sandbox` 实例传入工具层。
-- `runtime/prompts/` 维护内置中文指令：基础指令（身份与工作方式）、当前目录、权限模式与交互偏好说明、按工具裁剪的工具指引。装配顺序固定为：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限说明 → `<permission_mode>` / `<approval_policy>` / `<sandbox_status>` → shell → PowerShell → 文件与检索 → 后台任务 → 任务清单 → 委派。文本传给 Agno `instructions`，不接管系统消息或授权。
+- `runtime/prompts/` 维护内置中文指令：基础指令（身份与工作方式）、当前目录、权限模式与交互偏好说明、按工具裁剪的工具指引。装配顺序固定为：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限说明 → `<permission_mode>` / `<approval_policy>` / `<sandbox_status>` → 协作模式（`<collaboration_mode name="…">`，`default` 不注入；正文来自内置 `prompts/plan-mode.md`、模式文件或扩展注册）→ shell → PowerShell → 文件与检索 → 后台任务 → 任务清单 → 委派。文本传给 Agno `instructions`，不接管系统消息或授权。
 - 技能由 Agno 原生 `agno.skills.Skills` 装配（`plugins.build_skills`）：三档统一经 `without_scripts()` 禁用 Agno 原生绕沙箱的 `get_skill_script`，仅保留 `get_skill_instructions` 与 `get_skill_reference`，并在 shell 提示词中引导模型经受沙箱保护的 `run_shell_command` 运行技能脚本。来源标签（project/user/builtin）与技能包视图（`PackSkills`）保留不变。
 - 主 Agent 装配 `list_delegations`、`register_delegation`、`delegate_task`、`save_delegation`。宿主注册表跨同一 CLI 实例的 Agent 重建复用；临时定义按原生 run 的用户与会话隔离，保存只接受本轮 HITL 已确认的原始定义。
 - `knowledge` 只经装配点接入：内置是 Agno `Knowledge`（向量库默认 LanceDB、嵌入走 OpenAI 兼容端点，索引按嵌入模型分目录）；外置由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，同样传给 `Agent(knowledge=…)`。检索工具由 Agno 原生注入，说明块由 `system_instructions` 合成，`add_knowledge_to_context` 关闭——没有轮前自动注入。
@@ -21,7 +21,7 @@
 
 ## 对外接口
 
-- `build_agent(..., skills=None, memory=None, delegation=None, delegation_models=(), extensions=None, sandbox=None, cwd=None, approval="on-request") -> Agent`：CLI 提供扩展、技能束、记忆引擎、委派注册表、沙箱实例、交互偏好与可选模型范围。
+- `build_agent(..., skills=None, memory=None, delegation=None, delegation_models=(), extensions=None, sandbox=None, cwd=None, approval="on-request", collaboration_mode="default", collaboration_prompt="") -> Agent`：CLI 提供扩展、技能束、记忆引擎、委派注册表、沙箱实例、交互偏好与当前协作模式提示词。
 - `tools_for_policy(policy, settings, *, cwd=None, sandbox=None, changed=None, vision=False) -> list`：按统一工具面与 `SandboxPolicy` 装配工具，`changed` 是批内共享的改动收集器。
 - `setup_logging(settings)`：为 `agno` 与 `aaa` 配置同一个文件 handler，移除终端 handler 并关闭传播，保证非交互 JSON 输出为纯 JSONL；重复调用不重复挂载；级别取 `log.level`，`AAA_LOG_LEVEL` 可临时覆盖。
 - 日志轮转与库告警阈值来自 `log.max_bytes` / `log.db_warn_bytes`；`sessions.db` 超限只告警，不清理。
@@ -40,6 +40,6 @@
 
 ## 计划
 
-委派演进的缺口清单见 `docs/delegation-design.md`「演进方向」。
+- 委派演进的缺口清单见 `docs/delegation-design.md`「演进方向」。
 
 

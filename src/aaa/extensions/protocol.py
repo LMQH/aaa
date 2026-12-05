@@ -8,7 +8,8 @@
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Literal, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Literal, Optional, Union
 
 CURRENT_PROTOCOL_VERSION = 1
 COMMAND_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -55,6 +56,26 @@ class RenderInfo:
 
     mode: str
     extension: str
+    collaboration_mode: str = "default"
+
+
+@dataclass(frozen=True)
+class CollaborationModeSpec:
+    """协作模式声明：内置、声明式文件与编程式扩展汇聚成同一份注册表条目。
+
+    `instructions` 为提示词正文；callable 形式在渲染时收到 `RenderInfo`。
+    `source` 取 builtin / user / project / extension；`path` 仅文件来源有值。
+    """
+
+    id: str
+    name: str
+    description: str
+    badge: str
+    order: int
+    instructions: Union[str, Callable[[RenderInfo], str]]
+    source: str
+    path: Optional[Path] = None
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -83,6 +104,7 @@ class ToolCall:
 
     name: str
     args: Dict = field(default_factory=dict)
+    collaboration_mode: str = "default"
 
 
 @dataclass(frozen=True)
@@ -194,3 +216,34 @@ class ExtensionContext:
         if not template or not template.strip():
             raise ValueError(f"命令 {name} 的模板不能为空")
         self._registry.register_command(CommandSpec(owner=self.name, name=name, template=template))
+
+    def register_collaboration_mode(
+        self,
+        id: str,
+        *,
+        instructions: Union[str, Callable[[RenderInfo], str]],
+        name: str = "",
+        description: str = "",
+        badge: str = "",
+        order: int = 100,
+    ) -> None:
+        """注册协作模式：与声明式文件汇聚到同一份注册表；同 id 时文件声明优先。
+
+        名称须为 `[a-z0-9][a-z0-9_-]*` 且不是内置保留名（default、plan）；
+        `instructions` 为非空字符串或接收 `RenderInfo` 的渲染函数；`badge`
+        缺省取 `id.upper()`。协作模式只影响系统提示词，不改权限与工具面。
+        """
+        if not COMMAND_NAME_RE.fullmatch(id or ""):
+            raise ValueError(f"协作模式名不合法：{id!r}（须为 [a-z0-9][a-z0-9_-]*）")
+        if id in ("default", "plan"):
+            raise ValueError(f"协作模式名是内置保留名：{id}")
+        if isinstance(instructions, str):
+            if not instructions.strip():
+                raise ValueError(f"协作模式 {id} 的 instructions 不能为空")
+        elif not callable(instructions):
+            raise ValueError(f"协作模式 {id} 的 instructions 须为字符串或渲染函数")
+        self._registry.register_mode(self.name, CollaborationModeSpec(
+            id=id, name=name.strip() or id, description=description.strip(),
+            badge=badge.strip() or id.upper(), order=int(order),
+            instructions=instructions, source="extension",
+        ))

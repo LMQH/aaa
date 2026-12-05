@@ -97,22 +97,31 @@ def skills_for_mode(skills: Optional[Skills], mode: str) -> Optional[Skills]:
     return PackSkills(skills.loaders, member_pack={}, packs=[], allow_scripts=False)
 
 
-def extension_prompt_blocks(registry: Optional[ExtensionRegistry], mode: str, cap: int) -> str:
+def extension_prompt_blocks(
+    registry: Optional[ExtensionRegistry], mode: str, cap: int,
+    collaboration_mode: str = "default",
+) -> str:
     """渲染扩展提示词块（system_tail）；`cap` 为单块字符上限，0 关闭。"""
-    return registry.render_blocks(mode, cap) if registry is not None else ""
+    return registry.render_blocks(mode, cap, collaboration_mode=collaboration_mode) if registry is not None else ""
 
 
-def _extension_hooks(extensions: Optional[ExtensionRegistry]) -> dict:
+def _extension_hooks(extensions: Optional[ExtensionRegistry],
+                     collaboration_mode: str = "default") -> dict:
     """扩展事件的 run 前后钩子：轮前发 run.started/message.user，轮末回放
     tool.* / message.assistant / run.completed。钩子异常由总线隔离。"""
     if extensions is None:
         return {"pre_hooks": [], "post_hooks": []}
     bus = extensions.bus
 
+    def emit(name: str, payload: dict) -> None:
+        payload = dict(payload)
+        payload["collaboration_mode"] = collaboration_mode
+        bus.emit(name, payload)
+
     def pre_hook(run_input, run_context, user_id: Optional[str] = None) -> None:
         content = getattr(run_input, "input_content_string", lambda: "")()
-        bus.emit("run.started", {"run_id": getattr(run_context, "run_id", "")})
-        bus.emit("message.user", {"content": content})
+        emit("run.started", {"run_id": getattr(run_context, "run_id", "")})
+        emit("message.user", {"content": content})
 
     def post_hook(run_output, run_context, user_id: Optional[str] = None) -> None:
         seen = set()
@@ -122,12 +131,12 @@ def _extension_hooks(extensions: Optional[ExtensionRegistry]) -> dict:
             if key in seen:
                 continue
             seen.add(key)
-            bus.emit("tool.called", {"tool": name, "args": getattr(record, "tool_args", None)})
-            bus.emit("tool.returned", {"tool": name, "content": getattr(record, "result", None)})
+            emit("tool.called", {"tool": name, "args": getattr(record, "tool_args", None)})
+            emit("tool.returned", {"tool": name, "content": getattr(record, "result", None)})
         for message in getattr(run_output, "messages", None) or []:
             if getattr(message, "role", "") == "assistant":
-                bus.emit("message.assistant", {"content": getattr(message, "content", "")})
-        bus.emit("run.completed", {"run_id": getattr(run_output, "run_id", "")})
+                emit("message.assistant", {"content": getattr(message, "content", "")})
+        emit("run.completed", {"run_id": getattr(run_output, "run_id", "")})
 
     return {"pre_hooks": [pre_hook], "post_hooks": [post_hook]}
 
@@ -209,6 +218,8 @@ def system_instructions(
     project_max_chars: int = 0,
     approval: str = APPROVAL_ON_REQUEST,
     sandbox_available: bool = True,
+    collaboration_mode: str = "default",
+    collaboration_prompt: str = "",
 ) -> str:
     """系统提示词正文（技能索引由 Agno skills 注入，不在这里）；build_agent 与 /insight 同源。"""
     instructions = instructions_for(
@@ -217,6 +228,8 @@ def system_instructions(
         project_instructions(project_max_chars),
         approval=approval,
         sandbox_available=sandbox_available,
+        collaboration_mode=collaboration_mode,
+        collaboration_prompt=collaboration_prompt,
     )
     if isinstance(memory, MemoryHost):
         instructions = _host_instructions(memory, instructions)
@@ -270,11 +283,13 @@ def build_agent(
     sandbox: Optional[Sandbox] = None,
     cwd: Optional[Path] = None,
     approval: str = APPROVAL_ON_REQUEST,
+    collaboration_mode: str = "default",
+    collaboration_prompt: str = "",
 ) -> Agent:
     """构造 Agent 实例：Provider + Tools + 会话持久化 + 原生压缩 + 记忆。
 
-    切换模型、权限模式或相关配置都重建 Agent，不做原地改：Agno 只在构造时
-    把 fallback_models 转成 fallback_config，原地改两个字段迟早漏掉一个。
+    切换模型、权限模式、交互偏好、协作模式或相关配置都重建 Agent，不做原地改：
+    Agno 只在构造时把 fallback_models 转成 fallback_config，原地改两个字段迟早漏掉一个。
     """
     model = catalog.require(provider, model_id)[1]
 
@@ -316,14 +331,17 @@ def build_agent(
         project_max_chars=int(settings.get("project.instructions_max_chars")),
         approval=approval,
         sandbox_available=sandbox_ok,
+        collaboration_mode=collaboration_mode,
+        collaboration_prompt=collaboration_prompt,
     )
     blocks_text = extension_prompt_blocks(
         extensions, mode, cap=int(settings.get("project.instructions_max_chars")),
+        collaboration_mode=collaboration_mode,
     )
     if blocks_text:
         instructions = f"{instructions}\n\n{blocks_text}"
     memory_options = _memory_options(memory, settings, model_instance, db, instructions)
-    extension_hooks = _extension_hooks(extensions)
+    extension_hooks = _extension_hooks(extensions, collaboration_mode=collaboration_mode)
     if extension_hooks["pre_hooks"]:
         memory_options["pre_hooks"] = memory_options.get("pre_hooks", []) + extension_hooks["pre_hooks"]
     if extension_hooks["post_hooks"]:
@@ -331,7 +349,7 @@ def build_agent(
 
     # 扩展的工具拦截器挂 Agno 原生 tool_hooks（装配点）；没有拦截器就不挂。
     tool_hooks = (
-        [tool_guard(extensions, float(settings.get("extensions.hook_timeout")))]
+        [tool_guard(extensions, float(settings.get("extensions.hook_timeout")), collaboration_mode)]
         if extensions is not None and extensions.interceptors else None
     )
 

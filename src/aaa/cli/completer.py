@@ -55,12 +55,30 @@ class SettingsLike(Protocol):
 
 
 class SlashCompleter(Completer):
-    """补全：/ 开头的命令、/model 后的模型引用，以及 /config 的键。"""
+    """补全：/ 开头的命令、/model 后的模型引用、$ 技能调用，以及 /config 的键。"""
 
-    def __init__(self, models: List[str], settings: SettingsLike, extra_commands: Optional[list] = None) -> None:
+    def __init__(self, models: List[str], settings: SettingsLike, extra_commands: Optional[list] = None,
+                 skills=None) -> None:
         self.models = models
         self.settings = settings
         self.extra_commands = extra_commands or []
+        self.skills = skills
+
+    def _skill_entries(self) -> List[tuple]:
+        """已发现技能的 (名, 首行描述)；无技能束时为空。"""
+        bundle = self.skills
+        if bundle is None:
+            return []
+        entries: List[tuple] = []
+        try:
+            skills = bundle.get_all_skills()
+        except Exception:
+            return entries
+        for skill in skills or ():
+            description = str(getattr(skill, "description", "") or "")
+            first = description.splitlines()[0] if description.splitlines() else ""
+            entries.append((str(getattr(skill, "name", "")), first))
+        return entries
 
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
@@ -140,6 +158,17 @@ class SlashCompleter(Completer):
                     if _score(value, prefix.lower()) is not None:
                         yield _prefix_completion(value, prefix, label)
             return
+
+        # $引用：补全已发现的技能名（显式技能调用，与 @文件 同层）。
+        dollar = text.rfind("$")
+        if dollar >= 0:
+            prefix = text[dollar + 1:]
+            if (not prefix or (" " not in prefix and "\n" not in prefix)
+                    and (dollar == 0 or text[dollar - 1] in " \t\n")):
+                for name, description in self._skill_entries():
+                    if _score(name, prefix.lower()) is not None:
+                        yield _prefix_completion(name, prefix, description)
+                return
 
         # @引用：补全当前目录（递归一层）下的文件。
         if "@" in text:

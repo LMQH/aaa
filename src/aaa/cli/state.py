@@ -16,6 +16,7 @@ from ..config.loader import save_config
 from ..config.paths import DELEGATIONS_DIR, MODEL_CATALOG_CACHE, SKILLS_DIRS
 from ..config.settings import Settings, save
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
+from ..extensions.protocol import CollaborationModeSpec, RenderInfo
 from ..knowledge import KnowledgeEngineError, KnowledgeHost, open_builtin
 from ..knowledge import get_engine as get_knowledge_engine
 from ..memory import MemoryEngineError, MemoryHost, get_engine
@@ -157,6 +158,12 @@ class AppState:
     sandbox: Sandbox = field(default_factory=default_sandbox)
     # 交互报告收集器：非 None 时命令把（文本, 样式）追加到这里而不是打印。
     report_lines: Optional[List] = None
+    # 协作模式注册表（已按 (order, id) 排序）与当前协作模式：交互主会话的内存运行态，
+    # 非交互固定 default；不写入 sessions.db。
+    collaboration_modes: Tuple[CollaborationModeSpec, ...] = ()
+    collaboration_mode: str = "default"
+    # 当前挂起的计划审查提议；只在产出当轮末尾有效，面板关闭即清空。
+    active_plan_proposal: Optional[Any] = None
 
     @classmethod
     def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset(),
@@ -184,6 +191,20 @@ class AppState:
             commands.setdefault(spec.name, plugins.CustomCommand(
                 spec.name, home or Path("."), spec.template, "extension",
             ))
+        # 协作模式：内置 + 用户级 + 已信任项目级文件声明优先，编程式注册补位。
+        modes, mode_warnings = plugins.discover_modes(project, trusted=trusted)
+        seen_extension_modes: set = set()
+        for owner, spec in registry.modes:
+            if spec.id in seen_extension_modes:
+                mode_warnings.append(f"协作模式 {spec.id} 重复注册，先到先得（扩展 {owner}）")
+                continue
+            seen_extension_modes.add(spec.id)
+            if any(m.id == spec.id for m in modes):
+                continue
+            modes.append(spec)
+        modes.sort(key=lambda m: (m.order, m.id))
+        for warning in mode_warnings:
+            logging.getLogger(__name__).warning("%s", warning)
         source_labels = _SOURCE_LABELS
         project_names = [c.name for c in commands.values() if c.source == "project"]
         project_names += [n for n, s in skill_sources.items() if s == "project"]
@@ -204,6 +225,11 @@ class AppState:
         failed = [*registry.disabled, *mcp_failed]
         if failed:
             project_note += f"加载失败 {len(failed)} 个：{'、'.join(failed)}（详见 ~/.aaa/logs/aaa.log）。"
+        if mode_warnings:
+            project_note += (
+                f"协作模式告警 {len(mode_warnings)} 条：{mode_warnings[0]}"
+                + ("…" if len(mode_warnings) > 1 else "")
+            )
         extra_tools = [*mcp_functions]
         extra_tools.extend(plugins.make_create_tools())
         mcp_status = {
@@ -217,9 +243,13 @@ class AppState:
         completer = SlashCompleter(
             [ref.display for ref in scope], settings,
             extra_commands=[
+                (f"/{m.id}", f"[协作模式] {m.description or m.name}")
+                for m in modes if m.id != "default"
+            ] + [
                 (f"/{c.name}", f"[{source_labels[c.source]}] 自定义命令")
                 for c in commands.values()
             ],
+            skills=skills,
         )
         sandbox = default_sandbox()
         memory = _open_memory(settings)
@@ -264,6 +294,7 @@ class AppState:
             project_note=project_note,
             approval=approval,
             sandbox=sandbox,
+            collaboration_modes=tuple(modes),
         )
         return state
 
@@ -293,8 +324,8 @@ class AppState:
     def delegation_owner(self) -> tuple[str, str]:
         return str(self.settings.get("memory.user_id")), self.session_id
 
-    def select_session(self, session: AgentSession | None) -> None:
-        """新建或续接 Agent 会话。"""
+    def select_session(self, session: AgentSession | None, *, keep_collaboration: bool = False) -> None:
+        """新建或续接 Agent 会话；除 `/fork` 显式保留外，协作模式重置回 default。"""
         session_id = session.session_id if session is not None else new_session_id(self.settings)
         if session_id == self.session_id:
             return
@@ -303,6 +334,56 @@ class AppState:
         self.session_id = session_id
         self.approved.clear()
         self.context_tokens = None
+        if not keep_collaboration:
+            self.set_collaboration_mode("default")
+
+    def collaboration_spec(self, mode_id: str) -> Optional[CollaborationModeSpec]:
+        """注册表里已启用的模式声明；不存在或已停用返回 None。"""
+        return next((m for m in self.collaboration_modes if m.id == mode_id and m.enabled), None)
+
+    def collaboration_prompt(self, mode_id: str) -> str:
+        """渲染协作模式提示词：字符串直取，callable 收 RenderInfo；失败视为空并记日志。"""
+        spec = self.collaboration_spec(mode_id)
+        if spec is None or mode_id == "default":
+            return ""
+        instructions = spec.instructions
+        if callable(instructions):
+            try:
+                return str(instructions(RenderInfo(
+                    mode=self.mode, extension="", collaboration_mode=mode_id,
+                ))).strip()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "协作模式 %s 的提示词渲染失败", mode_id, exc_info=True)
+                return ""
+        return str(instructions).strip()
+
+    def set_collaboration_mode(self, mode_id: str) -> None:
+        """切换协作模式：只重建执行体同步提示词，不改权限档、交互偏好与会话 id。
+
+        幂等跳过同值；构造失败时回滚状态并把错误抛给调用方。
+        """
+        if self.collaboration_spec(mode_id) is None:
+            raise ValueError(f"未知协作模式：{mode_id}")
+        if mode_id == self.collaboration_mode:
+            return
+        previous = self.collaboration_mode
+        self.collaboration_mode = mode_id
+        try:
+            self.rebuild_runnable()
+        except Exception:
+            self.collaboration_mode = previous
+            raise
+
+    def cycle_collaboration_mode(self) -> str:
+        """沿注册表 `(order, id)` 顺序循环到下一个已启用模式；只有内置两个时即 default ↔ plan。"""
+        ids = [m.id for m in self.collaboration_modes if m.enabled]
+        if len(ids) < 2:
+            return self.collaboration_mode
+        index = ids.index(self.collaboration_mode) if self.collaboration_mode in ids else 0
+        target = ids[(index + 1) % len(ids)]
+        self.set_collaboration_mode(target)
+        return target
 
     def set_approval(self, approval: str) -> None:
         """切换交互偏好轴（hitl / on-request / never），清审批缓存并重建执行体同步提示词。"""
@@ -357,13 +438,19 @@ class AppState:
             extensions=self.extension_registry,
             sandbox=self.sandbox,
             approval=self.approval,
+            collaboration_mode=self.collaboration_mode,
+            collaboration_prompt=self.collaboration_prompt(self.collaboration_mode),
         )
         self.completer = SlashCompleter(
             [ref.display for ref in self.scope()], self.settings,
             extra_commands=[
+                (f"/{m.id}", f"[协作模式] {m.description or m.name}")
+                for m in self.collaboration_modes if m.id != "default" and m.enabled
+            ] + [
                 (f"/{c.name}", f"[{_SOURCE_LABELS[c.source]}] 自定义命令")
                 for c in self.plugin_commands.values()
             ],
+            skills=self.plugin_skills,
         )
         self.context_tokens = None
 

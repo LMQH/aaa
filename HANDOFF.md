@@ -1,18 +1,29 @@
 # HANDOFF
 
-- 更新日期：2026-12-04
+- 更新日期：2026-12-06
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
-## 当前主线：OS 沙箱与统一工具面（已实现，已提交 dc73c3d）
+## 当前主线：协作模式与 `$<name>` 显式技能调用（已实现，独立 QA 复验通过）
+
+按 `docs/plans/collaboration-mode-spec.md` 五切片（P1–P5）全部落地主树；设计总纲见 `docs/collaboration-mode-design.md`，机制已沉淀进 `docs/architecture.md`、`src/aaa/cli/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/extensions/DESIGN.md` 与 `docs/extending/collaboration-modes.md`：
+
+- **第三正交维度**：协作模式（`CollaborationMode`）与权限约束轴、交互偏好轴完全正交——切换只重建执行体同步 `<collaboration_mode>` 提示词，不改 `SandboxPolicy`、`ApprovalPolicy`、工具面与会话 id；仅交互主会话可用，非交互与委派子代理固定 `default`。
+- **双层注册表**：内置 `default`/`plan`；声明式 `~/.aaa/modes/<id>.md`（免信任）与项目级 `.aaa/modes/`（`trust.KINDS` 新增 `modes`，与既有类别合并一次信任询问）；`ExtensionContext.register_collaboration_mode` 编程式注册，`Event.payload`/`ToolCall`/`RenderInfo` 透传 `collaboration_mode`；`create_plugin(kind="mode")` 每次确认后落盘。
+- **交互入口**：`/<id>` 无参 toggle、带正文切入直发、跨模式直切、`/default` 回默认；顶层优先级 内置命令 > 内置模式 > 自定义模式 > 命令模板；`Shift+Tab` 改绑为按 `(order, id)` 循环协作模式（`/mode` 仍切权限档）；运行/审批/停止期间拒绝切换；状态栏角标 `default` 隐藏、非 `default` 显示 `badge`。
+- **plan 闭环**：轮末一次性解析 `<proposed_plan>`（多块取最后、未闭合提示不弹面板、空块忽略、工具参数不解析），渲染计划卡片并挂四选一审查面板（默认高亮「执行当前会话」，500ms 防误触，优先于 FIFO 排队消息）；四项动作、输入打断关面板、面板关闭即清除 `active_plan_proposal`，不自动写用户仓库。
+- **内置技能与 `$` 调用**：新增 `grill-me`、`code-review`、`diagnosing-bugs` 三个内置技能并更新 `create-extension`；`$<技能名>` 经 `expand_user_message` 与 `@文件` 同层展开（只扫原始输入、去重保序、未命中静默保留），交互与非交互一致，`$` 触发技能补全；`/skills` 契约不变。
+- **收尾**：实施规格 `docs/plans/collaboration-mode-spec.md` 与设计总纲留存用于审核与校对（宪法 2026-12-06 修订：spec/plan 不再强制删除）。
+
+## 已收口主线：OS 沙箱与统一工具面（已实现，已提交 dc73c3d）
 
 核心改造已落地主树并通过离线回归、macOS Seatbelt 真机走查、PTY 交互验证与双轴代码审查；完整机制见 `docs/sandbox-design.md` 与 `src/aaa/sandbox/DESIGN.md`：
 
 - **三维度正交**：权限约束轴（`SandboxPolicy`：三模式文件写硬隔离，读与网络不在沙箱层拦截）× 交互偏好轴（`ApprovalPolicy`：`hitl` / `on-request` / `never`，静默绝不扩权，支持 `--approval`、`/approval` 与 `boundary.default_approval`）× 协作模式（Plan 不删工具、不动沙箱）。
 - **执行与平台**：新增 `src/aaa/sandbox/`（`Sandbox` Protocol、`SeatbeltSandbox`、`BwrapSandbox`、`WindowsStubSandbox`、`_posix.py`）；命令/子进程受限模式经 OS 沙箱执行，内置文件工具留在进程内消费同一 `SandboxPolicy` 并取消敏感读排除。`sandbox` 层严格 fail closed，无沙箱时由 `boundary`/`cli` 显式展示降级提示并退回逐条审批（`never`/非交互/子代理硬拒）。
 - **工具、委派与退役**：三模式统一工具面已切换，命令支持两步显式提权（`denied` → `escalate=true` + `justification` 走调用前 HITL 单次放行）；危险命令全模式统一按交互偏好轴生效；Agno 原生绕沙箱技能脚本工具（`get_skill_script`）三档禁用；MCP 透传 `readOnlyHint`、Python 扩展用 `read_only` 声明只读；委派支持 `sandbox_mode` 单向收窄（Team 向成员传播）与子代理锁定 `never`；旧能力裁剪层（`resolve_policy`/`ModePolicy`/`Isolation`/`capabilities`/`tools_for_mode`）及扩展旧别名已彻底删除。
-- **待确认收尾**：临时规格与切片清单（`docs/plans/sandbox-spec.md` 与 `docs/plans/sandbox/01..08-*.md`）待 owner 确认后删除；Windows OS 沙箱按排期列为独立后置专项。
+- **待确认收尾**：临时规格与切片清单（`docs/plans/sandbox-spec.md` 与 `docs/plans/sandbox/01..08-*.md`）留存用于审核与校对（宪法 2026-12-06 修订后不再强制删除）；Windows OS 沙箱按排期列为独立后置专项。
 
 ## 并行线：CLI 交互与视觉样式优化（已实现，待 owner 验收）
 
@@ -42,8 +53,8 @@
 - `usage` — 读 Agno metrics，写独立 `usage.db` 账本。
 - `sessions/query`、`sessions/index` 与 `sessions/fork` — 会话查询、标题、目录→会话索引与会话分叉。
 - `todo_contract` — TODO 条目契约，tools 与 CLI 共用。
-- `plugins` — 命令模板、技能、MCP 插件的发现与启停；技能包由技能根的分组目录投射（`PACK.md` 描述、`.disabled` 停用）。
-- `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,report,settings_view,usage_stats,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令。
+- `plugins` — 命令模板、协作模式、技能、MCP 插件的发现与启停（`discover_modes`、`CollaborationModeSpec`、`create_plugin(kind="mode")`）；技能包由技能根的分组目录投射（`PACK.md` 描述、`.disabled` 停用）。
+- `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,plan,report,settings_view,usage_stats,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令；`cli/plan.py` 承担 `<proposed_plan>` 解析与容错。
 - `cli/picker` — 自建选择器与单行输入：`❯` 强调色选中、无底色、输入筛选、Esc 逐级返回。
 - `cli/animations` — 启动动画插件：协议、发现与加载；默认 `default`，可选 `sharingan`。默认动画为 6 行块状 `A` 标识 + 半块 `AAA` 字标，版本贴末行，渐变旋转 + 高光扫过。
 
@@ -68,6 +79,7 @@
 - **插话与打断**：运行中 Enter = 温和插话——登记「停止后发送」后等工具边界（当前工具结束或新工具发起时）才请求原生取消，取消终态确认后带现场发出；Esc = 立即打断，温和插话挂起时 Esc 升级为立即；Alt+Enter = 排队（FIFO，轮间自动派发；`ESC`+CR 由 prompt_toolkit 原生解析为 `escape`+`enter`，扩展键终端的 `ESC[27;3;13~` 还原为同键序）。Agno 3.1.12 无轮内消息注入挂点，真 steer 待上游装配点。
 - **非交互**：强制落 `ApprovalPolicy=never`——沙箱边界内的合法操作直接执行，需要审批的越界写、危险命令、提权、未声明只读外部工具与无沙箱降级命令直接拒绝并回填理由（拒绝触发中止时退出码 130）。
 - **`@文件`**：消息里的 `@路径` 在发送时附加内容——图片走图片通道，文本以 `<file>` 块拼进消息（10 万字符截断）；目录与读不了的路径保留原文并提示，补全逻辑不变。
+- **协作模式与 `$` 调用**：协作模式是交互主会话的内存运行态，与权限轴、交互偏好轴、工具面正交；切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`/<id>` toggle、带正文直发，`/default` 回默认，`Shift+Tab` 按 `(order, id)` 循环，运行中拒绝。`/new`、`/session`、重启、`-c`/`-r` 回 `default`，`/fork` 保留；非交互与委派子代理固定 `default`。`plan` 轮末解析 `<proposed_plan>` 弹四选一面板（优先于排队消息，关闭即失效），不自动写用户仓库。`$<技能名>` 只扫用户原始输入，命中技能把 SKILL.md 正文注入当轮消息尾部，未命中静默保留；机制见 `docs/collaboration-mode-design.md` 与 `docs/extending/collaboration-modes.md`。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
 
 ## 待定 / 阻塞
@@ -82,7 +94,7 @@
 
 ## 下一步（既有欠账）
 
-沙箱实施主线优先于本节各项，见上方「当前主线：OS 沙箱与统一工具面」。以下按优先级排列。扩展协议五阶段与终端呈现升级（图片协议、可插拔外部渲染器、主题语义 token）均已交付（见「当前验证证据」），其余为既有欠账。
+沙箱与协作模式两条主线已收口或待验收，本节各项不再被其阻塞。扩展协议五阶段与终端呈现升级（图片协议、可插拔外部渲染器、主题语义 token）均已交付（见「当前验证证据」），其余为既有欠账。
 
 1. 终端键位与全路径：本机可做的都已完成（见「物理终端」条与各验证节）。剩余——
    a. SSH 直连远端时 Shift+Enter 不可用：终端类型（`TERM_PROGRAM`）不随 ssh 传递，远端的 aaa 认不出终端、不开启扩展键；套 tmux 不受影响。owner 2026-11-25 决定：不属于产品问题，只在 `docs/commands.md` 说明，不修。
@@ -102,7 +114,7 @@
 
 1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
-3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个，按使用场景补齐，范围待拆。
+3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grill-me、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品语义先行，架构与模块 `DESIGN.md` 按产品语义逐条复核对齐，范围待拆。
 
 ## 异步委派验证
@@ -132,6 +144,22 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 协作模式与显式技能调用（2026-12-06）
+
+- 日期与环境：2026-12-06，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型 + 隔离临时 HOME + 真实 PTY 终端，不联网（标题生成已替换为本地桩以避免离线端点重试）。
+- 命令或步骤：
+  1. `uvx --offline ruff check src tests`
+  2. `./tests/run.sh`（全量离线回归）
+  3. `PYTHONPATH=src:tests AAA_PYTHON=… .venv/bin/python tests/e2e.py --pty --only P2.15 / P2.11 / P2.14`
+- 预期依据：`docs/plans/collaboration-mode-spec.md` 全部条款；`docs/collaboration-mode-design.md`。
+- 结果：
+  - ruff 全过；`./tests/run.sh` 共 753 项 **OK（skip 1，Windows 平台跳过）**，其中新增 `tests/test_collaboration_modes.py` 62 项（发现与信任门控、排序、冲突隔离、`create_plugin(kind="mode")`、`/plugin` 停用后仍可管理、扩展注册与透传、提示词注入、工具面正交、AppState 生命周期与回滚、`parse_plan` 容错矩阵、`$` 展开与补全）。
+  - PTY `P2.15 协作模式与 plan 闭环` PASS：Shift+Tab 与 `/plan` 切换、`▸ PLAN` 角标、权限档不变、普通文本自然收尾、四选一面板四条路径（Esc 留在 plan、执行当前会话、清空上下文并执行、退出不执行）、`$` 补全与 `$grill-me` 展开。
+  - 既有 `P2.11 HITL` 与 `P2.14 视觉与运行态` PASS（空闲提示改为「⇧Tab 切换协作模式」后同步更新两处等待断言）。
+- 证据位置：`tests/test_collaboration_modes.py`、`tests/pty_cases.py`（`collaboration_case`）、`tests/e2e.py`（P2.15 注册）；受影响模块机制见各 `DESIGN.md`。
+- 独立 QA：[CollabModeQa](agent://CollabModeQa)，受验修订 HEAD `66f4eece0ca7a0d3be5cbfb732e65a4891beb153` + 工作树。首轮 Fail（阻断：`/plugin` 停用协作模式后重启即无法重新启用——管理列表只从已加载注册表取）；已修复（新增 `plugins.iter_mode_files`，`/plugin` 改为直接扫文件系统含停用项）并补两条回归，复验 Pass（用户级与始终信任项目级各一次完整往返：停用 → 重启不加载、不进补全与循环 → 重新启用 → 恢复可用）。
+- 未覆盖：真实渠道端到端对话（假模型离线验证）；`Esc` 防误触 500ms 计时未单独断言（沿用审批面板同一 `ApprovalSelection` 机制）；WezTerm/ghostty 等终端的 `Shift+Tab` 键序未真机走查；`Event.payload` 透传在真实扩展里的消费未实测；全量回归中的 Agno telemetry 外发为既有行为，本轮未改。
 
 ### CLI 交互与视觉样式优化（2026-12-04）
 

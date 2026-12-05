@@ -1,8 +1,9 @@
 """项目级代码扩展的仓库信任：记录、指纹与交互确认。
 
-只对「会执行代码或拉起外部进程」的项目级内容生效：
+只对「会执行代码、拉起外部进程或向模型注入指令」的项目级内容生效：
 - animations、memory_engines：进程内代码；
-- extensions：MCP 声明，会 spawn 外部命令（工具调用的确认跟随权限模式，加载仍需仓库信任）。
+- extensions：MCP 声明，会 spawn 外部命令（工具调用的确认跟随权限模式，加载仍需仓库信任）；
+- modes：协作模式提示词正文，直接注入系统提示词决定模型行为。
 纯文本（commands、AGENTS.md）与用户目录技能不经过本模块；项目级技能纳入 `skills`
 类别——其正文与 `scripts/` 执行面（owner 已接受该信任面，见 `docs/extending/skills.md`）
 都随仓库信任一起确认，未信任时整个项目技能目录不加载。
@@ -23,13 +24,14 @@ from typing import Callable, Dict, Optional, Sequence, Set
 
 from .config.paths import TRUST_FILE
 
-KINDS = ("animations", "memory_engines", "knowledge_engines", "extensions", "skills")
+KINDS = ("animations", "memory_engines", "knowledge_engines", "extensions", "skills", "modes")
 KIND_LABELS = {
     "animations": "启动动画",
     "memory_engines": "记忆引擎",
     "knowledge_engines": "知识引擎",
     "extensions": "MCP 扩展",
     "skills": "技能（含可执行脚本）",
+    "modes": "协作模式",
 }
 # 记录值：`<指纹>` 只信任该内容；`*` 始终信任；`!<指纹>` 该内容已拒绝。
 ALWAYS = "*"
@@ -43,6 +45,9 @@ def _kind_files(project: Dict[str, Path], kind: str) -> list[Path]:
     base = project[kind]
     if not base.is_dir():
         return []
+    if kind == "modes":
+        # 声明文件与其 `.disabled` 伴生标记都进指纹：启停也视为内容变化。
+        return sorted(p for p in base.glob("*.md*") if p.is_file())
     if kind in ("animations", "memory_engines", "knowledge_engines"):
         return sorted(p for p in base.glob("*.py") if p.is_file())
     if kind == "skills":

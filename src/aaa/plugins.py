@@ -1,8 +1,11 @@
-"""扩展点：自定义斜杠命令、插件（MCP）、技能的发现与装配。
+"""扩展点：自定义斜杠命令、协作模式、插件（MCP）、技能的发现与装配。
 
 三个来源，全部在启动时发现、重启生效（`/plugin` 只改 `.disabled` 标记文件）：
 - 命令：`~/.aaa/commands/<name>.md`，一个文件一条命令，正文是提示词模板，
   `$ARGUMENTS` 替换为命令后的剩余文本。
+- 协作模式：`~/.aaa/modes/<id>.md` 与项目级 `.aaa/modes/<id>.md`，可选
+  frontmatter（name/description/badge/order）+ Markdown 协作提示词正文；
+  项目级纳入仓库信任 `modes` 类别，`<id>.md.disabled` 停用。
 - 插件：`~/.aaa/extensions/<name>/extension.toml`，`[mcp]` 段声明一个 MCP
   server（stdio 的 `command`，或远程的 `url` + `transport`）；目录里存在
   `.disabled` 标记文件时停用。
@@ -38,8 +41,10 @@ from agno.skills.loaders.local import LocalSkills
 from agno.tools.function import Function
 
 from .boundary.policy import set_tool_meta
+from .config.paths import MODES_DIR
 from .config.settings import _toml_value
 from .extensions.loader import PythonExtension, discover_python_extensions
+from .extensions.protocol import CollaborationModeSpec
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +103,7 @@ def project_dirs(start: Optional[Path] = None) -> Dict[str, Path]:
         "animations": base / "animations",
         "memory_engines": base / "memory_engines",
         "knowledge_engines": base / "knowledge_engines",
+        "modes": base / "modes",
         "agents_md": root / "AGENTS.md",
     }
 
@@ -115,6 +121,148 @@ def discover_commands(dirs) -> List[CustomCommand]:
             except OSError:
                 continue
             out.append(CustomCommand(f.stem, f, text, source))
+    return out
+
+
+# ---------------------------------------------------------------- 协作模式
+
+# 内置保留名：内置协作模式（default、plan）与内置系统命令；同名模式文件拒绝加载。
+# 命令名与 cli.ui.COMMANDS 保持一致，测试钉住两者。
+BUILTIN_COMMAND_NAMES = frozenset({
+    "help", "config", "provide", "model", "mode", "approval", "default", "todos",
+    "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork",
+    "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
+    "session", "new", "exit",
+})
+RESERVED_MODE_IDS = frozenset({"default", "plan"})
+PLAN_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "plan-mode.md"
+
+
+def _plan_instructions() -> str:
+    try:
+        return PLAN_MODE_PROMPT_FILE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as exc:
+        logger.warning("内置 plan 提示词不可读：%s", exc)
+        return ""
+
+
+def builtin_collaboration_modes() -> List[CollaborationModeSpec]:
+    """内置协作模式：default（空提示词）与 plan（提示词随包文件）。"""
+    return [
+        CollaborationModeSpec(
+            id="default", name="default", description="默认协作模式", badge="",
+            order=0, instructions="", source="builtin",
+        ),
+        CollaborationModeSpec(
+            id="plan", name="plan", description="规划模式：先调研讨论，产出计划确认后再执行",
+            badge="PLAN", order=10, instructions=_plan_instructions(), source="builtin",
+        ),
+    ]
+
+
+def _parse_mode_file(path: Path, source: str) -> Tuple[Optional[CollaborationModeSpec], Optional[str]]:
+    """解析一个 `<id>.md` 模式文件；返回 (声明, 告警)。无效定义返回 (None, 告警)。"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return None, f"协作模式文件不可读，已跳过：{path}（{exc}）"
+    mode_id = path.stem
+    if not COMMAND_NAME.fullmatch(mode_id):
+        return None, f"协作模式名不合法，已跳过：{path}"
+    if mode_id in RESERVED_MODE_IDS or mode_id in BUILTIN_COMMAND_NAMES:
+        return None, f"协作模式 {mode_id} 与内置保留名冲突，已跳过：{path}"
+    meta, body = _frontmatter(text)
+    if not body.strip():
+        return None, f"协作模式 {mode_id} 正文为空，已跳过：{path}"
+    order = 100
+    raw_order = meta.get("order")
+    warning = None
+    if raw_order not in (None, ""):
+        try:
+            order = int(str(raw_order))
+        except (TypeError, ValueError):
+            warning = f"协作模式 {mode_id} 的 order（{raw_order!r}）非法，回落 100：{path}"
+    return CollaborationModeSpec(
+        id=mode_id,
+        name=str(meta.get("name") or "").strip() or mode_id,
+        description=str(meta.get("description") or "").strip(),
+        badge=str(meta.get("badge") or "").strip() or mode_id.upper(),
+        order=order,
+        instructions=body,
+        source=source,
+        path=path,
+    ), warning
+
+
+def discover_modes(
+    project: Optional[Dict[str, Path]] = None, *, trusted: frozenset = frozenset(),
+) -> Tuple[List[CollaborationModeSpec], List[str]]:
+    """发现协作模式：内置 + 用户级 `~/.aaa/modes/` + 已信任项目级 `.aaa/modes/`。
+
+    返回 (按 `(order, id)` 排序的列表, 发现告警)。同 id 按 project > user
+    优先（被覆盖项不报错），同层重名先到先得并记告警；`.disabled` 伴生
+    标记（`<id>.md.disabled`）停用单个模式。未信任仓库的项目模式不加载。
+    """
+    modes: Dict[str, CollaborationModeSpec] = {}
+    warnings: List[str] = []
+    layers: List[Tuple[Path, str]] = []
+    if project and "modes" in trusted:
+        layers.append((project["modes"], "project"))
+    layers.append((MODES_DIR, "user"))
+    for d, source in layers:
+        if not d.is_dir():
+            continue
+        seen_in_layer: set = set()
+        for f in sorted(d.glob("*.md")):
+            if f.name.startswith("."):
+                continue
+            if (d / (f.name + ".disabled")).exists():
+                continue
+            spec, warning = _parse_mode_file(f, source)
+            if warning:
+                warnings.append(warning)
+            if spec is None:
+                continue
+            if spec.id in seen_in_layer:
+                warnings.append(f"协作模式 {spec.id} 在 {source} 层重名，先到先得：{f}")
+                continue
+            seen_in_layer.add(spec.id)
+            # 后扫的层撞上先扫的层（project 已收）时静默跳过：优先级已定，不算告警。
+            modes.setdefault(spec.id, spec)
+    merged = sorted([*builtin_collaboration_modes(), *modes.values()], key=lambda s: (s.order, s.id))
+    return merged, warnings
+
+
+def toggle_mode(path: Path) -> bool:
+    """切换协作模式启停：增删 `<文件>.disabled` 伴生标记；返回切换后的启用状态。"""
+    marker = path.parent / (path.name + ".disabled")
+    if marker.exists():
+        marker.unlink()
+        return True
+    marker.write_text("", encoding="utf-8")
+    return False
+
+
+def iter_mode_files(
+    project: Optional[Dict[str, Path]] = None, *, trusted: frozenset = frozenset(),
+) -> List[Tuple[Path, str]]:
+    """列全部模式声明文件（含已停用）：`/plugin` 管理入口用，与加载态无关。
+
+    返回 (路径, 来源)；已信任项目级在前。停用项照常列出，才能在重启后
+    重新启用。
+    """
+    layers: List[Tuple[Path, str]] = []
+    if project and "modes" in trusted:
+        layers.append((project["modes"], "project"))
+    layers.append((MODES_DIR, "user"))
+    out: List[Tuple[Path, str]] = []
+    for d, source in layers:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.md")):
+            if f.name.startswith("."):
+                continue
+            out.append((f, source))
     return out
 
 
@@ -692,21 +840,24 @@ COMMAND_NAME_RE = COMMAND_NAME
 
 
 def make_create_tools():
-    """agent 创建插件的写入口：`create_plugin`（命令/MCP）与 `create_skill`（技能）。
+    """agent 创建插件的写入口：`create_plugin`（命令/MCP/协作模式）与 `create_skill`（技能）。
 
     路径各自锁死（~/.aaa 与 ~/.agents/skills），逐次确认由
     `requires_confirmation` 保证；写入后提示重启生效。
     """
     def create_plugin(kind: str, name: str, content: str) -> str:
-        """安装一个 aaa 插件：自定义命令或 MCP 插件。
+        """安装一个 aaa 插件：自定义命令、MCP 插件或协作模式。
 
         Args:
-            kind: "command"（自定义斜杠命令）或 "extension"（MCP 插件）。
-            name: 插件名；命令名须为 [a-z0-9][a-z0-9_-]*，且不与内置命令重名。
-            content: 文件全文——command 是提示词模板；extension 是含 [mcp] 段的 TOML。
+            kind: "command"（自定义斜杠命令）、"extension"（MCP 插件）或
+                "mode"（协作模式：可选 frontmatter + Markdown 正文提示词）。
+            name: 插件名；须为 [a-z0-9][a-z0-9_-]*，且不与内置命令或内置
+                协作模式（default、plan）重名。
+            content: 文件全文——command 是提示词模板；extension 是含 [mcp]
+                段的 TOML；mode 是协作模式文件全文。
         """
-        if kind not in ("command", "extension"):
-            return f"未知类型：{kind}（应为 command 或 extension）"
+        if kind not in ("command", "extension", "mode"):
+            return f"未知类型：{kind}（应为 command、extension 或 mode）"
         if not COMMAND_NAME_RE.fullmatch(name or ""):
             return f"名称不合法：{name}（须为 [a-z0-9][a-z0-9_-]*）"
         if not content or not content.strip():
@@ -716,6 +867,14 @@ def make_create_tools():
                 target = COMMANDS_DIR_DEFAULT / f"{name}.md"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
+            elif kind == "mode":
+                if name in RESERVED_MODE_IDS or name in BUILTIN_COMMAND_NAMES:
+                    return f"名称 {name} 是内置保留名，不能用作协作模式。"
+                target = MODES_DIR / f"{name}.md"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name(target.name + ".tmp")
+                tmp.write_text(content, encoding="utf-8")
+                os.replace(tmp, target)
             else:
                 parsed = tomllib.loads(content)
                 if not isinstance(parsed.get("mcp"), dict) or not (
@@ -727,7 +886,12 @@ def make_create_tools():
                 target.write_text(content, encoding="utf-8")
         except (OSError, tomllib.TOMLDecodeError) as exc:
             return f"创建失败：{exc}"
-        hint = "重启后即可使用 /%s" % name if kind == "command" else "重启生效；/plugin 可见"
+        if kind == "mode":
+            hint = "重启后即可用 /%s 切入该协作模式" % name
+        elif kind == "command":
+            hint = "重启后即可使用 /%s" % name
+        else:
+            hint = "重启生效；/plugin 可见"
         return f"已创建 {kind}:{name} → {target}。{hint}。"
 
     def create_skill(name: str, content: str, force: bool = False) -> str:
@@ -764,7 +928,9 @@ def make_create_tools():
         name="create_plugin",
         description=(
             "安装 aaa 插件：kind=command 装自定义斜杠命令（提示词模板），"
-            "kind=extension 装 MCP 插件（[mcp] 段的 TOML）。安装需用户确认，重启 aaa 生效。"
+            "kind=extension 装 MCP 插件（[mcp] 段的 TOML），kind=mode 装协作模式"
+            "（可选 frontmatter + Markdown 协作提示词，重启后 /<名> 切入）。"
+            "安装需用户确认，重启 aaa 生效。"
         ),
         entrypoint=create_plugin,
         requires_confirmation=True,

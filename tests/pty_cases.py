@@ -146,12 +146,12 @@ Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
             repl.send("start-background\r")
             assert repl.wait_for("dispatch-returned", 5), repl.buffer[-1600:]
             repl.buffer = repl.buffer.partition("dispatch-returned")[2]
-            assert repl.wait_for("Shift+Tab 切换权限", 5), repl.buffer[-1600:]
+            assert repl.wait_for("⇧Tab 切换协作模式", 5), repl.buffer[-1600:]
             repl.buffer = ""
             repl.send("foreground-input\r")
             assert repl.wait_for("foreground-complete", 5), repl.buffer[-1600:]
             repl.buffer = repl.buffer.partition("foreground-complete")[2]
-            assert repl.wait_for("Shift+Tab 切换权限", 5), repl.buffer[-1600:]
+            assert repl.wait_for("⇧Tab 切换协作模式", 5), repl.buffer[-1600:]
             (work / "release").touch()
             assert repl.wait_for("automatic-delivery-complete", 5), repl.buffer[-1600:]
             match = re.search(r"后台任务 ([a-f0-9]+)/1 已完成", repl.buffer)
@@ -255,7 +255,7 @@ main()
             return
         # 第二轮：同类写入被拒绝，本轮中止，文件不落盘。
         repl.buffer = ""
-        if not repl.wait_for("Shift+Tab 切换权限", timeout=10):
+        if not repl.wait_for("⇧Tab 切换协作模式", timeout=10):
             record(name, "FAIL", f"第一轮结束后未回到空闲；尾部：{repl.buffer[-300:]!r}")
             return
         repl.buffer = ""
@@ -479,7 +479,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
                 return
         repl.buffer = ""
         repl.send("/config ui.motion none\r")
-        if not repl.wait_for("Shift+Tab 切换权限", 10):
+        if not repl.wait_for("⇧Tab 切换协作模式", 10):
             record(name, "FAIL", f"动效切换后未回到空闲；尾部：{repl.buffer[-300:]!r}")
             return
         # 运行中 Esc：草稿原样保留、绝不自动发送；打断完成后草稿可按 Enter 正常发送。
@@ -500,7 +500,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
             record(name, "FAIL", f"打断后未以取消收尾；尾部：{repl.buffer[-400:]!r}")
             return
         # 等运行彻底收尾（handle 清空后的空闲提示），再按 Enter 提交草稿。
-        if not repl.wait_for("Shift+Tab 切换权限", 15):
+        if not repl.wait_for("⇧Tab 切换协作模式", 15):
             record(name, "FAIL", f"打断后未回到空闲；尾部：{repl.buffer[-400:]!r}")
             return
         time.sleep(0.5)
@@ -511,5 +511,198 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
             record(name, "FAIL", f"草稿按 Enter 未作为新消息发送；尾部：{repl.buffer[-4000:]!r}")
             return
         record(name, "PASS", "顶细线与状态条渲染；主题/动效热切；Esc 只打断且草稿保留后可发送")
+    finally:
+        repl.close()
+
+
+def collaboration_case(record) -> None:
+    """P2.15：协作模式——Shift+Tab/`/plan` 切换、plan 闭环四选一、`$grill-me` 显式调用。
+
+    核验：切换不改权限档、普通文本自然收尾、`<proposed_plan>` 触发四选一面板、
+    「继续规划 / 执行当前会话 / 清空上下文并执行 / 退出不执行」各分支、`$` 补全与展开。
+    """
+    name = "P2.15 协作模式与 plan 闭环（PTY）"
+    home = _home()
+    modes_dir = home / ".aaa" / "modes"
+    modes_dir.mkdir(parents=True, exist_ok=True)
+    (modes_dir / "ask.md").write_text(
+        "---\nname: 答疑\ndescription: 只答疑不改代码\nbadge: ASK\norder: 20\n---\n只答疑不改代码",
+        encoding="utf-8",
+    )
+    work = Path(tempfile.mkdtemp(prefix="aaa-collab-"))
+    secret = home / ".aaa" / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    secret.chmod(0o600)
+    bootstrap = """
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text
+
+PLAN = "<proposed_plan>\\n# 测试计划\\n第一步：读代码\\n第二步：改\\n</proposed_plan>"
+
+class Model(FakeModel):
+    def __init__(self):
+        super().__init__([])
+        self.count = 0
+
+    def _reply(self, kwargs):
+        msg = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        self.count += 1
+        if '<skill name="grill-me">' in msg:
+            return text("skill-ok")
+        if "请按上述计划开始实施" in msg:
+            return text("exec-current")
+        if "测试计划" in msg and "第一步" in msg:
+            return text("exec-fresh")
+        if "计划" in msg:
+            return text(PLAN)
+        return text(f"reply-{self.count}")
+
+    def invoke(self, **kwargs):
+        return self._reply(kwargs)
+
+    async def ainvoke(self, **kwargs):
+        return self._reply(kwargs)
+
+Catalog.build = lambda *args: Model()
+# 标题生成改为本地桩：离线端点会让 openai 客户端重试约 10 秒，期间控制器仍忙，
+# 下一条消息会被当成温和插话，面板轮就被吞掉。
+import aaa.sessions.query as _session_query
+_session_query.generate_title = lambda *args, **kwargs: "COLLAB"
+"""
+    repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
+
+    def wait_idle(timeout: float = 20.0) -> bool:
+        """等控制器空闲（运行与标题生成结束后），再继续下一步输入。"""
+        return repl.wait_for("⇧Tab 切换协作模式", timeout)
+
+    try:
+        if not wait_idle(10):
+            record(name, "FAIL", f"REPL 未就绪；尾部：{repl.buffer[-300:]!r}")
+            return
+        # Shift+Tab：default → plan；角标出现且权限档不变（无 Mode 变更输出）。
+        repl.buffer = ""
+        repl.send("\x1b[Z")
+        if not repl.wait_for("协作模式：plan", 10):
+            record(name, "FAIL", f"Shift+Tab 未切入 plan；尾部：{repl.buffer[-500:]!r}")
+            return
+        if not repl.wait_for("▸ PLAN", 5):
+            record(name, "FAIL", f"plan 角标未显示；尾部：{repl.buffer[-500:]!r}")
+            return
+        # 普通文本自然收尾（无结算守卫）。
+        repl.buffer = ""
+        repl.send("普通讨论\r")
+        if not repl.wait_for("reply-1", 15):
+            record(name, "FAIL", f"plan 模式普通文本未正常收尾；尾部：{repl.buffer[-500:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"第一轮结束后未回到空闲；尾部：{repl.buffer[-500:]!r}")
+            return
+        # `<proposed_plan>` → 四选一面板；先按 Esc（第 3 项）留在 Plan。
+        repl.buffer = ""
+        repl.send("给我计划\r")
+        if not repl.wait_for("计划 · 测试计划", 15):
+            record(name, "FAIL", f"计划卡片未渲染；尾部：{repl.buffer[-800:]!r}")
+            return
+        if "执行当前会话" not in repl.buffer or "清空上下文并执行" not in repl.buffer:
+            record(name, "FAIL", f"四选一面板选项缺失；尾部：{repl.buffer[-800:]!r}")
+            return
+        time.sleep(0.6)
+        repl.send("\x1b")
+        time.sleep(0.5)
+        # 面板已关：继续对话可达模型且仍在 plan（角标仍在）。
+        repl.buffer = ""
+        repl.send("继续讨论\r")
+        if not repl.wait_for("reply-3", 15):
+            record(name, "FAIL", f"留在 plan 后继续对话失败；尾部：{repl.buffer[-600:]!r}")
+            return
+        if "▸ PLAN" not in repl.buffer:
+            record(name, "FAIL", f"Esc 后未停留在 plan；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"继续讨论后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # 第 1 项（默认高亮）：执行当前会话——切回 default 并发执行指令。
+        repl.buffer = ""
+        repl.send("给我计划\r")
+        if not repl.wait_for("执行当前会话", 15):
+            record(name, "FAIL", f"计划面板未再次出现；尾部：{repl.buffer[-600:]!r}")
+            return
+        time.sleep(0.6)
+        repl.send("\r")
+        if not repl.wait_for("已切回 default", 10):
+            record(name, "FAIL", f"执行当前会话未切回 default；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not repl.wait_for("exec-current", 15):
+            record(name, "FAIL", f"执行指令未发送；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"执行轮结束后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # /plan 再入；第 2 项：清空上下文并执行——新会话仅带计划正文。
+        repl.buffer = ""
+        repl.send("/plan\r")
+        if not repl.wait_for("协作模式：plan", 10):
+            record(name, "FAIL", f"/plan 未切入；尾部：{repl.buffer[-400:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("给我计划\r")
+        if not repl.wait_for("执行当前会话", 15):
+            record(name, "FAIL", f"计划面板未出现；尾部：{repl.buffer[-600:]!r}")
+            return
+        repl.send("\x1b[B")
+        time.sleep(0.6)
+        repl.send("\r")
+        if not repl.wait_for("仅携带计划正文", 10):
+            record(name, "FAIL", f"清空上下文并执行未新建会话；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not repl.wait_for("exec-fresh", 15):
+            record(name, "FAIL", f"新会话未收到计划正文；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"新会话执行轮结束后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # 第 4 项：退出 Plan 模式但不执行。
+        repl.buffer = ""
+        repl.send("/plan\r")
+        if not repl.wait_for("协作模式：plan", 10):
+            record(name, "FAIL", f"/plan 未再切入；尾部：{repl.buffer[-400:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("给我计划\r")
+        if not repl.wait_for("执行当前会话", 15):
+            record(name, "FAIL", f"计划面板未出现；尾部：{repl.buffer[-600:]!r}")
+            return
+        for _ in range(3):
+            repl.send("\x1b[B")
+            time.sleep(0.2)
+        time.sleep(0.5)
+        repl.send("\r")
+        if not repl.wait_for("已退出 Plan 模式", 10):
+            record(name, "FAIL", f"退出不执行未生效；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"退出后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # `$grill-me`：先看补全菜单（描述片段连续可匹配），收起菜单后整句发送验证展开。
+        repl.buffer = ""
+        repl.send("$gr")
+        if not repl.wait_for("面向模糊需求", 5):
+            record(name, "FAIL", f"$ 补全未列出 grill-me；尾部：{repl.buffer[-600:]!r}")
+            return
+        repl.send("\x1b")
+        time.sleep(0.3)
+        repl.send("ill-me 这是什么\r")
+        if not repl.wait_for("skill-ok", 15):
+            record(name, "FAIL", f"$grill-me 正文未展开；尾部：{repl.buffer[-800:]!r}")
+            return
+        record(name, "PASS", "Shift+Tab//plan 切换与角标；plan 普通收尾；四选一四条路径；$ 补全与展开")
     finally:
         repl.close()

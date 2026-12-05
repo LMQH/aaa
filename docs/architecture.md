@@ -91,6 +91,10 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 工具失败一律变成 `Error: …` 文本回填给模型，不抛穿进程；非交互模式与后台委派子代理固定落入 `ApprovalPolicy=never`（彻底静默·越界硬拒）。调用前统一经 `boundary.judge` 按 `SandboxPolicy` × `ApprovalPolicy` 双轴判定。外置记忆与知识库引擎为受信任进程内插件，自行声明工具确认规则。
 
+**协作模式（第三正交维度）**
+
+执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与协作模式（`CollaborationMode`，对话的工作姿态）。协作模式只把一段提示词注入系统提示词：进入、切换或退出不改变权限与审批，不增删、不隐藏任何工具，工具装配与权限判定对它零感知；仅限交互主会话（REPL），非交互与委派子代理固定 `default`。内置 `default` 与 `plan`，自定义经 `~/.aaa/modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_collaboration_mode` 开放；机制见 [`collaboration-mode-design.md`](collaboration-mode-design.md)。
+
 **隔离能力**
 
 命令与子进程在受限模式（`read-only` / `workspace-write`）下经 `sandbox` 执行 **OS 级文件写硬隔离**（首版已实现 macOS Seatbelt 与 Linux `bubblewrap`；Windows OS 沙箱列为后置专项，显式上报不可用并由外层降级为逐条确认或硬拒）。内置文件工具留在进程内消费同一份 `SandboxPolicy` 按 `realpath` 强校验写入，并取消 `.env*`/`*.pem`/`.ssh` 等敏感读排除以与命令读语义统一（`grep`/`find` 仅保留大目录剪枝）。OS 沙箱专注文件写隔离，读与网络不在沙箱层拦截；完整机制见 [`sandbox-design.md`](sandbox-design.md) 与 [`src/aaa/sandbox/DESIGN.md`](../src/aaa/sandbox/DESIGN.md)。
