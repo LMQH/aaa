@@ -146,3 +146,61 @@ class ToolStatusTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThemeAndFuseTest(unittest.TestCase):
+    """主题化 Markdown 与超长行熔断：背景剥离、token 着色与 diff 折叠。"""
+
+    def test_markdown_strips_code_block_background(self) -> None:
+        out = render_markdown("```python\nx = 1\n```\n", color=True)
+        self.assertNotIn("48;2;", out)
+        self.assertNotIn("48;5;", out)
+        self.assertIn("x = 1", plain(out))
+
+    def test_themed_markdown_applies_token_colors(self) -> None:
+        from aaa.cli.ui import code_theme_for, markdown_theme
+
+        out = render_markdown(
+            "# 一级标题", color=True,
+            theme=markdown_theme("default"), code_theme=code_theme_for("default"),
+        )
+        self.assertIn("\x1b[1;38;2;", out)  # 标题粗体且前景来自主题 token
+
+    def test_all_themes_render_markdown(self) -> None:
+        from aaa.cli.ui import THEME_TOKENS, code_theme_for, markdown_theme
+
+        for name in THEME_TOKENS:
+            with self.subTest(theme=name):
+                out = render_markdown(
+                    "# 标题\n\n正文\n\n```python\nprint(1)\n```", color=True,
+                    theme=markdown_theme(name), code_theme=code_theme_for(name),
+                )
+                self.assertIn("标题", plain(out))
+                self.assertIn("正文", plain(out))
+                self.assertIn("print(1)", plain(out))
+
+    def test_overlong_line_skips_syntax_highlight(self) -> None:
+        stream = MarkdownStream(color=True)
+        blob = "x" * 5000 + "结束标记"
+        out = stream.feed(f"```text\n{blob}\n```\n")
+        self.assertIn(blob, plain(out))
+        self.assertNotIn("\x1b[", out)  # 熔断路径输出无任何转义样式
+
+    def test_render_diff_folds_beyond_max_lines(self) -> None:
+        text = "\n".join(f"-旧{index}" for index in range(40))
+        text += "\n" + "\n".join(f"+新{index}" for index in range(40))
+        out = render_diff(text, color=False, max_lines=10)
+        self.assertEqual(len(out.splitlines()), 11)
+        self.assertIn("其余 70 行", out)
+        self.assertIn("按 Ctrl-O 查看完整详情", out)
+
+    def test_diff_limit_counts_wrapped_terminal_rows(self) -> None:
+        from prompt_toolkit.utils import get_cwidth
+
+        for color in (False, True):
+            with self.subTest(color=color):
+                out = plain(render_diff("+" + "x" * 100, width=20, color=color, max_lines=2))
+                rows = out.splitlines()
+                self.assertEqual(len(rows), 3)
+                self.assertTrue(all(get_cwidth(row) <= 20 for row in rows[:2]))
+                self.assertIn("其余", rows[2])

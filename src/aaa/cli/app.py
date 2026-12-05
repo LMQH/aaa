@@ -35,6 +35,7 @@ from prompt_toolkit.layout import (
 )
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.output import create_output
+from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.shortcuts import print_formatted_text
 
@@ -43,6 +44,7 @@ from .. import trust as trust_mod
 from ..boundary.policy import (
     APPROVAL_NEVER,
     APPROVAL_ON_REQUEST,
+    MODE_FULL,
     MODE_READ,
     MODES,
     sandbox_policy,
@@ -90,6 +92,8 @@ from .run import (
     HumanEmitter,
     JsonEmitter,
     PlainEmitter,
+    code_theme_for,
+    markdown_theme,
     stream_continue,
     stream_run,
 )
@@ -99,6 +103,7 @@ from .ui import (
     COMMANDS,
     EDITOR_PROMPT,
     GLYPH,
+    THEME_TOKENS,
     completion_rows,
     editor_status,
     ellipsize,
@@ -106,6 +111,7 @@ from .ui import (
     set_cursor_color,
     style_for,
     todo_lines,
+    wrap,
 )
 from .usage_stats import note_used
 
@@ -614,7 +620,16 @@ def _run_application(
         except Exception:
             logger.exception("banner rendering failed")
     print("输入 /help 查看命令。")
-    set_cursor_color("#7fd1ff")
+    theme_state = {"current": str(settings.get("ui.theme")), "low": False}
+
+    def apply_cursor(theme: str) -> None:
+        """光标色随主题 token；`default` 恢复终端默认，不硬编码颜色。"""
+        color = str(THEME_TOKENS.get(theme, THEME_TOKENS["default"]).get("cursor", "default"))
+        if not color or color == "default":
+            reset_cursor_color()
+        else:
+            set_cursor_color(color)
+
     named: set = set()
 
     async def interactive(terminal_input) -> None:
@@ -638,30 +653,42 @@ def _run_application(
         def sync_approval() -> None:
             approval_ui.sync(controller.approval if controller is not None else None)
 
+        approval_size = {"rows": 0, "visible": False}
+
         def approval_rows() -> FormattedText:
+            """审批理由按可用高度截断，选项各占一行。"""
             sync_approval()
             approval = controller.approval
+            size = session.app.output.get_size()
+            cap = max(0, size.rows - 4 - (3 if tool_details.expanded else 0))
             name = sanitize(approval.name) if approval is not None else ""
-            choices = _approval_choices(approval)
-            fragments = [("class:picker.title", f"审批 {name}")]
-            fragments.append(("", "\n"))
             description = getattr(approval, "description", None) if approval is not None else None
-            if description:
-                for line in sanitize(str(description)).splitlines():
-                    fragments.append(("class:picker.description", line))
+            desc_lines = wrap(sanitize(str(description)), size.columns) if description else []
+            choices = _approval_choices(approval)
+            required = len(choices) + 2
+            approval_size["visible"] = cap >= required
+            if not approval_size["visible"]:
+                lines = [[("class:picker.hint", "窗口太矮，放大后才能批准；Esc 拒绝")]]
+            else:
+                budget = cap - required
+                shown = desc_lines[:budget]
+                if len(desc_lines) > budget and budget:
+                    shown = desc_lines[:budget - 1] + ["… 按 Ctrl-O 查看完整详情"]
+                lines = [[("class:picker.title", f"审批 {name}")]]
+                lines.extend([[("class:picker.description", line)] for line in shown])
+                for index, (label, _) in enumerate(choices):
+                    selected = index == approval_ui.index
+                    lines.append([
+                        ("class:picker.pointer" if selected else "", GLYPH["pointer"] + " " if selected else "  "),
+                        ("class:picker.selected" if selected else "class:picker.description", label),
+                    ])
+                lines.append([("class:picker.hint", "↑↓ 选择 · Enter 确认 · Esc 拒绝 · Ctrl-O 详情")])
+            approval_size["rows"] = len(lines)
+            fragments = []
+            for index, line in enumerate(lines):
+                if index:
                     fragments.append(("", "\n"))
-            for index, (label, _) in enumerate(choices):
-                selected = index == approval_ui.index
-                marker = GLYPH["pointer"] + " " if selected else "  "
-                style = "class:picker.selected" if selected else "class:picker.description"
-                fragments.append(("class:picker.pointer" if selected else "", marker))
-                fragments.append((style, label))
-                fragments.append(("", "   "))
-            fragments.append(("", "\n"))
-            fragments.append((
-                "class:picker.hint",
-                "↑↓ 选择 · Enter 确认 · Esc 拒绝",
-            ))
+                fragments.extend(line)
             return FormattedText(fragments)
 
         @kb.add("up", filter=approval_filter, eager=True)
@@ -682,7 +709,7 @@ def _run_application(
             approval_enter(
                 event.current_buffer,
                 data,
-                approval_ui.ready(),
+                approval_ui.ready() and approval_size["visible"],
                 _approval_choices(approval)[approval_ui.index][1],
                 controller.answer,
             )
@@ -699,22 +726,55 @@ def _run_application(
             else:
                 controller.answer(False)
 
-        @kb.add("pageup", filter=approval_filter, eager=True)
-        @kb.add("pagedown", filter=approval_filter, eager=True)
+        @kb.add("pageup", filter=approval_filter & Condition(lambda: not tool_details.expanded), eager=True)
+        @kb.add("pagedown", filter=approval_filter & Condition(lambda: not tool_details.expanded), eager=True)
         def _(event) -> None:
             """审批期间不把 PageUp/PageDown 交给历史，避免替换草稿。"""
+
+        SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+        motion_state = {"frame": 0, "task": None}
+
+        def _motion_glyph(motion: str) -> str:
+            if motion == "full":
+                return SPINNER_FRAMES[motion_state["frame"] % len(SPINNER_FRAMES)]
+            return GLYPH["working"]
 
         def activity() -> str:
             if controller is None:
                 return ""
+            motion = "none" if os.environ.get("NO_COLOR") else str(settings.get("ui.motion"))
             parts = []
             if controller.phase == "stopping":
-                parts.append("正在停止…")
+                parts.append(f"{_motion_glyph(motion)} 正在停止… · {controller.elapsed_seconds()}s")
             elif controller.busy and controller.approval is None:
-                parts.append(f"{GLYPH['working']} 运行中…")
+                label = controller.current_tool or ("思考中…" if controller.phase == "running" else "启动中…")
+                parts.append(f"{_motion_glyph(motion)} {label} · {controller.elapsed_seconds()}s")
             if controller.queue:
                 parts.append(f"排队 {len(controller.queue)}")
+            counts = controller.background_counts()
+            if counts and (counts.get("running") or counts.get("pending")):
+                parts.append(f"⑂ 后台 {counts['running']}/{counts['pending']}")
             return " · ".join(parts)
+
+        async def _motion_tick() -> None:
+            """低帧率刷新：full 步进 spinner 帧（~8fps），reduced 仅按秒更新耗时。"""
+            try:
+                while True:
+                    motion = "none" if os.environ.get("NO_COLOR") else str(settings.get("ui.motion"))
+                    if controller is None or not controller.busy or controller.approval is not None or motion == "none":
+                        return
+                    if motion == "full":
+                        motion_state["frame"] += 1
+                    invalidate()
+                    await asyncio.sleep(0.125 if motion == "full" else 1.0)
+            finally:
+                motion_state["task"] = None
+
+        def sync_motion() -> None:
+            if (motion_state["task"] is None and controller is not None and controller.busy
+                    and controller.approval is None and not os.environ.get("NO_COLOR")
+                    and str(settings.get("ui.motion")) != "none"):
+                motion_state["task"] = asyncio.ensure_future(_motion_tick())
 
         def editor_hint() -> FormattedText:
             if is_done() or controller is None or controller.phase == "stopping":
@@ -739,7 +799,14 @@ def _run_application(
                 print(f"{GLYPH['dot']} 窗口太矮：收起草稿或放大窗口后再按 Ctrl-O。")
             event.app.invalidate()
 
-        details_open = Condition(lambda: tool_details.expanded) & ~approval_filter
+        @kb.add("c-o", filter=approval_filter)
+        def _(event) -> None:
+            """审批挂起期间展开/收起工具详情，不退出、不拒绝当前审批。"""
+            if not tool_details.toggle():
+                print(f"{GLYPH['dot']} 暂无工具详情。")
+            event.app.invalidate()
+
+        details_open = Condition(lambda: tool_details.expanded)
 
         @kb.add("pageup", filter=details_open)
         def _(event) -> None:
@@ -759,12 +826,8 @@ def _run_application(
                 tool_details.toggle()
                 event.app.invalidate()
             elif controller.busy:
-                draft = event.current_buffer.text
-                if draft.strip() and controller.phase != "stopping":
-                    controller.stop_and_send(draft)
-                    event.current_buffer.reset()
-                else:
-                    controller.cancel()
+                # Esc 只打断：草稿原样留在编辑器，绝不读取或清空；温和插话挂起时升级为立即打断。
+                controller.cancel()
 
 
         @kb.add("s-tab", filter=~approval_filter)
@@ -893,11 +956,15 @@ def _run_application(
 
         cli_output = create_output()
         depth = banner_view._color_depth(cli_output)
-        if depth is not None:
-            try:
-                cli_output.default_color_depth = depth
-            except AttributeError:
-                pass
+        theme_state["low"] = depth is None or depth in (ColorDepth.DEPTH_1_BIT, ColorDepth.DEPTH_4_BIT)
+        try:
+            cli_output.default_color_depth = (
+                ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else
+                ColorDepth.DEPTH_4_BIT if theme_state["low"] or theme_state["current"] == "ansi" else depth
+            )
+        except AttributeError:
+            pass
+        apply_cursor(theme_state["current"] if not theme_state["low"] else "ansi")
         session = PromptSession(
             input=terminal_input,
             output=cli_output,
@@ -906,12 +973,14 @@ def _run_application(
             completer=state.completer,
             complete_while_typing=True,
             reserve_space_for_menu=0,
-            style=style_for(settings.get("ui.theme")),
-            prompt_continuation=lambda width, *_: " " * width,
+            style=style_for(theme_state["current"], low_color=theme_state["low"]),
+            prompt_continuation=lambda width, *_: "▎ " + " " * max(0, width - 2),
             rprompt=editor_hint,
             key_bindings=kb,
         )
         editor = session.layout.current_window
+        # 通栏淡底色带：只铺输入区窗口背景，无左右边框字符，复制零污染。
+        editor.style = "class:composer.band"
         completion_open = Condition(lambda: session.default_buffer.complete_state is not None)
         builtin_menu = _completion_float(session.layout.container)
         if builtin_menu is not None:
@@ -948,7 +1017,7 @@ def _run_application(
 
         def layout_rows() -> tuple[int, int]:
             size = session.app.output.get_size()
-            above = 1 + bool(activity()) + (3 if controller and controller.approval else 0)
+            above = 2 + bool(activity()) + (approval_size["rows"] if controller and controller.approval else 0)
             # Leave a terminal line outside the active area; long drafts scroll in the editor.
             available = max(1, size.rows - above - 1 - len(menu_rows()))
             draft_rows = editor.content.preferred_height(
@@ -956,7 +1025,9 @@ def _run_application(
             ) or 1
             return draft_rows, available - draft_rows
 
-        session.app.before_render += lambda app: sync_approval()
+        session.app.before_render += lambda app: (
+            sync_approval(), approval_rows() if approval_active() else None, sync_motion()
+        )
 
         def pane_rows() -> int:
             return max(0, layout_rows()[1])
@@ -1017,7 +1088,7 @@ def _run_application(
             filter=~is_done & Condition(lambda: bool(activity())),
         )
         approval_view = ConditionalContainer(
-            Window(FormattedTextControl(approval_rows), height=3, wrap_lines=False),
+            Window(FormattedTextControl(approval_rows), height=lambda: max(approval_size["rows"], 1), wrap_lines=False),
             filter=~is_done & approval_filter,
         )
         panel_height = Condition(lambda: bool(panel_lines()))
@@ -1027,6 +1098,20 @@ def _run_application(
                 height=lambda: max(len(panel_lines()), 1), wrap_lines=False,
             ),
             filter=~is_done & panel_height,
+        )
+
+        def composer_rule() -> FormattedText:
+            """顶部全宽语义细线：全权限或无沙箱降级时切换暖警色。"""
+            columns = max(1, session.app.output.get_size().columns)
+            alert = state.mode == MODE_FULL or (
+                hasattr(state, "sandbox_probe") and not state.sandbox_probe().available
+            )
+            style = "class:composer.rule.alert" if alert else "class:composer.rule"
+            return FormattedText([(style, "─" * columns)])
+
+        rule_view = ConditionalContainer(
+            Window(FormattedTextControl(composer_rule), height=1, wrap_lines=False),
+            filter=~is_done,
         )
         status_view = ConditionalContainer(
             Window(
@@ -1041,7 +1126,7 @@ def _run_application(
         )
         session.layout.container = HSplit(
             [
-                todo_view, detail_view, approval_view, activity_view, panel_view, status_view,
+                todo_view, detail_view, approval_view, activity_view, panel_view, rule_view, status_view,
                 session.layout.container, menu_view,
             ],
             align=VerticalAlign.TOP,
@@ -1297,10 +1382,23 @@ def _run_application(
         class AppRenderer(HumanEmitter):
             """事件先更新 HUD，再按统一渲染输出。"""
 
+            def __init__(self) -> None:
+                super().__init__(
+                    theme=lambda: str(settings.get("ui.theme")),
+                    settings_get=settings.get,
+                )
+
             def _write(self, text: str) -> None:
                 # Only renderer-owned ANSI reaches the formatted terminal sink.
                 with set_app(session.app):
                     print_formatted_text(ANSI(text), end="", output=session.app.output)
+
+            def _terminal_width(self) -> int:
+                return session.app.output.get_size().columns
+
+            def preview_approval(self, name, args, description=None) -> None:
+                tool_details.update("approval", tool=name, args=args, description=description)
+                super().preview_approval(name, args, description)
 
             def event(self, kind: str, **data) -> None:
                 tool_details.update(kind, **data)
@@ -1331,6 +1429,24 @@ def _run_application(
 
         reload_session_hud()
         renderer = AppRenderer()
+
+        def apply_theme() -> None:
+            """`ui.theme` 即时生效：重建样式对象、同步光标色与 Markdown 主题，不重建 Agent。"""
+            theme = str(settings.get("ui.theme"))
+            if theme == theme_state["current"]:
+                return
+            theme_state["current"] = theme
+            try:
+                cli_output.default_color_depth = (
+                    ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else
+                    ColorDepth.DEPTH_4_BIT if theme_state["low"] or theme == "ansi" else depth
+                )
+            except AttributeError:
+                pass
+            session.app.style = style_for(theme, low_color=theme_state["low"])
+            renderer.markdown.retarget(markdown_theme(theme), code_theme_for(theme))
+            apply_cursor(theme if not theme_state["low"] else "ansi")
+            session.app.invalidate()
         if bool(settings.get("ui.external_renderers")) and protocol is not None:
             specs = renderers_mod.available()
             if specs:
@@ -1381,15 +1497,24 @@ def _run_application(
         git_task = asyncio.create_task(git_loop())
         pending = options.message
         draft = ""
+        turn_ran = False
         try:
             while not controller.shutdown:
                 if pending is not None:
                     text, pending = pending, None
                     print(EDITOR_PROMPT + text)
                 else:
+                    if turn_ran:
+                        # 回合之间保留 1 空行；用户消息以左竖条锚定回合起点。
+                        print()
+                        turn_ran = False
                     try:
                         text = await session.prompt_async(
-                            FormattedText([("class:prompt", EDITOR_PROMPT)]), default=draft,
+                            FormattedText([
+                                ("class:transcript.user_bar", "▎ "),
+                                ("class:prompt", EDITOR_PROMPT),
+                            ]),
+                            default=draft,
                         )
                     except KeyboardInterrupt:
                         continue
@@ -1407,8 +1532,14 @@ def _run_application(
                     controller.clear_background(before_owner)
                 if state.session_id != before_session:
                     reload_session_hud()
+                if text.strip():
+                    turn_ran = True
+                apply_theme()
                 draft = prefill.pop(0) if prefill else ""
         finally:
+            motion_task = motion_state.get("task")
+            if motion_task is not None:
+                motion_task.cancel()
             controller.request_exit()
             if background is not None:
                 await background.close()

@@ -1,4 +1,8 @@
-"""`/provide` 渠道编辑器：选择平台或自定义，探查模型，写回 secret.yaml。"""
+"""`/provide` 渠道编辑器：选择平台或自定义，探查模型，写回 secret.yaml。
+
+列表单选统一走内置选择器（`cli.picker`，主题配色与输入筛选），文本输入用
+内置单行输入；密码保持遮蔽输入不回显明文，模型多选保留勾选表单。
+"""
 
 import copy
 import re
@@ -8,6 +12,7 @@ import questionary
 
 from ...config.loader import CONFIG_VERSION, SECRET_FILE, probe_models, save_config
 from ...model.provider import API_CLASSES, DEFAULT_API, PRESETS, ProviderPreset
+from .. import picker
 from ..ui import UI_STYLE
 from .shared import _ask_menu
 
@@ -36,32 +41,33 @@ def configure(existing: Optional[Dict], settings) -> Optional[Dict]:
     """
     base = copy.deepcopy(existing) if existing else {}
     providers: Dict[str, Dict] = base.get("providers") or {}
+    theme = str(settings.get("ui.theme"))
     print("\n渠道配置\n")
 
-    provider_id = _choose_channel(providers)
+    provider_id = _choose_channel(providers, theme)
     if provider_id is None:
         return None
     raw = providers.get(provider_id) or {}
     preset: Optional[ProviderPreset] = None
     if provider_id == NEW_CHANNEL:
-        picked = _choose_preset()
+        picked = _choose_preset(theme)
         if picked is None:
             return None
         if isinstance(picked, ProviderPreset):
             preset = picked
         provider_id = _ask_channel_id(
-            providers, default=preset.id if preset is not None else None
+            providers, default=preset.id if preset is not None else None, theme=theme,
         )
         if not provider_id:
             return None
         raw = {}
 
-    channel = _edit_channel(provider_id, raw, settings, preset=preset)
+    channel = _edit_channel(provider_id, raw, settings, preset=preset, theme=theme)
     if channel is None:
         return None
     providers[provider_id] = channel
 
-    default = _default_choice(providers, base.get("default"))
+    default = _default_choice(providers, base.get("default"), theme)
     if default is None:
         return None
 
@@ -76,39 +82,51 @@ def configure(existing: Optional[Dict], settings) -> Optional[Dict]:
     return config
 
 
-def _choose_channel(providers: Dict[str, Dict]) -> Optional[str]:
+def _picked(value) -> bool:
+    """picker 结果是否为取消（BACK/ABORT 或空）。"""
+    return value is None or value in (picker.BACK, picker.ABORT)
+
+
+def _choose_channel(providers: Dict[str, Dict], theme: str) -> Optional[str]:
     if not providers:
         return NEW_CHANNEL
-    choices = [
-        questionary.Choice(f"{pid}  ({raw.get('base_url')})", value=pid)
+    items = [
+        picker.Item(pid, f"{pid}  ({raw.get('base_url')})")
         for pid, raw in providers.items()
     ]
-    choices.append(questionary.Choice(NEW_CHANNEL, value=NEW_CHANNEL))
-    return _ask_menu(questionary.select("编辑哪个渠道", choices=choices, style=UI_STYLE))
+    items.append(picker.Item(NEW_CHANNEL, NEW_CHANNEL))
+    picked = picker.choose("编辑哪个渠道", items, theme=theme)
+    return None if _picked(picked) else picked
 
 
-def _choose_preset():
-    """「平台」菜单：按「厂商直连 / 聚合平台 / 本地服务」分节展示，节名小节头。
+def _choose_preset(theme: str):
+    """「平台」菜单：按「厂商直连 / 聚合平台 / 本地服务」分组标题展示。
 
     返回 ProviderPreset、CUSTOM_PLATFORM；取消返回 None。
     """
-    choices = []
+    items: List[picker.Item] = []
     current = None
     for preset in PRESETS:
         if preset.group != current:
             current = preset.group
-            choices.append(questionary.Separator(f"  {current}"))
-        choices.append(questionary.Choice(f"{preset.label}  {preset.base_url}", value=preset))
-    choices.append(questionary.Separator(" "))
-    choices.append(questionary.Choice("Custom（OpenAILike）", value=CUSTOM_PLATFORM))
-    return _ask_menu(questionary.select("平台", choices=choices, style=UI_STYLE))
+            items.append(picker.Item(None, current, header=True))
+        items.append(picker.Item(preset, f"{preset.label}  {preset.base_url}"))
+    items.append(picker.Item(CUSTOM_PLATFORM, "Custom（OpenAILike）"))
+    picked = picker.choose(
+        "平台", items, subtitle="Enter 选择 · 输入筛选 · Esc 取消", theme=theme,
+    )
+    return None if _picked(picked) else picked
 
 
-def _ask_channel_id(providers: Dict[str, Dict], default: Optional[str] = None) -> Optional[str]:
-    value = _ask_menu(questionary.text(
-        "渠道 id（用作 /model 的前缀）", default=default or "", style=UI_STYLE
-    ))
-    value = (value or "").strip().lower()
+def _ask_channel_id(providers: Dict[str, Dict], default: Optional[str] = None,
+                    theme: str = "default") -> Optional[str]:
+    value = picker.ask_text(
+        "渠道 id（用作 /model 的前缀）", default=default or "", theme=theme,
+        hint="Enter 确认 · Esc 取消",
+    )
+    if _picked(value):
+        return None
+    value = value.strip().lower()
     if not CHANNEL_ID_PATTERN.fullmatch(value):
         print("渠道 id 只能包含小写字母、数字与连字符。")
         return None
@@ -120,44 +138,42 @@ def _ask_channel_id(providers: Dict[str, Dict], default: Optional[str] = None) -
 
 def _edit_channel(
     provider_id: str, raw: Dict, settings,
-    preset: Optional[ProviderPreset] = None,
+    preset: Optional[ProviderPreset] = None, theme: str = "default",
 ) -> Optional[Dict]:
     if preset is not None:
         api = preset.api
         if preset.local:  # 本地服务：默认端点预填，可改
-            base_url = _ask_menu(
-                questionary.text("Base URL", default=preset.base_url, style=UI_STYLE)
-            )
-            if not base_url:
+            base_url = picker.ask_text("Base URL", default=preset.base_url, theme=theme)
+            if _picked(base_url):
                 return None
         else:
             base_url = preset.base_url
     else:
-        api = _ask_menu(questionary.select(
+        picked = picker.choose(
             "协议",
-            choices=[
-                questionary.Choice(API_LABELS.get(name, name), value=name)
-                for name in API_CLASSES
-            ],
-            default=raw.get("api") or DEFAULT_API,
-            style=UI_STYLE,
-        ))
-        if not api:
+            [picker.Item(name, API_LABELS.get(name, name)) for name in API_CLASSES],
+            default=raw.get("api") or DEFAULT_API, theme=theme,
+        )
+        if _picked(picked):
             return None
+        api = picked
 
         default_url = raw.get("base_url") or (
             "https://api.deepseek.com" if api == DEFAULT_API else ""
         )
-        base_url = _ask_menu(questionary.text("Base URL", default=default_url, style=UI_STYLE))
-        if not base_url:
+        base_url = picker.ask_text("Base URL", default=default_url, theme=theme)
+        if _picked(base_url):
             return None
+    if not base_url.strip():
+        print("未提供 Base URL，配置未保存。")
+        return None
+    base_url = base_url.strip()
+
 
     old_key = raw.get("api_key") or ""
     if preset is not None and preset.local:
-        api_key = _ask_menu(questionary.text(
-            "API Key（本地服务无鉴权，默认占位即可；Unsloth 填其生成的 sk-unsloth-…）",
-            default="local",
-            style=UI_STYLE,
+        api_key = _ask_menu(questionary.password(
+            "API Key（留空使用 local；Unsloth 填其生成的密钥）", style=UI_STYLE,
         ))
         if api_key is None:
             return None
@@ -191,9 +207,9 @@ def _edit_channel(
             style=UI_STYLE,
         ))
     else:
-        manual = _ask_menu(questionary.text(
-            "未探查到模型，请手动输入（逗号分隔）", style=UI_STYLE
-        ))
+        manual = picker.ask_text("未探查到模型，请手动输入（逗号分隔）", theme=theme)
+        if _picked(manual):
+            return None
         chosen = [item.strip() for item in (manual or "").split(",") if item.strip()]
     if not chosen:
         print("未选择模型，配置未保存。")
@@ -207,11 +223,11 @@ def _edit_channel(
             or detected.get(model)
             or settings.get("model.default_context_window")
         )
-        answer = _ask_menu(questionary.text(
-            f"{model} 的上下文窗口（tokens）",
-            default=default,
-            style=UI_STYLE,
-        ))
+        answer = picker.ask_text(
+            f"{model} 的上下文窗口（tokens）", default=default, theme=theme,
+        )
+        if _picked(answer):
+            return None
         entry = dict(old)
         entry["id"] = model
         entry["context_window"] = (
@@ -228,7 +244,7 @@ def _edit_channel(
     }
 
 
-def _default_choice(providers: Dict[str, Dict], current) -> Optional[Dict]:
+def _default_choice(providers: Dict[str, Dict], current, theme: str) -> Optional[Dict]:
     references = [
         f"{pid}/{item['id']}"
         for pid, raw in providers.items()
@@ -241,9 +257,11 @@ def _default_choice(providers: Dict[str, Dict], current) -> Optional[Dict]:
         keep = f"{current.get('provider')}/{current.get('model')}"
     picked = keep if keep in references else None
     if picked is None:
-        picked = _ask_menu(questionary.select(
-            "默认模型", choices=references, style=UI_STYLE
-        ))
+        picked = picker.choose(
+            "默认模型", [picker.Item(ref, ref) for ref in references], theme=theme,
+        )
+        if _picked(picked):
+            return None
     if not picked:
         return None
     provider, model_id = picked.split("/", 1)

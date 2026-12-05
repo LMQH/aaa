@@ -150,6 +150,15 @@ class CompletionRowsTest(unittest.TestCase):
         rows = completion_rows(self._items(), None, 60, 10)
         self.assertFalse(any(text.startswith(GLYPH["pointer"]) for _, text in rows[0]))
 
+    def test_fuzzy_highlight_survives_selection_and_width_limit(self):
+        from aaa.cli.completer import _prefix_completion
+
+        item = _prefix_completion("alpha-long-file-name", "ap", "文件")
+        row = completion_rows([item], 0, 24)[0]
+        matches = "".join(text for style, text in row if "class:completion.match" in style)
+        self.assertEqual(matches, "ap")
+        self.assertLessEqual(display_width("".join(text for _, text in row)), 24)
+
     def test_selected_row_uses_color_not_reverse_video(self):
         # prompt_toolkit 自带样式给 completion.current 加了 reverse；必须显式关掉。
         for theme in ("default", "contrast", "neon"):
@@ -195,3 +204,63 @@ class ReportLinesTest(unittest.TestCase):
         rows = self._plain(report_lines("/x", [], 0, 40, 7))
         self.assertEqual(len(rows), 7)
         self.assertTrue(all(display_width(line) == 40 for line in rows))
+
+
+class PickerHeaderAndHighlightTest(unittest.TestCase):
+    """分组标题条目：不可选、导航跳过、筛选保留命中分组；命中字符高亮。"""
+
+    def _choose(self, keys: str, items, **kwargs):
+        with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
+            source.send_text(keys)
+            return picker.choose("分组", items, **kwargs)
+
+    def test_headers_are_skipped_by_navigation(self):
+        items = [
+            picker.Item(None, "甲组", header=True),
+            picker.Item("a", "alpha"),
+            picker.Item(None, "乙组", header=True),
+            picker.Item("b", "beta"),
+        ]
+        # 从 alpha 下移一次落在 beta（跳过标题），标题上按 Enter 无效果。
+        self.assertEqual(self._choose("\r", items), "a")
+        self.assertEqual(self._choose("\x1b[B\r", items), "b")
+        self.assertEqual(self._choose("\x1b[B\x1b[A\r", items), "a")
+
+    def test_filtered_groups_remain_contiguous(self):
+        items = [
+            picker.Item(None, "甲", header=True),
+            picker.Item("a1", "x"),
+            picker.Item("a2", "ax"),
+            picker.Item(None, "乙", header=True),
+            picker.Item("b1", "x"),
+        ]
+        chooser = picker._Chooser("分组", items, None, "")
+        chooser.type_text("x")
+        self.assertEqual([item.label for item in chooser.filtered], ["甲", "x", "ax", "乙", "x"])
+
+    def test_filter_keeps_groups_with_hits(self):
+        items = [
+            picker.Item(None, "甲组", header=True),
+            picker.Item("a", "alpha"),
+            picker.Item(None, "乙组", header=True),
+            picker.Item("b", "beta"),
+        ]
+        chooser = picker._Chooser("分组", items, None, "")
+        chooser.type_text("alp")
+        self.assertEqual([item.label for item in chooser.filtered], ["甲组", "alpha"])
+        chooser.type_text("zz")
+        self.assertEqual([item.label for item in chooser.filtered], [])
+        self.assertIsNone(chooser.current())
+
+    def test_row_fragments_highlight_matched_chars(self):
+        item = picker.Item("a", "alpha")
+        chooser = picker._Chooser("分组", [item], None, "")
+        chooser.type_text("lp")
+        fragments = picker.row_fragments(item, False, 40, 20, chooser._indices[id(item)])
+        matched = "".join(text for style, text in fragments if style == "class:picker.match")
+        self.assertEqual(matched, "lp")
+
+    def test_score_returns_match_indices(self):
+        self.assertEqual(picker._score("alpha", "lp"), ((0, 1), {1, 2}))
+        self.assertEqual(picker._score("alpha", "ap"), ((1, 2), {0, 2}))
+        self.assertIsNone(picker._score("alpha", "zq"))

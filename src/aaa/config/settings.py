@@ -33,7 +33,7 @@ def _approvals() -> Tuple[str, ...]:
 
 
 # 主题名单：cli.ui 的 PT_STYLES 必须与此一致（config 不 import cli）。
-UI_THEMES = ("default", "contrast", "neon")
+UI_THEMES = ("default", "contrast", "neon", "light", "ansi")
 
 
 def _web_search_providers() -> Tuple[str, ...]:
@@ -45,6 +45,14 @@ def _web_search_providers() -> Tuple[str, ...]:
 
 def _themes() -> Tuple[str, ...]:
     return UI_THEMES
+
+
+def _tool_detail_modes() -> Tuple[str, ...]:
+    return ("compact", "verbose")
+
+
+def _motion_modes() -> Tuple[str, ...]:
+    return ("full", "reduced", "none")
 
 
 def _knowledge_vector_dbs() -> Tuple[str, ...]:
@@ -163,8 +171,15 @@ KEYS: Tuple[Key, ...] = (
     Key("log.max_bytes", 5_000_000, "int", "日志轮转字节数", minimum=1_000, apply=APPLY_RESTART),
     Key("log.db_warn_bytes", 200_000_000, "int", "会话库告警字节数", minimum=1_000_000, apply=APPLY_RESTART),
     Key("log.level", "INFO", "str", "日志级别", apply=APPLY_RESTART),
-    Key("ui.theme", "default", "str", "配色主题（default=默认，contrast=高对比，neon=霓虹）",
-        choices=lambda: list(_themes()), apply=APPLY_RESTART),
+    Key("ui.theme", "default", "str",
+        "配色主题（default=默认深色，contrast=高对比，neon=霓虹，light=浅色终端，ansi=终端原生 16 色），切换即时生效",
+        choices=lambda: list(_themes()), apply=APPLY_IMMEDIATE),
+    Key("ui.tool_detail", "compact", "str",
+        "工具展示粒度（compact=语义单行，verbose=参数摘要与着色 diff）", choices=_tool_detail_modes,
+        apply=APPLY_IMMEDIATE),
+    Key("ui.motion", "full", "str",
+        "运行态动效（full=低帧率旋转与计时，reduced=静态图标与计时，none=纯静态）", choices=_motion_modes,
+        apply=APPLY_IMMEDIATE),
     Key("ui.logo", "α", "str", "状态条标识字符"),
     Key("ui.git_interval", 2.0, "float", "Git 状态刷新间隔（秒）", minimum=0.5, maximum=60, apply=APPLY_IMMEDIATE),
     Key("ui.git_timeout", 1.0, "float", "单次 Git 查询超时（秒）", minimum=0.2, maximum=10, apply=APPLY_IMMEDIATE),

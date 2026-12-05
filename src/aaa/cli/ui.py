@@ -95,13 +95,15 @@ ICONS = {
     "/exit": "x",
 }
 
-# 主题语义 token：主题只定义这些颜色（THEME_TOKENS），类名到样式的模板三主题共用
+# 主题语义 token：主题只定义这些颜色（THEME_TOKENS），类名到样式的模板共用
 # （CLASS_TEMPLATES）。改配色只改 token 一处；新增界面元素只加一行模板。
-# 模板里用 `{token}` 占位；`error` 目前没有界面元素使用，为失败态预留。
+# 模板里用 `{token}` 占位；`band_bg` 是通栏输入带底色，`cursor` 是光标色
+#（`default` 表示恢复终端默认光标，不硬编码颜色）。
 TOKENS = (
     "fg", "bright", "muted", "meta", "dim", "border", "surface",
     "accent", "prompt", "activity", "success", "warning", "error",
     "c1", "c2", "c3", "c4", "c5", "c6",
+    "band_bg", "cursor",
 )
 
 THEME_TOKENS = {
@@ -112,6 +114,7 @@ THEME_TOKENS = {
         "success": "#7bd88f", "warning": "#e0a45b", "error": "#ff6b6b",
         # c1 上下文条、c2 费用、c3 补全正文、c4 待办标题、c5 进行中、c6 待处理
         "c1": "#42aec9", "c2": "#dec181", "c3": "#cfd6df", "c4": "#8ab4f8", "c5": "#ffd166", "c6": "#9aa0a6",
+        "band_bg": "#161b22", "cursor": "#7fd1ff",
     },
     # 高对比：亮色文字、更明显的选中态，适配低对比终端或投影。
     "contrast": {
@@ -120,6 +123,7 @@ THEME_TOKENS = {
         "accent": "ansiyellow", "prompt": "ansiwhite", "activity": "ansiyellow",
         "success": "#7bd88f", "warning": "ansiyellow", "error": "ansired",
         "c1": "ansicyan", "c2": "ansiyellow", "c3": "#ffffff", "c4": "#ffffff", "c5": "#ffff00", "c6": "#aaaaaa",
+        "band_bg": "default", "cursor": "#ffffff",
     },
     # 霓虹：品红/青色点缀，与默认同为深底。
     "neon": {
@@ -128,6 +132,25 @@ THEME_TOKENS = {
         "accent": "#7ef9ff", "prompt": "#ff6ec7", "activity": "#ff6ec7",
         "success": "#7bd88f", "warning": "#ffd166", "error": "#ff6b6b",
         "c1": "#7ef9ff", "c2": "#f8dc8c", "c3": "#d8d8f0", "c4": "#7ef9ff", "c5": "#ff6ec7", "c6": "#8a8ab0",
+        "band_bg": "#171226", "cursor": "#ff6ec7",
+    },
+    # 浅色终端专用：深色文字、高对比柔和配色。
+    "light": {
+        "fg": "#2a3440", "bright": "#10151b", "muted": "#5f6b78", "meta": "#5f6b78", "dim": "#8792a0",
+        "border": "#b8c2cc", "surface": "default",
+        "accent": "#0b7ec2", "prompt": "#0b7ec2", "activity": "#b7791f",
+        "success": "#2f855a", "warning": "#b7791f", "error": "#c53030",
+        "c1": "#0b7ec2", "c2": "#975a16", "c3": "#3d4753", "c4": "#2b6cb0", "c5": "#b7791f", "c6": "#718096",
+        "band_bg": "#e8edf3", "cursor": "#2b6cb0",
+    },
+    # 终端原生 16 色：全部用 ANSI 名与终端默认色，撤除背景填充与硬编码光标。
+    "ansi": {
+        "fg": "default", "bright": "ansiwhite", "muted": "ansibrightblack", "meta": "ansibrightblack",
+        "dim": "ansibrightblack", "border": "ansibrightblack", "surface": "default",
+        "accent": "ansicyan", "prompt": "ansicyan", "activity": "ansiyellow",
+        "success": "ansigreen", "warning": "ansiyellow", "error": "ansired",
+        "c1": "ansicyan", "c2": "ansiyellow", "c3": "ansiwhite", "c4": "ansiblue", "c5": "ansiyellow", "c6": "ansiwhite",
+        "band_bg": "default", "cursor": "default",
     },
 }
 
@@ -160,11 +183,31 @@ CLASS_TEMPLATES = {
     "picker.description": "{muted}",
     "picker.hint": "{muted} italic",
     "picker.query": "{fg}",
+    "picker.header": "bold {c4}",
+    "picker.match": "bold {accent}",
+    "completion.match": "bold {accent}",
     "todo.title": "bold {c4}",
     "todo.phase": "bold {c4}",
     "todo.completed": "fg:{success} strike",
     "todo.in_progress": "bold fg:{c5}",
     "todo.pending": "fg:{c6}",
+    # 操作台结构：顶细线（告警态）、通栏输入带底色。
+    "composer.rule": "{border}",
+    "composer.rule.alert": "{warning}",
+    "composer.band": "bg:{band_bg}",
+    # 状态条权限风险分级：只读中性、工作区可写强调、全权限与无沙箱降级暖警。
+    "status.mode": "{muted}",
+    "status.mode.read": "{muted}",
+    "status.mode.write": "{accent}",
+    "status.mode.danger": "{warning} bold",
+    # 转录流语义状态与用户消息锚点。
+    "transcript.user_bar": "{accent}",
+    "transcript.success": "{success}",
+    "transcript.warning": "{warning}",
+    "transcript.error": "{error}",
+    # 详情区 diff 行：增删行复用成功/错误语义色。
+    "diff.add": "{success}",
+    "diff.del": "{error}",
 }
 
 # 个别主题对少数类的取舍与共用模板不同，在这里显式覆盖。
@@ -187,21 +230,38 @@ THEME_CLASS_OVERRIDES = {
 }
 
 
-def _styles_for(name: str) -> Dict[str, str]:
+# 16 色/更低色深终端的降级模板：剥离通栏输入带与补全菜单的背景填充，
+# 只用前景色与粗体表达层级，避免量化后的底色块贴在不匹配的终端背景上。
+_NO_BAND_OVERRIDES = {
+    "composer.band": "",
+    "completion-menu": "",
+    "completion-menu.completion": "{c3}",
+    "completion-menu.completion.current": "bold {accent} noreverse",
+    "completion-menu.meta.completion": "{meta}",
+    "completion-menu.meta.completion.current": "bold {accent}",
+    "completion-menu.multi-column-meta": "{meta}",
+}
+
+
+def _styles_for(name: str, band: bool = True) -> Dict[str, str]:
     tokens = THEME_TOKENS[name]
     templates = {**CLASS_TEMPLATES, **THEME_CLASS_OVERRIDES.get(name, {})}
+    if not band:
+        templates = {**templates, **_NO_BAND_OVERRIDES}
     return {cls: template.format(**tokens) for cls, template in templates.items()}
 
 
 PT_STYLES = {name: _styles_for(name) for name in THEME_TOKENS}
+PT_STYLES_PLAIN_BAND = {name: _styles_for(name, band=False) for name in THEME_TOKENS}
 # 与 config.settings.UI_THEMES 保持一致（config 不 import cli）。
-assert set(PT_STYLES) >= {"default", "contrast", "neon"}
+assert set(PT_STYLES) >= {"default", "contrast", "neon", "light", "ansi"}
 PT_STYLE = PromptStyle.from_dict(PT_STYLES["default"])
 
 
-def style_for(theme: str):
-    """按主题名取样式；未知主题回落默认。"""
-    return PromptStyle.from_dict(PT_STYLES.get(theme, PT_STYLES["default"]))
+def style_for(theme: str, low_color: bool = False):
+    """按主题名取样式；未知主题回落默认。低色终端撤除背景填充。"""
+    table = PT_STYLES_PLAIN_BAND if low_color else PT_STYLES
+    return PromptStyle.from_dict(table.get(theme, table["default"]))
 
 
 def display_width(text: str) -> int:
@@ -259,6 +319,15 @@ def context_bar(used: int, total: int, width: int, compact_at: int = 0) -> str:
     return "".join(chars) + " " + capacity
 
 
+def _mode_variant(label: str) -> str:
+    """权限段的风险分级：全权限或无沙箱降级为 danger，工作区可写为 write，只读为 read。"""
+    if "无沙箱降级" in label or label.startswith("danger-full-access"):
+        return "danger"
+    if label.startswith("workspace-write"):
+        return "write"
+    return "read"
+
+
 def editor_status(width, *, logo, model, cwd, git, cost, tokens, window, compact_at, bar_min, bar_max, mode=""):
     """按可见列排版一行状态；先压缩目录，再省略辅助信息。"""
     if width < 1:
@@ -300,7 +369,8 @@ def editor_status(width, *, logo, model, cwd, git, cost, tokens, window, compact
         if text:
             if fragments:
                 fragments.append(("class:status.sep", sep))
-            fragments.append((f"class:status.{key}", text))
+            cls = f"class:status.mode.{_mode_variant(text)}" if key == "mode" else f"class:status.{key}"
+            fragments.append((cls, text))
     if context:
         room = width - sum(display_width(text) for _, text in fragments)
         bar_width = min(room - 2, bar_max)
@@ -330,13 +400,24 @@ def completion_rows(completions, index, columns, max_rows=10):
     for offset, completion in enumerate(window):
         current = index is not None and start + offset == index
         name = names[offset]
-        row = []
-        if current:
-            row.append(("class:completion-menu.completion.current", f"{GLYPH['pointer']} {name}"))
-        else:
-            row.append(("", "  "))
-            row.extend((style or "", text) for style, text in (completion.display or [("", completion.text)]))
-        row.append(("", " " * max(1, name_width - display_width(name) + 2)))
+        base = "class:completion-menu.completion.current" if current else ""
+        row = [(base, f"{GLYPH['pointer']} " if current else "  ")]
+        limit = name_width - (1 if display_width(name) > name_width else 0)
+        used = 0
+        for style, text in completion.display or [("", completion.text)]:
+            for char in text:
+                width = display_width(char)
+                if used + width > limit:
+                    break
+                row.append((f"{base} {style}".strip(), char))
+                used += width
+            else:
+                continue
+            break
+        if display_width(name) > name_width:
+            row.append((base, "…"))
+            used += 1
+        row.append(("", " " * max(1, name_width - used + 2)))
         meta = ellipsize(completion.display_meta_text or "", meta_width)
         row.append((
             "class:completion-menu.meta.completion.current" if current
@@ -492,6 +573,82 @@ def _wrap(text: str, width: int) -> list:
     if current:
         out.append(current)
     return out or [""]
+
+
+def wrap(text: str, width: int) -> list:
+    """按显示宽度折行（`_wrap` 的公开入口，审批理由与面板共用）。"""
+    return _wrap(text, width)
+
+
+# ANSI 命名色 → SGR 前景码；`token_ansi` 只服务滚动历史里的语义着色。
+_ANSI_NAMED = {
+    "ansiblack": 30, "ansired": 31, "ansigreen": 32, "ansiyellow": 33,
+    "ansiblue": 34, "ansimagenta": 35, "ansicyan": 36, "ansiwhite": 37,
+    "ansibrightblack": 90, "ansibrightred": 91, "ansibrightgreen": 92,
+    "ansibrightyellow": 93, "ansibrightblue": 94, "ansibrightmagenta": 95,
+    "ansibrightcyan": 96, "ansibrightwhite": 97,
+}
+
+
+def token_ansi(token: str, theme: str = "default") -> str:
+    """主题 token → SGR 前景色前缀，供滚动历史的 ANSI 输出路径使用；default/未知返回空串。"""
+    value = str(THEME_TOKENS.get(theme, THEME_TOKENS["default"]).get(token, ""))
+    if not value or value == "default":
+        return ""
+    if value.startswith("#"):
+        digits = value[1:]
+        if len(digits) == 3:
+            digits = "".join(ch * 2 for ch in digits)
+        try:
+            red, green, blue = int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+        except ValueError:
+            return ""
+        return f"\x1b[38;2;{red};{green};{blue}m"
+    code = _ANSI_NAMED.get(value)
+    return f"\x1b[{code}m" if code else ""
+
+
+# Markdown 主题：标题/引用/行内码/列表映射到主题语义 token；代码块按主题选
+# 无背景或浅底友好的语法主题（不铺厚重不透明底块）。
+_DARK_CODE_THEME = "monokai"
+_LIGHT_CODE_THEME = "default"
+_ANSI_CODE_THEME = "ansi_dark"
+
+
+def markdown_theme(theme: str = "default"):
+    """把主题语义 token 映射成 Rich 的 markdown.* 样式表；未知主题回落默认。"""
+    from rich.theme import Theme
+
+    source = THEME_TOKENS.get(theme, THEME_TOKENS["default"])
+    # prompt_toolkit 与 Rich 对终端原生颜色使用不同的名称。
+    tokens = {
+        key: (value.removeprefix("ansi").replace("bright", "bright_", 1)
+              if value.startswith("ansi") else value)
+        for key, value in source.items()
+    }
+    return Theme({
+        "markdown.h1": f"bold {tokens['bright']}",
+        "markdown.h2": f"bold {tokens['accent']}",
+        "markdown.h3": f"bold {tokens['activity']}",
+        "markdown.h4": f"bold {tokens['fg']}",
+        "markdown.h5": f"bold {tokens['fg']}",
+        "markdown.h6": f"bold {tokens['muted']}",
+        "markdown.block_quote": tokens["muted"],
+        "markdown.code": tokens["c3"],
+        "markdown.item.bullet": f"bold {tokens['accent']}",
+        "markdown.item.number": f"bold {tokens['accent']}",
+        "markdown.link": f"underline {tokens['accent']}",
+        "markdown.link_url": tokens["muted"],
+    })
+
+
+def code_theme_for(theme: str = "default") -> str:
+    """按主题选语法高亮主题：浅色终端用浅底友好的 default，ansi 用终端原生色。"""
+    if theme == "light":
+        return _LIGHT_CODE_THEME
+    if theme == "ansi":
+        return _ANSI_CODE_THEME
+    return _DARK_CODE_THEME
 
 
 

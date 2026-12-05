@@ -5,7 +5,7 @@
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
-## 当前主线：OS 沙箱与统一工具面（已实现，未提交）
+## 当前主线：OS 沙箱与统一工具面（已实现，已提交 dc73c3d）
 
 核心改造已落地主树并通过离线回归、macOS Seatbelt 真机走查、PTY 交互验证与双轴代码审查；完整机制见 `docs/sandbox-design.md` 与 `src/aaa/sandbox/DESIGN.md`：
 
@@ -13,6 +13,11 @@
 - **执行与平台**：新增 `src/aaa/sandbox/`（`Sandbox` Protocol、`SeatbeltSandbox`、`BwrapSandbox`、`WindowsStubSandbox`、`_posix.py`）；命令/子进程受限模式经 OS 沙箱执行，内置文件工具留在进程内消费同一 `SandboxPolicy` 并取消敏感读排除。`sandbox` 层严格 fail closed，无沙箱时由 `boundary`/`cli` 显式展示降级提示并退回逐条审批（`never`/非交互/子代理硬拒）。
 - **工具、委派与退役**：三模式统一工具面已切换，命令支持两步显式提权（`denied` → `escalate=true` + `justification` 走调用前 HITL 单次放行）；危险命令全模式统一按交互偏好轴生效；Agno 原生绕沙箱技能脚本工具（`get_skill_script`）三档禁用；MCP 透传 `readOnlyHint`、Python 扩展用 `read_only` 声明只读；委派支持 `sandbox_mode` 单向收窄（Team 向成员传播）与子代理锁定 `never`；旧能力裁剪层（`resolve_policy`/`ModePolicy`/`Isolation`/`capabilities`/`tools_for_mode`）及扩展旧别名已彻底删除。
 - **待确认收尾**：临时规格与切片清单（`docs/plans/sandbox-spec.md` 与 `docs/plans/sandbox/01..08-*.md`）待 owner 确认后删除；Windows OS 沙箱按排期列为独立后置专项。
+
+## 并行线：CLI 交互与视觉样式优化（已实现，待 owner 验收）
+
+- 实施规格 `docs/plans/cli-visual-ux-spec.md` 六切片已全部落地（机制浓缩进 `src/aaa/cli/DESIGN.md` 现行章节，计划节已删）；规格文件与配套调研 `docs/research/cli-omp-tui-feasibility.md` 待 owner 确认后删除。
+- 架构深挖评审（2026-12-04，分析线产出）：`src/aaa/cli`（37 文件 8,801 行）7 个深化候选——#1 收拢斜杠命令注册表与统一分派主干、#2 收拢执行上下文与取消/发射 seam、#3 拆出可构造交互会话与内联布局 module、#4 统一终端会话与浮层宿主、#5 收紧 `AppState` 不变量、#6 统一附件与富媒体管线、#7 收口 `ui.py` 杂物抽屉；推荐顺序 #1 → #2 → #3+#4。工件为临时 HTML（`/tmp/architecture-review-20261204-1649.html`），未入库，属后续深化方向，不进本规格范围。
 
 ## 代码结构
 
@@ -111,7 +116,7 @@
 - 独立审查：[DelegationDeliveryReview](agent://DelegationDeliveryReview) 审查修复前工作树，指出非交互无限等待风险；现用 `delegation.timeout` 限制收集终态的时间，超时明确交付结果不可用，已完成结果不丢。此修订由上列定向回归和 PTY 验证，未单独重审。
 - 未覆盖：本轮未跑真实渠道或 Windows 真机；取消是原生请求，不承诺强停。
 
-## 权限模型（`workspace-write` 的两类拦截语义；已实施，未提交）
+## 权限模型（`workspace-write` 的两类拦截语义；已实施，随 dc73c3d 提交）
 
 规格 `docs/permissions-design.md`（owner 2026-11-27 批准）已实施在主树：只拦两类动作——命中危险清单的命令、改动可写范围之外的文件，其余一律放行。可写范围是工作区、`/tmp` 与系统临时目录；工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需确认。判定在 `boundary.judge`，询问在 `cli`，工具层没有审批通道。`danger-full-access` 不询问：危险命令直接拒绝，本轮继续。子代理沿用同一规则，没有审批通道就直接拒绝。委派批确认（`workspace-write` 每批一次）、概览/详情两档（`cli.confirm_detail`）与 per-file 变更队列保留。`read-only` 不动；OS 级沙箱已转主线，见 `docs/sandbox-design.md`。
 
@@ -127,6 +132,15 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### CLI 交互与视觉样式优化（2026-12-04）
+
+- 日期与环境：2026-12-04，macOS arm64、项目 `.venv`，离线假模型与隔离临时 HOME。
+- 命令或步骤：定向 `unittest` 覆盖 CLI 渲染、详情、菜单、生命周期、打断、控制器、主题、渠道预置与设置；使用 `tests/pty_cases.py` 的 `hitl_case`、`visual_case`；变更文件执行 `uvx --offline ruff check`。
+- 预期依据：`docs/plans/cli-visual-ux-spec.md` 与本模块现行设计；编辑片段仅为拟议内容，不冒充实际文件 diff。
+- 结果：最后一次 diff 修复前定向 227 项通过；最后一次代码变更后相关定向 97 项通过，审批与视觉 PTY 两项通过，受影响文件 ruff 通过。227 项运行结束后出现 FastMCP 后台任务未清理警告；本轮未查明归属。
+- 证据位置：`tests/test_cli_render.py`、`tests/test_cli_details.py`、`tests/test_cli_menu.py`、`tests/test_cli_run_lifecycle.py`、`tests/test_channels_presets.py`、`tests/pty_cases.py`；独立 QA [CliFixIndependentQa](agent://CliFixIndependentQa)，受验 HEAD `dc73c3d` 加工作区，文件指纹见其报告。QA 复验窄屏 diff、五主题热切、极矮窗口拒绝不可见确认、审批详情翻页与本地密钥遮蔽通过。
+- 未覆盖：本次最终版本未重跑全量回归；浅底与 16 色实体终端观感、完整色深矩阵和 Windows 真机未验；`ui.motion=reduced` 秒级计时未单独走查。
 
 ### OS 沙箱与统一工具面（2026-12-04）
 

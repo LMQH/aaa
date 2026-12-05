@@ -4,12 +4,13 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .errors import display_message
-from .run import format_tool
+from .run import tool_summary
 from .ui import GLYPH
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ def interrupt_message(original: Optional[str], calls: list, text: str) -> str:
     if original:
         parts.append(f"打断前的请求：\n{original}")
     if calls:
-        lines = [f"- {format_tool(call['name'], call['args'])}（{call['status']}）" for call in calls]
+        lines = [f"- {tool_summary(call['name'], call['args'])}（{call['status']}）" for call in calls]
         parts.append("打断前已发生的工具调用（可能已经产生实际效果，未完成的调用结果未知）：\n" + "\n".join(lines))
     parts.append(f"新指示：\n{text}")
     return "\n\n".join(parts)
@@ -85,9 +86,28 @@ class Controller:
         self.after_stop: Optional[tuple] = None
         self.current_text: Optional[str] = None
         self.tool_calls: list = []
+        # 运行态摘要：本轮启动单调时间戳与当前活跃工具名（活动行显示用）。
+        self.started_at: Optional[float] = None
+        self.current_tool: Optional[str] = None
         self.background = getattr(state, "background_delegation", None)
         self.background_paused = False
         self.start_background = None
+
+    def elapsed_seconds(self) -> int:
+        """本轮已耗时的整数秒；空闲为 0。"""
+        if self.started_at is None or not self.busy:
+            return 0
+        return int(time.monotonic() - self.started_at)
+
+    def background_counts(self) -> Optional[dict]:
+        """后台委派快照：运行中数与已完成待领取数；无后台时返回 None。"""
+        if self.background is None:
+            return None
+        try:
+            return self.background.snapshot(self.state.delegation_owner)
+        except Exception:
+            logger.exception("reading background delegation counts failed")
+            return None
 
     def receive_background(self, owner, result):
         if self.shutdown or owner != self.state.delegation_owner:
@@ -138,6 +158,8 @@ class Controller:
         self.after_stop = None
         self.current_text = text
         self.tool_calls = []
+        self.started_at = time.monotonic()
+        self.current_tool = None
         self.handle = handle
         self.session_id = self.state.session_id
         self.phase = "starting"
@@ -252,7 +274,7 @@ class Controller:
             elif kind == "content":
                 print(str(data.get("text", "")), end="", flush=True)
             elif kind == "tool_start":
-                print(f"\n  {GLYPH['dot']} {format_tool(data['tool'], data.get('args'))}")
+                print(f"\n  {GLYPH['dot']} {tool_summary(data['tool'], data.get('args'))}")
             elif kind in ("tool_done", "tool_error"):
                 mark = GLYPH['ok'] if kind == "tool_done" else GLYPH['fail']
                 print(f"\n  {mark} {data['tool']} {data['duration']:.1f}s {data.get('error') or ''}")
@@ -313,11 +335,13 @@ class Controller:
     def _track_tools(self, kind, data):
         """记录本轮已发生的工具调用及状态，供停止后发送的消息说明打断前的进度。"""
         if kind == "tool_start":
+            self.current_tool = str(data.get("tool", "")) or None
             self.tool_calls.append({
                 "name": str(data.get("tool", "")), "args": data.get("args"),
                 "call_id": data.get("call_id"), "status": "未完成",
             })
         elif kind in ("tool_done", "tool_error"):
+            self.current_tool = None
             call_id = data.get("call_id")
             for call in reversed(self.tool_calls):
                 if call["status"] == "未完成" and call["name"] == str(data.get("tool", "")):

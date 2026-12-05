@@ -121,8 +121,11 @@ GOLDEN = {
 
 
 class ThemeTokenTest(unittest.TestCase):
-    def test_styles_match_pre_refactor_literals(self) -> None:
-        self.assertEqual(PT_STYLES, GOLDEN)
+    def test_existing_styles_keep_pre_refactor_literals(self) -> None:
+        """既有类名的最终样式串与重构前逐项相等（新类只增不改）。"""
+        for theme, golden in GOLDEN.items():
+            for cls, style in golden.items():
+                self.assertEqual(PT_STYLES[theme][cls], style, f"{theme}.{cls}")
 
     def test_every_theme_defines_every_token(self) -> None:
         for name, tokens in THEME_TOKENS.items():

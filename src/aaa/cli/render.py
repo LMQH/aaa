@@ -25,21 +25,87 @@ def sanitize(text: str) -> str:
     return _CONTROL.sub("", text)
 
 
-def _console(width: Optional[int] = None, color: bool = True) -> Console:
+def _console(width: Optional[int] = None, color: bool = True, theme=None) -> Console:
     return Console(
         file=io.StringIO(), force_terminal=True, color_system="truecolor",
-        width=width, soft_wrap=True, no_color=not color,
+        width=width, soft_wrap=True, no_color=not color, theme=theme,
     )
 
 
-def render_markdown(text: str, width: Optional[int] = None, color: bool = True) -> str:
-    """整段 Markdown → ANSI；保留可读文本，样式交由 Rich。"""
+# 背景剥离：代码块的语法主题（如 monokai）会铺不透明深底；转录流不铺设背景色块，
+# 输出前剥掉 SGR 里的背景参数（48;2/48;5 真彩与 256 色、40–47 与 100–107 标准底色、49 默认底色），
+# 前景样式原样保留。diff 渲染路径（render_diff）不经过这里，词级反显不受影响。
+_SGR = re.compile(r"\x1b\[([0-9;]*)m")
+
+
+def _strip_background_params(params: List[str]) -> Optional[List[str]]:
+    """从 SGR 参数序列里剥掉背景项；没有任何背景时返回 None（原样保留）。"""
+    kept: List[str] = []
+    index = 0
+    removed = False
+    while index < len(params):
+        value = params[index]
+        if value == "38" and index + 1 < len(params) and params[index + 1] in ("2", "5"):
+            count = 5 if params[index + 1] == "2" else 3
+            kept.extend(params[index:index + count])
+            index += count
+            continue
+        if value == "48" and index + 1 < len(params) and params[index + 1] in ("2", "5"):
+            index += 5 if params[index + 1] == "2" else 3
+            removed = True
+            continue
+        if value.isdigit() and (40 <= int(value) <= 47 or 100 <= int(value) <= 107) or value == "49":
+            index += 1
+            removed = True
+            continue
+        kept.append(value)
+        index += 1
+    return kept if removed else None
+
+
+def strip_background_ansi(text: str) -> str:
+    def replace(match: "re.Match[str]") -> str:
+        raw = match.group(1)
+        params = raw.split(";") if raw else []
+        kept = _strip_background_params(params)
+        if kept is None:
+            return match.group(0)
+        cleaned = ";".join(value for value in kept if value != "")
+        if not cleaned or cleaned == "0":
+            return ""  # 纯背景序列整体丢弃，无前景需要保留
+        return f"\x1b[{cleaned}m"
+
+    return _SGR.sub(replace, text)
+
+
+def render_markdown(
+    text: str, width: Optional[int] = None, color: bool = True,
+    theme=None, code_theme: str = "monokai",
+) -> str:
+    """整段 Markdown → ANSI；保留可读文本，样式交由 Rich 并跟随主题。
+
+    `theme` 是 ui.markdown_theme() 生成的 Rich Theme；`code_theme` 选语法高亮
+    主题（monokai / default / ansi-dark）。输出一律剥离背景填充。
+    """
     if not color:
         return text.rstrip("\n") + "\n"
-    console = _console(width, color)
+    console = _console(width, color, theme)
     # The terminal compositor reads SGR styles, not OSC hyperlinks.
-    console.print(Markdown(text, hyperlinks=False), end="")
-    return console.file.getvalue().rstrip("\n") + "\n"
+    console.print(Markdown(text, hyperlinks=False, code_theme=code_theme), end="")
+    return strip_background_ansi(console.file.getvalue()).rstrip("\n") + "\n"
+
+
+# 超长单行熔断阈值：压缩代码、大 JSON 与 base64 一类的行不再做词法解析。
+LONG_LINE_BYTES = 4096
+
+
+def has_overlong_line(text: str) -> bool:
+    return any(len(line.encode("utf-8")) > LONG_LINE_BYTES for line in text.splitlines())
+
+
+def render_plain(text: str, width: Optional[int] = None) -> str:
+    """熔断路径跳过词法高亮，保留完整内容，由终端自然折行。"""
+    return text.rstrip("\n") + "\n"
 
 
 def _word_spans(old: str, new: str) -> List[Text]:
@@ -113,47 +179,41 @@ def _diff_rows(text: str):
     return rows
 
 
-def render_diff(text: str, width: Optional[int] = None, color: bool = True) -> str:
-    """统一 diff → ANSI（或纯文本）：行号、红绿行与配对行词级高亮。"""
-    rows = _diff_rows(text)
-    if not color:
-        out = []
-        for kind, payload in rows:
-            if kind == "pair":
-                old_no, new_no, old, new = payload
-                out.append(f"{old_no:>4} -{old}")
-                out.append(f"{new_no:>4} +{new}")
-            elif kind == "removed":
-                out.append(f"{payload[0]:>4} -{payload[1]}")
-            elif kind == "added":
-                out.append(f"{payload[0]:>4} +{payload[1]}")
-            elif kind == "context":
-                out.append(f"{payload[0]:>4} {payload[1]:>4} {payload[2]}")
-            else:
-                out.append(payload)
-        return "\n".join(out) + "\n"
+def render_diff(text: str, width: Optional[int] = None, color: bool = True,
+                max_lines: Optional[int] = None) -> str:
+    """统一 diff → ANSI（或纯文本）：行号、红绿行与配对行词级高亮。
+
+    `max_lines` 限制行内渲染行数，超出部分折叠为一行提示。
+    """
     console = _console(width, color)
-    for kind, payload in rows:
+    lines = []
+    for kind, payload in _diff_rows(text):
         if kind == "pair":
             old_no, new_no, old, new = payload
-            pair = _word_spans(old, new)
-            numbered = []
-            for number, rendered in zip((old_no, new_no), pair):
+            for number, rendered in zip((old_no, new_no), _word_spans(old, new)):
                 line = Text(f"{number:>4} ")
                 line.append(rendered)
-                numbered.append(line)
-            for rendered in numbered:
-                console.print(rendered, soft_wrap=True)
+                lines.append(line)
         elif kind == "removed":
-            console.print(Text(f"{payload[0]:>4} -", style="red").append(payload[1], style="red"))
+            lines.append(Text(f"{payload[0]:>4} -", style="red").append(payload[1], style="red"))
         elif kind == "added":
-            console.print(Text(f"{payload[0]:>4} +", style="green").append(payload[1], style="green"))
+            lines.append(Text(f"{payload[0]:>4} +", style="green").append(payload[1], style="green"))
         elif kind == "context":
-            console.print(Text(f"{payload[0]:>4} {payload[1]:>4} {payload[2]}", style="dim"))
+            lines.append(Text(f"{payload[0]:>4} {payload[1]:>4} {payload[2]}", style="dim"))
         elif kind == "hunk":
-            console.print(Text(payload, style="cyan"))
+            lines.append(Text(payload, style="cyan"))
         else:
-            console.print(Text(payload, style="bold cyan") if payload.startswith(("--- ", "+++ ")) else Text(payload, style="dim"))
+            lines.append(Text(payload, style="bold cyan" if payload.startswith(("--- ", "+++ ")) else "dim"))
+    if max_lines is not None and width is not None:
+        lines = [part for line in lines for part in line.wrap(console, max(1, width), overflow="fold")]
+    hidden = max(0, len(lines) - max_lines) if max_lines is not None else 0
+    if hidden:
+        lines = lines[:max_lines]
+        lines.append(Text(f"… 其余 {hidden} 行，按 Ctrl-O 查看完整详情", style="dim"))
+    if not color:
+        return "\n".join(line.plain for line in lines) + "\n"
+    for line in lines:
+        console.print(line, soft_wrap=True)
     return console.file.getvalue()
 
 
@@ -164,14 +224,24 @@ class MarkdownStream:
     渲染，又不需要每来一个 token 就重排整段。
     """
 
-    def __init__(self, width: Optional[int] = None, color: bool = True) -> None:
+    def __init__(
+        self, width: Optional[int] = None, color: bool = True,
+        theme=None, code_theme: str = "monokai",
+    ) -> None:
         self.width = width
         self.color = color
+        self.theme = theme
+        self.code_theme = code_theme
         self._lines: List[str] = []
         self._pending = ""
         self._in_code = False
         # 可选钩子：(围栏语言, 源码) -> 是否已接管展示；返回 True 时该块不再按 Markdown 渲染。
         self.on_code_block: Optional[Callable[[str, str], bool]] = None
+
+    def retarget(self, theme, code_theme: str) -> None:
+        """主题热切后更新样式参数；缓冲中的未完成块原样保留。"""
+        self.theme = theme
+        self.code_theme = code_theme
 
     def feed(self, delta: str) -> str:
         """返回本次可落地的 ANSI 文本；没有块边界时返回空串。"""
@@ -203,4 +273,7 @@ class MarkdownStream:
             split = split_block(block)
             if split is not None and self.on_code_block(*split):
                 return ""
-        return render_markdown(block, self.width, self.color)
+        if has_overlong_line(block):
+            # 超长单行熔断：跳过词法高亮与 Markdown 解析，直接输出普通文本防卡顿。
+            return render_plain(block, self.width)
+        return render_markdown(block, self.width, self.color, theme=self.theme, code_theme=self.code_theme)

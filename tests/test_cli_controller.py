@@ -372,3 +372,37 @@ class NoninteractiveTests(unittest.TestCase):
         self.assertEqual(code, EXIT_CANCELLED)
         self.assertNotIn('"interrupted"', output.getvalue())
         self.assertIn('"cancelled": false', output.getvalue())
+
+
+class RunSummaryTest(unittest.IsolatedAsyncioTestCase):
+    """运行态摘要：当前工具名与耗时供活动行显示；后台计数透传只读快照。"""
+
+    async def asyncSetUp(self):
+        self.agent = SimpleNamespace(cancel_run=lambda **kwargs: None)
+        self.state = SimpleNamespace(runnable=self.agent, session_id="s1")
+        self.controller = Controller(
+            self.state, asyncio.get_running_loop(), lambda summary: None,
+            lambda text, queued: None, lambda: None,
+        )
+
+    async def test_tool_tracking_and_elapsed(self):
+        import time
+
+        self.controller.handle = {
+            "run_id": "r", "cancel_requested": False, "cancel_gentle": False, "cancel_native": False,
+        }
+        self.controller.started_at = time.monotonic() - 2.5
+        self.controller._track_tools("tool_start", {"tool": "edit_file", "call_id": "c1", "args": {}})
+        self.assertEqual(self.controller.current_tool, "edit_file")
+        self.assertGreaterEqual(self.controller.elapsed_seconds(), 2)
+        self.controller._track_tools("tool_done", {"tool": "edit_file", "call_id": "c1", "duration": 0.1})
+        self.assertIsNone(self.controller.current_tool)
+        self.controller.handle = None
+        self.assertEqual(self.controller.elapsed_seconds(), 0)
+
+    async def test_background_counts_passthrough(self):
+        self.state.delegation_owner = ("user", "s1")
+        self.controller.background = SimpleNamespace(snapshot=lambda owner: {"running": 2, "pending": 1})
+        self.assertEqual(self.controller.background_counts(), {"running": 2, "pending": 1})
+        self.controller.background = None
+        self.assertIsNone(self.controller.background_counts())

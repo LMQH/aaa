@@ -7,6 +7,7 @@
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -45,21 +46,77 @@ from ..runtime.delegation import (
     save_approvals,
 )
 from .errors import display_message, identify_event, identify_exc
-from .render import MarkdownStream, sanitize
-from .ui import GLYPH, UI_STYLE, StatusLine
+from .render import MarkdownStream, render_diff, sanitize
+from .ui import (
+    GLYPH,
+    UI_STYLE,
+    StatusLine,
+    code_theme_for,
+    ellipsize,
+    markdown_theme,
+    token_ansi,
+)
 
 # 运行期异常落 ~/.aaa/logs/aaa.log（logging_setup 给 "aaa" 挂了文件 handler）。
 logger = logging.getLogger("aaa")
 
 
-def format_tool(name: str, args) -> str:
-    """把工具调用压成一行，参数过长时截断。"""
-    if not args:
+def _first_str(args: dict, *keys: str) -> str:
+    for key in keys:
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def tool_summary(name: str, args) -> str:
+    """按工具类别提炼可读单行目标摘要，取代裸 JSON 截断。
+
+    文件读写与编辑提炼短路径（编辑附增删行摘要）、检索提炼模式与目录、命令提炼首行、
+    委派与等待提炼入口或任务数；其余工具回落首个关键参数或精简键值对。
+    """
+    if not isinstance(args, dict) or not args:
         return str(name)
-    text = json.dumps(args, ensure_ascii=False)
-    if len(text) > 80:
-        text = text[:77] + "..."
-    return f"{name} {text}"
+    if name in SHELL_TOOLS:
+        command = _first_str(args, "command", "script", "cmd")
+        if not command and isinstance(args.get("args"), (list, tuple)):
+            command = " ".join(str(item) for item in args["args"])
+        lines = command.splitlines()
+        first = lines[0] if lines else ""
+        extra = f"（+{len(lines) - 1} 行）" if len(lines) > 1 else ""
+        return f"{name} {ellipsize(first, 96)}{extra}".rstrip()
+    if name == "edit_file":
+        note = ""
+        old, new = args.get("old_str"), args.get("new_str")
+        if isinstance(old, str) and isinstance(new, str) and (old or new):
+            removed = len(old.splitlines()) if old else 0
+            added = len(new.splitlines()) if new else 0
+            note = f" · +{added} −{removed}"
+        path = _first_str(args, "path", "file_path", "file")
+        return f"{name} {path}{note}".rstrip()
+    if name in ("find", "grep"):
+        pattern = _first_str(args, "pattern")
+        path = _first_str(args, "path") or "."
+        return f"{name} {pattern} · {path}".rstrip()
+    if name in ("write_file", "read_file", "delete_file", "move_file", "list_files"):
+        dst = _first_str(args, "dst")
+        path = _first_str(args, "path", "src", "file_path", "file", "directory")
+        return f"{name} {path}{f' → {dst}' if dst else ''}".rstrip()
+    if name == DELEGATE_TOOL:
+        tasks = args.get("tasks")
+        count = len(tasks) if isinstance(tasks, (list, tuple)) else 0
+        entry = _first_str(args, "name", "entry", "agent")
+        return f"{name} {entry}{f' · {count} 个子任务' if count else ''}".rstrip()
+    if name == WAIT_TOOL:
+        return f"{name} {_first_str(args, 'mode', 'timeout_ms')}".rstrip()
+    if name == SAVE_TOOL:
+        return f"{name} {_first_str(args, 'name', 'path')}".rstrip()
+    if name == "web_search":
+        return f"{name} {_first_str(args, 'query')}".rstrip()
+    if name.startswith("todo_"):
+        return f"{name} {_first_str(args, 'text', 'index')}".rstrip()
+    items = [f"{key}={str(value).splitlines()[0]}" for key, value in args.items() if str(value).splitlines()]
+    return f"{name} {ellipsize(' · '.join(items), 96)}".rstrip()
 
 
 def _usage_of(metrics) -> Optional[tuple]:
@@ -117,14 +174,50 @@ def _tool_duration(tool, started: Optional[float]) -> float:
     return time.monotonic() - started if started else 0.0
 
 
+INLINE_DIFF_LINES = 30  # verbose 档行内 diff 的行数上限，超出折叠提示按 Ctrl-O 查看。
+
+
+def _args_diff(name: str, args) -> Optional[str]:
+    """从编辑参数生成拟议片段，行号相对片段，不代表实际落盘结果。"""
+    if name != "edit_file" or not isinstance(args, dict):
+        return None
+    path = str(args.get("path") or "")
+    old, new = args.get("old_str"), args.get("new_str")
+    if not path or not isinstance(old, str) or not isinstance(new, str) or old == new:
+        return None
+    lines = [f"--- {sanitize(path)}", f"+++ {sanitize(path)}", "@@ -1 +1 @@"]
+    lines += [f"-{sanitize(line)}" for line in old.splitlines()] or ["-"]
+    lines += [f"+{sanitize(line)}" for line in new.splitlines()] or ["+"]
+    return "\n".join(lines)
+
+
 class HumanEmitter:
     """交互渲染：状态行、流式正文、工具行。"""
 
-    def __init__(self) -> None:
+    def __init__(self, theme=None, settings_get=None) -> None:
         self.status = StatusLine()
         self.line_open = False
         self.colors = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-        self.markdown = MarkdownStream(color=self.colors)
+        # theme 是返回主题名的回调（热切即时生效）；settings_get 读取 ui.tool_detail。
+        self._theme_name = theme or (lambda: "default")
+        self._settings_get = settings_get
+        name = str(self._theme_name())
+        self.markdown = MarkdownStream(
+            color=self.colors, theme=markdown_theme(name), code_theme=code_theme_for(name),
+        )
+
+    def _sync_theme(self) -> None:
+        name = str(self._theme_name())
+        expected = code_theme_for(name)
+        if self.markdown.code_theme != expected:
+            self.markdown.retarget(markdown_theme(name), expected)
+
+    def _detail(self) -> str:
+        getter = self._settings_get or (lambda key, default=None: default)
+        return str(getter("ui.tool_detail") or "compact")
+
+    def _terminal_width(self) -> int:
+        return shutil.get_terminal_size().columns
 
     def _write(self, text: str) -> None:
         sys.stdout.write(text)
@@ -142,7 +235,19 @@ class HumanEmitter:
         self._write(("\n" if self.line_open else "") + sanitize(text) + "\n")
         self.line_open = False
 
+    def _styled_line(self, text: str, ansi: str = "") -> None:
+        """语义着色行：正文先过 sanitize 再包主题色 ANSI，绝不放大工具文本自带的转义。"""
+        self.status.clear()
+        self._flush_markdown()
+        body = sanitize(text)
+        if ansi and self.colors:
+            body = f"{ansi}{body}\x1b[0m"
+        self._write(("\n" if self.line_open else "") + body + "\n")
+        self.line_open = False
+
     def event(self, kind: str, **data) -> None:
+        self._sync_theme()
+        theme = str(self._theme_name())
         if kind == "model_start":
             self.status.update(f"  \x1b[2m{GLYPH['working']} Working…\x1b[0m")
         elif kind == "content":
@@ -152,32 +257,61 @@ class HumanEmitter:
                 self._write(("" if self.line_open else "\n") + rendered)
                 self.line_open = True
         elif kind == "tool_start":
-            line = f"  {GLYPH['dot']} {format_tool(data['tool'], data.get('args'))}"
-            self._line(f"\x1b[2m{line}\x1b[0m" if self.colors else line)
+            line = f"  {GLYPH['dot']} {ellipsize(tool_summary(data['tool'], data.get('args')), 160)}"
+            self._styled_line(line, "\x1b[2m" if self.colors else "")
+            if self._detail() == "verbose":
+                args = data.get("args")
+                if isinstance(args, dict) and args:
+                    shown = json.dumps(args, ensure_ascii=False, default=str)
+                    if len(shown) > 200:
+                        shown = shown[:197] + "…"
+                    self._styled_line(f"    {shown}", "\x1b[2m" if self.colors else "")
+                diff_text = _args_diff(str(data.get("tool", "")), args)
+                if diff_text:
+                    self._styled_line("    拟议修改片段（行号非文件行号，实际结果以工具返回为准）")
+                    rendered = render_diff(
+                        diff_text, width=self._terminal_width(), color=self.colors, max_lines=INLINE_DIFF_LINES,
+                    )
+                    self._write(("" if self.line_open else "\n") + rendered)
+                    self.line_open = False
         elif kind == "tool_done":
             summary = _result_summary(data.get("result"))
             suffix = f" · {summary}" if summary else ""
-            mark = GLYPH["fail"] if data.get("error") else GLYPH["ok"]
-            self._line(f"  {mark} {data['tool']} {data['duration']:.1f}s{suffix}")
+            failed = bool(data.get("error"))
+            mark = GLYPH["fail"] if failed else GLYPH["ok"]
+            self._styled_line(
+                f"  {mark} {data['tool']} {data['duration']:.1f}s{suffix}",
+                token_ansi("error" if failed else "success", theme),
+            )
         elif kind == "tool_error":
-            self._line(f"  {GLYPH['fail']} {data['tool']} {data['duration']:.1f}s · {data.get('error') or 'error'}")
+            self._styled_line(
+                f"  {GLYPH['fail']} {data['tool']} {data['duration']:.1f}s · {data.get('error') or 'error'}",
+                token_ansi("error", theme),
+            )
         elif kind == "error":
-            self._line(f"  {GLYPH['fail']} {display_message(data.get('message'), data.get('error_type'), data.get('error_id'))}")
+            self._styled_line(
+                f"  {GLYPH['fail']} {display_message(data.get('message'), data.get('error_type'), data.get('error_id'))}",
+                token_ansi("error", theme),
+            )
         elif kind == "warning":
-            self._line(f"  {GLYPH['dot']} {data['message']}")
+            self._styled_line(f"  {GLYPH['dot']} {data['message']}", token_ansi("warning", theme))
         elif kind == "cancelled":
-            self._line(f"  {GLYPH['fail']} 已取消")
+            self._styled_line(f"  {GLYPH['fail']} 已取消", token_ansi("warning", theme))
         elif kind == "aborted":
-            self._line(f"  {GLYPH['fail']} 已中止：{data.get('message') or ''}")
+            self._styled_line(
+                f"  {GLYPH['fail']} 已中止：{data.get('message') or ''}", token_ansi("error", theme),
+            )
 
     def preview_approval(self, name: str, args, description: Optional[str] = None) -> None:
-        """审批预览：委派批次展示概览文本，其余工具展示参数；回答由 Controller 的独立焦点处理。"""
+        """审批预览：委派批次展示概览文本，其余工具展示语义摘要。"""
         if description:
             for line in description.splitlines():
                 self._line(f"  {GLYPH['dot']} {sanitize(line)}")
             return
-        detail = sanitize(json.dumps(args, ensure_ascii=False, default=str)) if args is not None else ""
-        self._line(f"  ? {name} {detail}".rstrip())
+        self._styled_line(
+            f"  ? {ellipsize(tool_summary(name, args), 160)}",
+            token_ansi("warning", str(self._theme_name())),
+        )
 
     def ask_approval(self, name: str, args, description: Optional[str] = None,
                      allow_always: bool = True, mandatory: bool = False) -> bool:
@@ -657,7 +791,15 @@ def _drain(
                             private["result"] = getattr(tool, "result", None)
                             if private["result"] is None:
                                 private["result"] = getattr(event, "content", None)
-                            private["error"] = getattr(tool, "tool_call_error", None)
+                            file_tools = (
+                                "read_file", "list_files", "write_file", "edit_file",
+                                "move_file", "delete_file", "grep", "find",
+                            )
+                            result = private["result"]
+                            private["error"] = getattr(tool, "tool_call_error", None) or (
+                                result if isinstance(result, str) and name in file_tools
+                                and result.startswith("Error") else None
+                            )
                         render.event(
                             "tool_done", tool=name, duration=_tool_duration(tool, tool_start.pop(key, None)),
                             **private,

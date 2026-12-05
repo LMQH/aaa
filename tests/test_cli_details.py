@@ -203,3 +203,52 @@ class ClearTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StyledDetailTest(unittest.TestCase):
+    """详情区语义着色：标题按状态着色，diff 正文按增删行着色且保留符号行号。"""
+
+    def test_heading_and_diff_styles(self) -> None:
+        view = ToolDetails()
+        view.update("tool_start", tool="edit_file", call_id="c1",
+                    args={"path": "a.py", "old_str": "旧文本", "new_str": "新文本"})
+        rows = view.render(40, 12)
+        self.assertTrue(any(style == "class:status.activity" for style, _ in rows))
+        view.update("tool_done", tool="edit_file", call_id="c1", duration=0.2, result="done")
+        rows = view.render(40, 60)
+        self.assertTrue(any(style == "class:transcript.success" for style, _ in rows))
+        text = "".join(row[1] for row in rows)
+        self.assertIn("-旧文本", text)
+        self.assertIn("+新文本", text)
+        styles = {style for style, _ in rows}
+        self.assertIn("class:diff.add", styles)
+        self.assertIn("class:diff.del", styles)
+        self.assertIn("class:table.header", styles)  # 参数/结果分区标题
+
+    def test_failed_heading_uses_error_style(self) -> None:
+        view = ToolDetails()
+        view.update("tool_start", tool="run_shell_command", call_id="c2", args={"args": ["ls"]})
+        view.update("tool_error", tool="run_shell_command", call_id="c2", duration=0.1, error="boom")
+        rows = view.render(40, 8)
+        self.assertTrue(any(style == "class:transcript.error" for style, _ in rows))
+
+    def test_pending_approval_replaces_previous_details(self) -> None:
+        view = ToolDetails()
+        view.update("tool_start", tool="read_file", args={"path": "old.txt"}, call_id="old")
+        view.update("approval", tool="write_file", args={"path": "new.txt", "content": "new"},
+                    description="待审批的新操作")
+        text = plain(view.render(40, 30))
+        self.assertIn("new.txt", text)
+        self.assertIn("待审批的新操作", text)
+        self.assertNotIn("old.txt", text)
+
+    def test_long_diff_wraps_without_losing_tail(self) -> None:
+        view = ToolDetails()
+        view.update("tool_start", tool="edit_file",
+                    args={"path": "x", "old_str": "旧" * 50, "new_str": "新" * 50 + "末尾"})
+        pages = walk_pages(view, 20, 8)
+        joined = "".join(text for page in pages for _, text in page)
+        self.assertIn("末尾", joined)
+        for page in pages:
+            for _, text in page:
+                self.assertLessEqual(display_width(text), 20)

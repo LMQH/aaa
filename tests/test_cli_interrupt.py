@@ -18,7 +18,7 @@ class InterruptMessageTests(unittest.TestCase):
         ]
         message = interrupt_message("重构 parser", calls, "先只写方案")
         self.assertLess(message.index("打断前的请求：\n重构 parser"), message.index("新指示：\n先只写方案"))
-        self.assertIn('- read_file {"file_path": "README.md"}（完成）', message)
+        self.assertIn("- read_file README.md（完成）", message)
         self.assertIn("- write_file（未完成）", message)
         self.assertIn("不在你的上下文里", message)
 
@@ -72,8 +72,8 @@ class StopThenSendTests(unittest.IsolatedAsyncioTestCase):
         [(text, queued)] = self.dispatched
         self.assertTrue(queued)
         self.assertIn("打断前的请求：\n重构 parser", text)
-        self.assertIn('read_file {"file_path": "README.md"}（完成）', text)
-        self.assertIn('write_file {"file_path": "a.py"}（未完成）', text)
+        self.assertIn("read_file README.md（完成）", text)
+        self.assertIn("write_file a.py（未完成）", text)
         self.assertTrue(text.endswith("新指示：\n先只写方案"))
 
     async def test_cancel_too_late_sends_plain_message(self):
@@ -188,7 +188,7 @@ class StopThenSendTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         await asyncio.wait_for(self.controller.done.wait(), 2)
         [(text, _)] = self.dispatched
-        self.assertIn('- run_shell_command {"args": ["ls"]}（出错）', text)
+        self.assertIn("- run_shell_command ls（出错）", text)
 
 
 if __name__ == "__main__":

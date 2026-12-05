@@ -60,7 +60,14 @@ from aaa.cli.state import AppState
 from aaa.cli.ui import display_width
 from aaa.config import settings as settings_mod
 from aaa.config.loader import normalize_config
-from aaa.config.settings import Settings, load_settings, save
+from aaa.config.settings import (
+    APPLY_IMMEDIATE,
+    BY_PATH,
+    Settings,
+    coerce,
+    load_settings,
+    save,
+)
 from aaa.context.params import compact_threshold, compaction_budget, history_runs
 from aaa.model.catalog import Ambiguous, NotFound, from_config
 from aaa.model.provider import parse_cost
@@ -1527,3 +1534,27 @@ class UsageStatsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UiVisualKeysTest(unittest.TestCase):
+    """视觉规格的配置键：枚举校验、默认值与即时生效语义。"""
+
+    def test_ui_visual_keys(self) -> None:
+        tool_detail = BY_PATH["ui.tool_detail"]
+        self.assertEqual(tool_detail.default, "compact")
+        self.assertEqual(tool_detail.apply, APPLY_IMMEDIATE)
+        self.assertEqual(coerce(tool_detail, "verbose"), "verbose")
+        with self.assertRaises(ValueError):
+            coerce(tool_detail, "chatty")
+        motion = BY_PATH["ui.motion"]
+        self.assertEqual(motion.default, "full")
+        self.assertEqual(motion.apply, APPLY_IMMEDIATE)
+        self.assertEqual(coerce(motion, "none"), "none")
+        with self.assertRaises(ValueError):
+            coerce(motion, "turbo")
+        theme = BY_PATH["ui.theme"]
+        self.assertEqual(theme.apply, APPLY_IMMEDIATE)
+        for name in ("default", "contrast", "neon", "light", "ansi"):
+            self.assertEqual(coerce(theme, name), name)
+        with self.assertRaises(ValueError):
+            coerce(theme, "solarized")

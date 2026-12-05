@@ -40,11 +40,12 @@ MAX_ROWS = 10
 
 @dataclass(frozen=True)
 class Item:
-    """一个可选项；`description` 只做说明，不参与回车结果。"""
+    """一个可选项；`description` 只做说明，不参与回车结果。`header` 为分组标题，不可选。"""
 
     value: Any
     label: str
     description: str = ""
+    header: bool = False
 
 
 def _same(left: Any, right: Any) -> bool:
@@ -57,20 +58,42 @@ def _same(left: Any, right: Any) -> bool:
 
 
 def _score(text: str, query: str) -> Optional[tuple]:
-    """子串命中优先，其次按字符顺序的稀疏命中；都不中返回 None。"""
+    """(排序权重, label 命中下标集合)：子串命中优先，其次按字符顺序的稀疏命中。"""
     low = text.lower()
     at = low.find(query)
     if at >= 0:
-        return (0, at)
+        return (0, at), set(range(at, at + len(query)))
     position = -1
+    indices: set = set()
     for char in query:
         position = low.find(char, position + 1)
         if position < 0:
             return None
-    return (1, position)
+        indices.add(position)
+    return (1, position), indices
 
 
-def row_fragments(item: Item, selected: bool, width: int, label_width: int) -> list:
+def _label_segments(label: str, base: str, matched: set) -> list:
+    """把 label 按命中下标切成普通/高亮片段；高亮走加粗强调色。"""
+    if not matched:
+        return [(base, label)]
+    out: list = []
+    style = None
+    chunk = ""
+    for index, char in enumerate(label):
+        piece = "class:picker.match" if index in matched else base
+        if piece == style:
+            chunk += char
+        else:
+            if chunk:
+                out.append((style, chunk))
+            style, chunk = piece, char
+    if chunk:
+        out.append((style, chunk))
+    return out
+
+
+def row_fragments(item: Item, selected: bool, width: int, label_width: int, matched: Optional[set] = None) -> list:
     """一行菜单的片段；在可用宽度内渲染，描述只在不挤爆时出现。"""
     pointer = GLYPH["pointer"] + " "
     pointer_width = display_width(pointer)
@@ -81,7 +104,7 @@ def row_fragments(item: Item, selected: bool, width: int, label_width: int) -> l
     room = width - pointer_width - label_width - 2
     fragments = [
         ("class:picker.pointer" if selected else "", marker),
-        ("class:picker.selected" if selected else "", label),
+        *_label_segments(label, "class:picker.selected" if selected else "", matched or set()),
         ("class:picker.description", padding),
     ]
     if item.description and room > 4:
@@ -90,13 +113,18 @@ def row_fragments(item: Item, selected: bool, width: int, label_width: int) -> l
 
 
 def _match(item: Item, query: str) -> Optional[tuple]:
+    """(排序键, label 命中下标集合)；label 与说明都不命中时返回 None。"""
     if not query:
-        return (0, 0)
-    label = _score(item.label, query)
-    description = _score(item.description, query) if item.description else None
-    if label is not None and description is not None:
-        return min(label, description)
-    return label if label is not None else description
+        return ((0, 0), set())
+    label_hit = _score(item.label, query)
+    description_hit = _score(item.description, query) if item.description else None
+    if label_hit is None and description_hit is None:
+        return None
+    if label_hit is not None and description_hit is not None:
+        key = min(label_hit[0], description_hit[0])
+    else:
+        key = (label_hit or description_hit)[0]
+    return key, (label_hit[1] if label_hit is not None else set())
 
 
 class _Chooser:
@@ -107,38 +135,85 @@ class _Chooser:
         self.query = ""
         self.filtered: List[Item] = list(items)
         self.index = 0
+        self._indices: dict = {}  # id(item) -> label 命中下标集合（仅筛选时非空）
         if default is not None:
             for position, item in enumerate(items):
-                if _same(item.value, default):
+                if not item.header and _same(item.value, default):
                     self.index = position
                     break
+        self._normalize()
 
     # -- 状态 -----------------------------------------------------------
+    def _normalize(self) -> None:
+        """选中项永远落在可选条目上：越界收敛，标题条自动跳过。"""
+        if not self.filtered or all(item.header for item in self.filtered):
+            self.index = 0
+            return
+        self.index = max(0, min(self.index, len(self.filtered) - 1))
+        step = 1
+        while self.filtered[self.index].header:
+            nxt = self.index + step
+            if not 0 <= nxt < len(self.filtered):
+                step = -1
+                nxt = self.index + step
+                if not 0 <= nxt < len(self.filtered):
+                    return
+            self.index = nxt
+
     def refilter(self) -> None:
         previous = self.current()
         query = self.query.lower()
+        self._indices = {}
         if not query:
             self.filtered = list(self.items)
         else:
-            scored = []
+            # 组头不参与命中；组内有命中项时保留组头，排序只按可选条目。
+            groups: dict = {}
+            current_header: Optional[Item] = None
+            group_order = -1
+            hits: dict = {}
             for order, item in enumerate(self.items):
-                score = _match(item, query)
-                if score is not None:
-                    scored.append((score, order, item))
-            scored.sort(key=lambda entry: (entry[0], entry[1]))
-            self.filtered = [entry[2] for entry in scored]
+                if item.header:
+                    current_header = item
+                    group_order = order
+                    continue
+                groups[order] = (group_order, current_header)
+                matched = _match(item, query)
+                if matched is not None:
+                    hits[order] = matched
+            scored = sorted((groups[order][0], key, order) for order, (key, _) in hits.items())
+            emitted: set = set()
+            filtered: List[Item] = []
+            for _, _, order in scored:
+                header = groups[order][1]
+                if header is not None and id(header) not in emitted:
+                    emitted.add(id(header))
+                    filtered.append(header)
+                filtered.append(self.items[order])
+                self._indices[id(self.items[order])] = hits[order][1]
+            self.filtered = filtered
         if previous is not None and any(item is previous for item in self.filtered):
             self.index = next(i for i, item in enumerate(self.filtered) if item is previous)
         else:
             self.index = 0
+        self._normalize()
 
     def current(self) -> Optional[Item]:
         return self.filtered[self.index] if self.filtered else None
 
     def move(self, delta: int) -> None:
-        if not self.filtered:
+        if not self.filtered or all(item.header for item in self.filtered):
             return
         self.index = (self.index + delta) % len(self.filtered)
+        direction = 1 if delta >= 0 else -1
+        while self.filtered[self.index].header:
+            self.index = (self.index + direction) % len(self.filtered)
+
+    def jump(self, index: int) -> None:
+        if not self.filtered:
+            return
+        self.index = index
+        self._normalize()
 
     def type_text(self, text: str) -> None:
         self.query += text
@@ -152,7 +227,7 @@ class _Chooser:
     # -- 渲染 -----------------------------------------------------------
     def rows(self) -> FormattedText:
         width = max(1, get_app().output.get_size().columns)
-        if not self.filtered:
+        if not self.filtered or all(item.header for item in self.filtered):
             return FormattedText([("class:picker.description", "  无匹配项")])
         budget = self.visible_rows()
         start = max(0, min(len(self.filtered) - budget, self.index - budget // 2))
@@ -163,10 +238,17 @@ class _Chooser:
         )
         fragments = []
         for offset, item in enumerate(shown):
+            if item.header:
+                if fragments:
+                    fragments.append(("", "\n"))
+                fragments.append(("class:picker.header", ellipsize(item.label, max(1, width - 2))))
+                continue
             selected = start + offset == self.index
             if fragments:
                 fragments.append(("", "\n"))
-            fragments.extend(row_fragments(item, selected, width, label_width))
+            fragments.extend(
+                row_fragments(item, selected, width, label_width, self._indices.get(id(item)))
+            )
         return FormattedText(fragments)
 
     def visible_rows(self) -> int:
@@ -221,18 +303,17 @@ def choose(
 
     @kb.add("home")
     def _(event) -> None:
-        chooser.index = 0
+        chooser.jump(0)
 
     @kb.add("end")
     def _(event) -> None:
-        if chooser.filtered:
-            chooser.index = len(chooser.filtered) - 1
+        chooser.jump(len(chooser.filtered) - 1)
 
     @kb.add("enter")
     @kb.add("tab")
     def _(event) -> None:
         item = chooser.current()
-        if item is not None:
+        if item is not None and not item.header:
             done(event, item.value)
 
     @kb.add("escape", eager=True)

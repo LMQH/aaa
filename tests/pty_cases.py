@@ -237,6 +237,16 @@ main()
         if not inside.exists() or approved.exists():
             record(name, "FAIL", "区内命令应已自动执行，只读子目录的写入应仍在等待批准")
             return
+        # 待批详情必须是当前 write_file，而非先前完成的 shell。
+        repl.buffer = ""
+        repl.send("\x0f")
+        if not repl.wait_for("Ctrl-O 关闭", timeout=10):
+            record(name, "FAIL", f"审批详情未展开；尾部：{repl.buffer[-500:]!r}")
+            return
+        if "write_file" not in repl.buffer:
+            record(name, "FAIL", f"审批详情未显示待批工具；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.send("\x0f")
         time.sleep(0.55)  # 面板揭示后有 500 ms 防误触窗口。
         repl.send("\r")
         if not (repl.wait_for("fixture-complete", timeout=10) and approved.is_file()
@@ -394,5 +404,112 @@ def preset_case(record) -> None:
             record(name, "FAIL", f"默认模型不符：{data['default']}")
             return
         record(name, "PASS", f"预置渠道 {channel['name']} · api={channel['api']} · 权限 0600")
+    finally:
+        repl.close()
+
+
+def visual_case(record) -> None:
+    """P2.14：视觉与运行态——顶细线/状态条渲染、主题与动效热切、Esc 只打断且保留草稿。"""
+    name = "P2.14 视觉与运行态（PTY）"
+    home = _home()
+    work = Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    secret = home / ".aaa" / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    secret.chmod(0o600)
+    bootstrap = """
+import asyncio
+from pathlib import Path
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text
+
+class Model(FakeModel):
+    def __init__(self):
+        super().__init__([])
+        self.count = 0
+
+    def invoke(self, **kwargs):
+        msg = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        if "draft-pending" in msg and not Path("release").exists():
+            raise AssertionError("Esc 不应把草稿发送给模型")
+        if "slow" in msg:
+            import time
+            deadline = time.time() + 10
+            while not Path("release").exists() and time.time() < deadline:
+                time.sleep(.02)
+        self.count += 1
+        return text(f"reply-{self.count}")
+
+    async def ainvoke(self, **kwargs):
+        msg = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        if "draft-pending" in msg and not Path("release").exists():
+            raise AssertionError("Esc 不应把草稿发送给模型")
+        if "slow" in msg:
+            async with asyncio.timeout(10):
+                while not Path("release").exists():
+                    await asyncio.sleep(.02)
+        self.count += 1
+        return text(f"reply-{self.count}")
+
+Catalog.build = lambda *args: Model()
+Catalog.title_model = lambda *args: FakeModel([text("visual")])
+"""
+    repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
+    try:
+        if not repl.wait_for("❯", 10):
+            record(name, "FAIL", f"REPL 未就绪；尾部：{repl.buffer[-300:]!r}")
+            return
+        # 操作台：全宽顶细线与状态条（模型段）同时在场。
+        if "──" not in repl.buffer or "fixture" not in repl.buffer:
+            record(name, "FAIL", f"操作台未渲染顶细线或状态条；尾部：{repl.buffer[-300:]!r}")
+            return
+        # ui.theme / ui.motion 即时切换：改完回到空闲提示，无需重启。
+        for theme in ("ansi", "contrast", "light"):
+            repl.buffer = ""
+            repl.send(f"/config ui.theme {theme}\r")
+            if not repl.wait_for(f"ui.theme = {theme}", 10):
+                record(name, "FAIL", f"{theme} 主题切换失败；尾部：{repl.buffer[-500:]!r}")
+                return
+        repl.buffer = ""
+        repl.send("/config ui.motion none\r")
+        if not repl.wait_for("Shift+Tab 切换权限", 10):
+            record(name, "FAIL", f"动效切换后未回到空闲；尾部：{repl.buffer[-300:]!r}")
+            return
+        # 运行中 Esc：草稿原样保留、绝不自动发送；打断完成后草稿可按 Enter 正常发送。
+        repl.buffer = ""
+        repl.send("slow\r")
+        if not repl.wait_for("思考中", 10):
+            record(name, "FAIL", f"运行态未显示当前阶段；尾部：{repl.buffer[-300:]!r}")
+            return
+        repl.send("draft-pending")
+        time.sleep(0.3)
+        repl.send("\x1b")
+        if not repl.wait_for("已请求停止", 10):
+            record(name, "FAIL", f"Esc 未立即打断；尾部：{repl.buffer[-300:]!r}")
+            return
+        (work / "release").touch()
+        # 被取消轮次的内容不进入上下文，收尾是取消提示而非模型输出。
+        if not repl.wait_for("已取消", 15):
+            record(name, "FAIL", f"打断后未以取消收尾；尾部：{repl.buffer[-400:]!r}")
+            return
+        # 等运行彻底收尾（handle 清空后的空闲提示），再按 Enter 提交草稿。
+        if not repl.wait_for("Shift+Tab 切换权限", 15):
+            record(name, "FAIL", f"打断后未回到空闲；尾部：{repl.buffer[-400:]!r}")
+            return
+        time.sleep(0.5)
+        repl.buffer = ""
+        repl.send("\r")
+        # 草稿按 Enter 作为新消息发出；Esc 从未自动发送过它。
+        if not repl.wait_for("reply-2", 30):
+            record(name, "FAIL", f"草稿按 Enter 未作为新消息发送；尾部：{repl.buffer[-4000:]!r}")
+            return
+        record(name, "PASS", "顶细线与状态条渲染；主题/动效热切；Esc 只打断且草稿保留后可发送")
     finally:
         repl.close()

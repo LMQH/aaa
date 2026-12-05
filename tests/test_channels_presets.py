@@ -6,7 +6,6 @@ from unittest import mock
 
 from agno.models.base import Model
 from agno.models.openai.like import OpenAILike
-from questionary import Choice, Separator
 
 from aaa.cli.commands import channel as channel_mod
 from aaa.model.glm import GLM
@@ -148,23 +147,23 @@ class BuildModelTest(unittest.TestCase):
 
 
 class WizardPresetTest(unittest.TestCase):
-    """向导预置路径：跳过「协议」与「Base URL」两步，产出字段来自预置。"""
+    """向导预置路径：跳过「协议」与「Base URL」两步，产出字段来自预置；列表选择走内置选择器。"""
 
     def _run_edit(self, preset):
         with mock.patch.object(channel_mod, "probe_models", return_value=([], {})), \
                 mock.patch.object(channel_mod, "_ask_menu", side_effect=[
-                    "sk-test",           # API Key
+                    "sk-test",           # API Key（遮蔽输入）
+                ]), \
+                mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
                     "moonshot-v1-8k",    # 探查失败，手动输入模型
                     "8192",              # 上下文窗口
-                ]), \
-                mock.patch("questionary.select") as select_mock:
+                ]) as ask_mock:
             result = channel_mod._edit_channel("kimi", {}, _Settings(), preset=preset)
-        return result, select_mock
+        return result, ask_mock
 
     def test_preset_skips_protocol_and_url_steps(self):
         preset = preset_for("kimi")
-        result, select_mock = self._run_edit(preset)
-        select_mock.assert_not_called()  # 协议菜单未出现
+        result, ask_mock = self._run_edit(preset)
         self.assertEqual(result, {
             "name": "Kimi",
             "api": "moonshot",
@@ -172,17 +171,20 @@ class WizardPresetTest(unittest.TestCase):
             "api_key": "sk-test",
             "models": [{"id": "moonshot-v1-8k", "context_window": 8192}],
         })
+        # 预置路径不再询问协议与地址；两问为手动模型与上下文窗口。
+        self.assertEqual(len(ask_mock.call_args_list), 2)
 
     def test_local_preset_prefills_url_and_key(self):
         preset = preset_for("ollama")
         with mock.patch.object(channel_mod, "probe_models", return_value=(["qwen3:8b"], {"qwen3:8b": 40960})), \
                 mock.patch.object(channel_mod, "_ask_menu", side_effect=[
-                    "http://localhost:11434/v1",  # Base URL 默认预填
-                    "local",                      # Key 占位
+                    "",                           # 密码留空采用 local
                     ["qwen3:8b"],                 # 模型勾选
-                    "40960",                      # 上下文窗口
                 ]), \
-                mock.patch("questionary.text") as text_mock:
+                mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
+                    "http://localhost:11434/v1",  # Base URL 默认预填
+                    "40960",                      # 上下文窗口
+                ]) as ask_mock:
             result = channel_mod._edit_channel("ollama", {}, _Settings(), preset=preset)
         self.assertEqual(result, {
             "name": "Ollama",
@@ -191,50 +193,58 @@ class WizardPresetTest(unittest.TestCase):
             "api_key": "local",
             "models": [{"id": "qwen3:8b", "context_window": 40960}],
         })
-        defaults = [call.kwargs.get("default") for call in text_mock.call_args_list]
-        self.assertEqual(defaults, [preset.base_url, "local", "40960"])
+        defaults = [call.kwargs.get("default") for call in ask_mock.call_args_list]
+        self.assertEqual(defaults, [preset.base_url, "40960"])
+
+    def test_empty_url_does_not_probe_or_save(self):
+        for preset in (None, preset_for("ollama")):
+            with self.subTest(preset=preset), \
+                    mock.patch.object(channel_mod.picker, "choose", return_value="deepseek"), \
+                    mock.patch.object(channel_mod.picker, "ask_text", return_value="  "), \
+                    mock.patch.object(channel_mod, "probe_models") as probe:
+                self.assertIsNone(channel_mod._edit_channel("test", {}, _Settings(), preset=preset))
+                probe.assert_not_called()
 
     def test_custom_path_still_asks_protocol_and_url(self):
         with mock.patch.object(channel_mod, "probe_models", return_value=([], {})), \
                 mock.patch.object(channel_mod, "_ask_menu", side_effect=[
-                    "deepseek", "https://api.deepseek.com",  # 协议、Base URL
-                    "sk-x", "manual-model", "4096",
+                    "sk-x",               # API Key
                 ]), \
-                mock.patch("questionary.select") as select_mock:
+                mock.patch.object(channel_mod.picker, "choose", return_value="deepseek") as choose_mock, \
+                mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
+                    "https://api.deepseek.com",  # Base URL
+                    "manual-model",              # 手动模型
+                    "4096",                      # 上下文窗口
+                ]):
             result = channel_mod._edit_channel("dsofficial", {}, _Settings())
-        select_mock.assert_called_once()  # 协议菜单出现
+        choose_mock.assert_called_once()  # 协议选择器出现
         self.assertEqual(result["name"], "dsofficial")
         self.assertEqual(result["api"], "deepseek")
         self.assertEqual(result["base_url"], "https://api.deepseek.com")
 
     def test_choose_preset_groups_menu_by_category(self):
         picked = mock.Mock(name="picked")
-        with mock.patch.object(channel_mod, "_ask_menu", return_value=picked), \
-                mock.patch("questionary.select") as select_mock:
-            result = channel_mod._choose_preset()
+        with mock.patch.object(channel_mod.picker, "choose", return_value=picked) as choose_mock:
+            result = channel_mod._choose_preset("default")
         self.assertIs(result, picked)
-        choices = select_mock.call_args.kwargs["choices"]
-        separators = [c for c in choices if isinstance(c, Separator)]
-        presets = [c.value for c in choices if isinstance(c, Choice) and isinstance(c.value, ProviderPreset)]
-        self.assertEqual(len(separators), 4)  # 三组小节头 + 自定义前空行
-        for name, sep in zip(
-            (GROUP_DIRECT, GROUP_AGGREGATOR, GROUP_LOCAL), separators[:3]
-        ):
-            self.assertIn(name, str(sep.title))
-        self.assertEqual(str(separators[-1].title), " ")  # questionary 空串会回落默认横线
-        custom = choices[-1]
-        self.assertEqual(str(custom.title), "Custom（OpenAILike）")
+        items = choose_mock.call_args.args[1]
+        headers = [item for item in items if item.header]
+        presets = [item.value for item in items if isinstance(item.value, ProviderPreset)]
+        self.assertEqual(len(headers), 3)  # 厂商直连 / 聚合平台 / 本地服务
+        for name, header in zip((GROUP_DIRECT, GROUP_AGGREGATOR, GROUP_LOCAL), headers):
+            self.assertIn(name, header.label)
         self.assertEqual([preset.id for preset in presets][:2], ["openai", "anthropic"])
         self.assertEqual(presets[-1].id, "unsloth")
         self.assertEqual(len(presets), len(PRESETS))
-        self.assertIs(custom.value, channel_mod.CUSTOM_PLATFORM)
+        selectable = [item for item in items if not item.header]
+        self.assertEqual(selectable[-1].value, channel_mod.CUSTOM_PLATFORM)
+        self.assertEqual(selectable[-1].label, "Custom（OpenAILike）")
 
     def test_ask_channel_id_prefills_default(self):
-        with mock.patch.object(channel_mod, "_ask_menu", return_value="kimi"), \
-                mock.patch("questionary.text") as text_mock:
+        with mock.patch.object(channel_mod.picker, "ask_text", return_value="kimi") as ask_mock:
             value = channel_mod._ask_channel_id({}, default="kimi")
         self.assertEqual(value, "kimi")
-        self.assertEqual(text_mock.call_args.kwargs["default"], "kimi")
+        self.assertEqual(ask_mock.call_args.kwargs["default"], "kimi")
 
 
 if __name__ == "__main__":

@@ -11,11 +11,30 @@ import json
 
 from prompt_toolkit.utils import get_cwidth
 
-from .render import sanitize
+from .render import render_diff, sanitize
+from .run import _args_diff
 from .ui import GLYPH, ellipsize
 
 _STATUS = {"running": "运行中", "ok": "完成", "failed": "失败"}
+_HEADING_STYLE = {"running": "class:status.activity", "ok": "class:transcript.success",
+                  "failed": "class:transcript.error"}
+_SECTION_STYLE = "class:table.header"
 _TAB_STOP = 8
+
+
+def _diff_row_style(line: str) -> str:
+    """详情正文里的 diff 行样式：增删行分别走成功/错误语义色，头与定位走弱化。
+
+    行内 diff 以无色形态入正文（带行号前缀），判定前先剥掉行号与空白。
+    """
+    stripped = line.lstrip(" 0123456789")
+    if stripped.startswith(("--- ", "+++ ")) or stripped.startswith("@@"):
+        return "class:status.hint"
+    if stripped.startswith("+"):
+        return "class:diff.add"
+    if stripped.startswith("-"):
+        return "class:diff.del"
+    return ""
 
 
 def _as_text(value) -> str:
@@ -65,11 +84,12 @@ class ToolDetails:
 
     def update(self, kind: str, **data) -> None:
         """消费私有 tool_start/tool_done/tool_error 事件；其他事件忽略。"""
-        if kind == "tool_start":
+        if kind in ("tool_start", "approval"):
             self._record = {
                 "call_id": data.get("call_id"),
                 "tool": str(data.get("tool") or "tool"),
                 "args": data.get("args"),
+                "description": data.get("description"),
                 "duration": None,
                 "result": None,
                 "error": None,
@@ -116,7 +136,7 @@ class ToolDetails:
         self._scroll += max(1, self._viewport) * int(pages)
 
     def render(self, width: int, height: int) -> list[tuple[str, str]]:
-        """渲染为 (样式, 文本) 行：夹取的标题、分页正文、按键与位置脚注。"""
+        """渲染为 (样式, 文本) 行：着色的标题与分区、diff 正文、按键与位置脚注。"""
         width = max(1, int(width))
         height = max(1, int(height))
         if self._record is None:
@@ -135,21 +155,38 @@ class ToolDetails:
         duration = record["duration"]
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
             heading += f" · {duration:.1f}s"
-        rows = [("", ellipsize(heading, width))]
-        rows.extend(("", line) for line in body[start:end])
+        rows = [(_HEADING_STYLE[status], ellipsize(heading, width))]
+        rows.extend(self._body_rows(body[start:end]))
         position = f"行 {start + 1}-{end}/{total}" if total else "行 0/0"
         footer = f"{position} · Ctrl-O 关闭 · PgUp/PgDn"
-        rows.append(("", ellipsize(footer, width)))
+        rows.append(("class:picker.hint", ellipsize(footer, width)))
+        return rows
+
+    def _body_rows(self, lines: list) -> list[tuple[str, str]]:
+        """正文行：分区标题高亮，diff 行按增删着色（保留符号与行号），其余默认样式。"""
+        rows: list[tuple[str, str]] = []
+        for line in lines:
+            if isinstance(line, tuple):
+                rows.append(line)
+            elif line in ("审批理由", "参数", "错误", "结果"):
+                rows.append((_SECTION_STYLE, line))
+            else:
+                rows.append((_diff_row_style(line), line))
         return rows
 
     def _body(self, width: int) -> list[str]:
-        """折行后的完整正文；按内容版本与宽度缓存。"""
+        """折行后的完整正文；按内容版本与宽度缓存。diff 以无色形态入正文，渲染时按行着色。"""
         key = (self._revision, width)
         if self._cache_key == key:
             return self._cache_lines
         record = self._record
         lines: list[str] = []
         if record is not None:
+            if record.get("description"):
+                lines.append("审批理由")
+                lines.extend(_wrap(sanitize(str(record["description"])), width))
+                lines.append("")
+            diff_text = _args_diff(record["tool"], record["args"] if isinstance(record["args"], dict) else None)
             args_text = _as_text(record["args"])
             if args_text:
                 lines.append("参数")
@@ -158,6 +195,12 @@ class ToolDetails:
             if record["error"]:
                 lines.append("错误")
                 lines.extend(_wrap(sanitize(_as_text(record["error"])), width))
+                lines.append("")
+            if diff_text is not None:
+                lines.extend(_wrap("拟议修改片段（行号非文件行号，实际结果以工具返回为准）", width))
+                for line in render_diff(diff_text, width=width, color=False).splitlines():
+                    style = _diff_row_style(line)
+                    lines.extend((style, part) for part in _wrap(line, width))
                 lines.append("")
             result_text = _as_text(record["result"])
             if result_text:

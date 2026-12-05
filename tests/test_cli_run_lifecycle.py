@@ -316,6 +316,16 @@ class LifecycleTests(unittest.TestCase):
             {"type", "tool", "duration_s"}, {"type", "tool", "duration_s", "error"},
         ])
 
+    def test_file_error_result_is_reported_as_failure_to_interactive_view(self):
+        tool = ToolExecution(tool_call_id="one", tool_name="edit_file",
+                             tool_args={"path": "x"}, result="Error: old_str not found")
+        emitter = Emitter()
+        stream_run(Agent([ToolCallStartedEvent(run_id="r", tool=tool),
+                          ToolCallCompletedEvent(run_id="r", tool=tool),
+                          RunCompletedEvent(run_id="r")]), "hello", "s", emitter=emitter)
+        done = next(data for kind, data in emitter.events if kind == "tool_done")
+        self.assertEqual(done["error"], "Error: old_str not found")
+
 
     def test_real_rate_limit_event_reports_generic_provider_type(self):
         from agno.agent import Agent as RealAgent

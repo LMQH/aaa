@@ -502,7 +502,7 @@ def main() -> int:
                 print(f"--- {fn.case_name}")
                 fn()
         if args.pty:
-            from pty_cases import hitl_case, preset_case, wizard_case
+            from pty_cases import hitl_case, preset_case, visual_case, wizard_case
 
             selected = args.only or ""
             if not selected or "P2.11" in selected:
@@ -518,6 +518,9 @@ def main() -> int:
             if not selected or "P2.13" in selected:
                 print("--- P2.13 /provide 预置向导（PTY）")
                 preset_case(record)
+            if not selected or "P2.14" in selected:
+                print("--- P2.14 视觉与运行态（PTY）")
+                visual_case(record)
 
         failed = [r for r in RESULTS if r[1] == "FAIL"]
         print("\n=== 汇总 ===")

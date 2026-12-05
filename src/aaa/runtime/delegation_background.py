@@ -59,6 +59,10 @@ class BackgroundDelegation:
     def take(self, owner):
         return self._inbox.pop(owner, [])
 
+    def snapshot(self, owner):
+        """后台子任务计数：运行中数与已完成待领取数（只读，供界面摘要）。"""
+        return {"running": len(self._watchers), "pending": len(self._inbox.get(owner, []))}
+
     def wait(self, owner, timeout_ms):
         return asyncio.run_coroutine_threadsafe(
             self._wait(owner, timeout_ms / 1000), self.loop,
