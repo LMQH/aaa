@@ -54,7 +54,7 @@ from ..config.settings import load_settings
 from ..context.params import compact_threshold
 from ..memory import MemoryEngineError, MemoryHost
 from ..model.catalog import Ambiguous, Resolved, max_images_of, vision_of
-from ..runtime.logging_setup import setup_logging
+from ..runtime.logging_setup import setup_logging, strip_agno_terminal_handlers
 from ..sessions.fork import fork_before, user_turns
 from ..sessions.query import (
     ensure_session_name,
@@ -363,6 +363,7 @@ def run_once(
 ) -> int:
     """非交互执行一轮，按输出形态渲染并给出退出码。"""
     if output == "json":
+        strip_agno_terminal_handlers()
         emitter: PlainEmitter | JsonEmitter = JsonEmitter()
     else:
         emitter = PlainEmitter()

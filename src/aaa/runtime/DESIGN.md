@@ -24,7 +24,7 @@
 
 - `build_agent(..., skills=None, memory=None, delegation=None, delegation_models=(), extensions=None, sandbox=None, cwd=None, approval="on-request", collaboration_mode="default", collaboration_prompt="") -> Agent`：CLI 提供扩展、技能束、记忆引擎、委派注册表、沙箱实例、交互偏好与当前协作模式提示词。
 - `tools_for_policy(policy, settings, *, cwd=None, sandbox=None, changed=None, vision=False) -> list`：按统一工具面与 `SandboxPolicy` 装配工具，`changed` 是批内共享的改动收集器。
-- `setup_logging(settings)`：为 `agno` 与 `aaa` 配置同一个文件 handler，移除终端 handler 并关闭传播，保证非交互 JSON 输出为纯 JSONL；重复调用不重复挂载；级别取 `log.level`，`AAA_LOG_LEVEL` 可临时覆盖。
+- `setup_logging(settings)`：为 `agno` / `agno-team` / `agno-workflow` 与 `aaa` 配置同一个文件 handler，移除终端 handler 并关闭传播，保证非交互 JSON 输出为纯 JSONL；重复调用不重复挂载；级别取 `log.level`，`AAA_LOG_LEVEL` 可临时覆盖。`strip_agno_terminal_handlers()` 供非交互 JSON 入口直接兜底清除 Agno 默认终端 handler。
 - 日志轮转与库告警阈值来自 `log.max_bytes` / `log.db_warn_bytes`；`sessions.db` 超限只告警，不清理。
 
 ## 委派
