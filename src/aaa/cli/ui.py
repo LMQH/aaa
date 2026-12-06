@@ -459,18 +459,31 @@ class StatusLine:
             self._write("")
 
 
+def _raw_tty_stdout():
+    """绕过 prompt_toolkit `patch_stdout(raw=False)` 的 ESC 转义，取底层 TTY 输出流。"""
+    if os.environ.get("NO_COLOR"):
+        return None
+    stream = getattr(sys.stdout, "original_stdout", None) or sys.stdout
+    try:
+        return stream if stream.isatty() else None
+    except Exception:
+        return None
+
+
 def set_cursor_color(color: str) -> None:
     """用 OSC 12 设置光标颜色；不支持的终端或 NO_COLOR 时跳过。"""
-    if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
-        sys.stdout.write(f"\x1b]12;{color}\x07")
-        sys.stdout.flush()
+    stream = _raw_tty_stdout()
+    if stream is not None:
+        stream.write(f"\x1b]12;{color}\x07")
+        stream.flush()
 
 
 def reset_cursor_color() -> None:
     """恢复终端默认光标颜色（OSC 112）。"""
-    if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
-        sys.stdout.write("\x1b]112\x07")
-        sys.stdout.flush()
+    stream = _raw_tty_stdout()
+    if stream is not None:
+        stream.write("\x1b]112\x07")
+        stream.flush()
 
 
 def ellipsize(text: str, width: int) -> str:

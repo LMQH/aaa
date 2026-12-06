@@ -1,7 +1,11 @@
 """主题语义 token：三主题最终样式串与重构前的字面量表逐项相等（观感零变化）。"""
 
+import io
+import os
 import re
+import sys
 import unittest
+from unittest import mock
 
 from aaa.cli.ui import (
     CLASS_TEMPLATES,
@@ -9,6 +13,8 @@ from aaa.cli.ui import (
     THEME_CLASS_OVERRIDES,
     THEME_TOKENS,
     TOKENS,
+    reset_cursor_color,
+    set_cursor_color,
 )
 
 # 重构前 ui.py 里的字面量样式表，原样保留作为回归基准。
@@ -139,6 +145,55 @@ class ThemeTokenTest(unittest.TestCase):
         for cls, template in templates.items():
             for token in re.findall(r"\{(\w+)\}", template):
                 self.assertIn(token, TOKENS, f"{cls} 用了未定义的 token {token}")
+
+    def test_cursor_color_bypasses_patch_stdout_proxy(self) -> None:
+        """在 patch_stdout(raw=False) 内写 OSC 12/112 须直达底层 TTY，不能被转义成 ?]12;。"""
+        class FakeTty(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        class FakeProxy:
+            def __init__(self, original) -> None:
+                self.original_stdout = original
+                self.written: list[str] = []
+
+            def isatty(self) -> bool:
+                return True
+
+            def write(self, data: str) -> int:
+                self.written.append(data.replace("\x1b", "?"))
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+        tty = FakeTty()
+        proxy = FakeProxy(tty)
+        with mock.patch.object(sys, "stdout", proxy), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            set_cursor_color("#ff6ec7")
+            reset_cursor_color()
+
+        self.assertEqual(proxy.written, [], "控制序列不应落进 StdoutProxy")
+        self.assertEqual(tty.getvalue(), "\x1b]12;#ff6ec7\x07\x1b]112\x07")
+
+    def test_cursor_color_skips_when_no_color_or_non_tty(self) -> None:
+        class FakeTty(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        tty = FakeTty()
+        with mock.patch.object(sys, "stdout", tty), mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            set_cursor_color("#ff6ec7")
+            reset_cursor_color()
+        self.assertEqual(tty.getvalue(), "")
+
+        non_tty = io.StringIO()
+        with mock.patch.object(sys, "stdout", non_tty), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            set_cursor_color("#ff6ec7")
+            reset_cursor_color()
+        self.assertEqual(non_tty.getvalue(), "")
 
 
 if __name__ == "__main__":
