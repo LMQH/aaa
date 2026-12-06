@@ -64,16 +64,43 @@ def count_text(text: str, model_id: str) -> CountResult:
     return result
 
 
+def _normalize_schema(payload: dict) -> dict:
+    """保证交给 Agno count_tool_tokens 的字典结构合法，不因 parameters=None 降级。"""
+    result = dict(payload)
+    if not isinstance(result.get("parameters"), dict):
+        result["parameters"] = {"type": "object", "properties": {}}
+    return result
+
+
 def _tool_payload(tool: Any) -> dict:
     if isinstance(tool, Function):
-        return tool.to_dict()
+        # Toolkit.register() 惰性构造的 Function 尚未解析 docstring 与参数；
+        # 经 Function.from_callable 只读派生副本提取完整 schema，不改写原对象。
+        has_props = bool(isinstance(tool.parameters, dict) and tool.parameters.get("properties"))
+        if not tool.skip_entrypoint_processing and callable(tool.entrypoint) and not has_props:
+            try:
+                derived = Function.from_callable(tool.entrypoint, name=tool.name).to_dict()
+                if tool.description and not derived.get("description"):
+                    derived["description"] = tool.description
+                return _normalize_schema(derived)
+            except Exception:
+                pass
+        return _normalize_schema(tool.to_dict())
     if isinstance(tool, dict):
-        return tool
-    return {
-        "name": getattr(tool, "name", "?"),
-        "description": getattr(tool, "description", ""),
-        "parameters": getattr(tool, "parameters", None),
-    }
+        return _normalize_schema(tool)
+    if callable(tool):
+        try:
+            return _normalize_schema(Function.from_callable(tool).to_dict())
+        except Exception:
+            pass
+    name = getattr(tool, "name", None) or getattr(tool, "__name__", None) or "?"
+    description = getattr(tool, "description", None) or getattr(tool, "__doc__", None) or ""
+    parameters = getattr(tool, "parameters", None)
+    return _normalize_schema({
+        "name": name,
+        "description": str(description).strip() if description else "",
+        "parameters": parameters,
+    })
 
 
 def tool_schema_payloads(tools: Sequence[Any]) -> list[dict]:
@@ -81,9 +108,14 @@ def tool_schema_payloads(tools: Sequence[Any]) -> list[dict]:
     payloads: list[dict] = []
     for tool in tools or ():
         functions = getattr(tool, "functions", None)
-        if isinstance(functions, dict):
-            for fn in functions.values():
-                payloads.append(_tool_payload(fn))
+        async_functions = getattr(tool, "async_functions", None)
+        if isinstance(functions, dict) or isinstance(async_functions, dict):
+            if isinstance(functions, dict):
+                for fn in functions.values():
+                    payloads.append(_tool_payload(fn))
+            if isinstance(async_functions, dict):
+                for fn in async_functions.values():
+                    payloads.append(_tool_payload(fn))
             continue
         payloads.append(_tool_payload(tool))
     return payloads

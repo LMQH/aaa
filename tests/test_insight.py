@@ -1,4 +1,4 @@
-"""`/insight`：十层采集与只读渲染。计数层用假实现，不触发分词器下载。"""
+"""`/insight`：十层采集、工具 schema 提取与只读渲染。"""
 
 import contextlib
 import io
@@ -7,6 +7,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from agno.tools.toolkit import Toolkit
+
 import aaa.insight.collect  # noqa: F401  先加载子模块
 from aaa.cli.commands import handle_command
 from aaa.config.settings import Settings
@@ -14,30 +16,51 @@ from aaa.insight import tokens as tokens_mod
 
 collect_mod = sys.modules["aaa.insight.collect"]
 
-SEGMENT_ORDER = [
-    "基础提示词", "内置工具", "自定义工具", "技能索引", "记忆注入", "压缩摘要",
-    "用户消息", "工具调用", "工具结果", "推理", "助手回复",
+SEGMENT_SPEC = [
+    ("fixed", "基础提示词", "Base Prompt"),
+    ("fixed", "内置工具", "Built-in Tools"),
+    ("fixed", "自定义工具", "Custom Tools"),
+    ("fixed", "技能索引", "Skill Injections"),
+    ("history", "注入上下文", "Injected Context"),
+    ("history", "用户消息", "User Messages"),
+    ("history", "工具调用", "Tool Calls"),
+    ("history", "工具结果", "Tool Results"),
+    ("history", "思考推理", "Reasoning"),
+    ("history", "助手回复", "Answers"),
 ]
 
 
-def _fake_state(memory=None):
-    messages = [
-        SimpleNamespace(role="user", content="问题一"),
-        SimpleNamespace(role="assistant", content="回答一", reasoning_content="想一想",
-                        tool_calls=[{"function": {"name": "read", "arguments": {"path": "a"}}}]),
-        SimpleNamespace(role="tool", content="文件内容"),
-        SimpleNamespace(role="user", content="摘要正文", from_history=True),
-    ]
-    run = SimpleNamespace(messages=messages,
-                          metrics={"input_tokens": 100, "output_tokens": 20, "cached_tokens": 50})
-    agent = SimpleNamespace(tools=[], db=SimpleNamespace(get_runs=lambda **kwargs: [run]))
+def _fake_state(*, memory=None, runs=None, window=None, delegation=None, collaboration_mode="default"):
+    if runs is None:
+        messages = [
+            SimpleNamespace(role="user", content="问题一"),
+            SimpleNamespace(
+                role="assistant", content="回答一", reasoning_content="想一想",
+                tool_calls=[{"function": {"name": "read", "arguments": {"path": "a"}}}],
+            ),
+            SimpleNamespace(role="tool", content="文件内容"),
+            SimpleNamespace(role="user", content="摘要正文", from_history=True),
+        ]
+        runs = [
+            SimpleNamespace(
+                messages=messages,
+                metrics={"input_tokens": 100, "output_tokens": 20, "cached_tokens": 50},
+            )
+        ]
+    agent = SimpleNamespace(tools=[], db=SimpleNamespace(get_runs=lambda **kwargs: runs))
+    catalog = SimpleNamespace(window=lambda p, m: window) if window is not None else None
     return SimpleNamespace(
-        settings=Settings({}), mode="read-only", provider="p", model_id="m",
-        catalog=None, runnable=agent, session_id="s", memory=memory, plugin_skills=[],
+        settings=Settings({}), mode="read-only", approval="on-request",
+        provider="deepseek", model_id="deepseek-chat",
+        catalog=catalog, runnable=agent, session_id="s",
+        memory=memory, knowledge=None, plugin_skills=[],
+        delegation=delegation,
+        collaboration_mode=collaboration_mode,
+        collaboration_prompt=lambda m: "计划模式指令" if m == "plan" else "",
     )
 
 
-def _patched_collect(state, tools_count=None, builtin_tools=None):
+def _patched_collect(state, tools_count=None, builtin_tools=None, instructions_mock=None):
     """把采集依赖替换成确定性假实现，返回 Insight。"""
     def counter(text, model_id):
         return tokens_mod.CountResult(max(0, len(text) // 4), False)
@@ -45,13 +68,32 @@ def _patched_collect(state, tools_count=None, builtin_tools=None):
     def schemas(payloads, model_id):
         return tokens_mod.CountResult(len(payloads) * 10, False)
 
+    sys_patch = (
+        mock.patch.object(collect_mod, "system_instructions", side_effect=instructions_mock)
+        if instructions_mock is not None
+        else mock.patch.object(collect_mod, "system_instructions", return_value="系统提示")
+    )
     with mock.patch.object(collect_mod, "count_text", side_effect=counter), \
             mock.patch.object(collect_mod, "count_tool_schemas",
                               side_effect=tools_count or schemas), \
-            mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
+            sys_patch, \
             mock.patch.object(collect_mod, "tools_for_policy",
                               return_value=builtin_tools or []):
         return collect_mod.collect(state)
+
+
+class _SampleToolkit(Toolkit):
+    def __init__(self) -> None:
+        super().__init__(name="sample", tools=[self.read_doc])
+
+    def read_doc(self, path: str, limit: int = 100) -> str:
+        """读取指定路径的文档内容并限制最大返回行数。"""
+        return f"{path}:{limit}"
+
+
+def _sample_plain_tool(title: str, priority: int = 1) -> str:
+    """添加一条待办任务到当前会话清单。"""
+    return f"{title}:{priority}"
 
 
 class TokensTest(unittest.TestCase):
@@ -91,67 +133,165 @@ class TokensTest(unittest.TestCase):
         self.assertEqual(result.tokens, 42)
         self.assertFalse(result.approximate)
 
+    def test_tool_schema_extracts_plain_callable_and_lazy_toolkit_without_mutation(self) -> None:
+        toolkit = _SampleToolkit()
+        raw_fn = toolkit.functions["read_doc"]
+        self.assertEqual(raw_fn.parameters.get("properties"), {})
+        self.assertIsNone(raw_fn.description)
+
+        payloads = tokens_mod.tool_schema_payloads([toolkit, _sample_plain_tool])
+        by_name = {item["name"]: item for item in payloads}
+
+        self.assertIn("read_doc", by_name)
+        self.assertIn("path", by_name["read_doc"]["parameters"]["properties"])
+        self.assertIn("limit", by_name["read_doc"]["parameters"]["properties"])
+        self.assertIn("文档", by_name["read_doc"]["description"])
+
+        self.assertIn("_sample_plain_tool", by_name)
+        self.assertIn("title", by_name["_sample_plain_tool"]["parameters"]["properties"])
+        self.assertIn("待办", by_name["_sample_plain_tool"]["description"])
+
+        # 只读保证：原 Toolkit 内的 Function 未被就地改写。
+        self.assertEqual(raw_fn.parameters.get("properties"), {})
+        self.assertIsNone(raw_fn.description)
+
+        # 交给 Agno 计数不应因 parameters=None 抛异常降级。
+        with mock.patch.object(tokens_mod.agno_tokens, "count_text_tokens",
+                               side_effect=lambda text, model_id="gpt-4o": len(text) // 4):
+            result = tokens_mod.count_tool_schemas(payloads, "gpt-4o")
+        self.assertFalse(result.approximate)
+        self.assertGreater(result.tokens, 20)
+
 
 class CollectTest(unittest.TestCase):
-    def test_segments_order_and_usage(self) -> None:
-        data = _patched_collect(_fake_state())
-        self.assertEqual([seg.name for seg in data.segments], SEGMENT_ORDER)
-        by = {seg.name: seg for seg in data.segments}
-        self.assertIsNone(by["记忆注入"].count)  # 指针段：不重复计数
-        self.assertGreater(by["用户消息"].count.tokens, 0)
-        self.assertGreater(by["压缩摘要"].count.tokens, 0)
-        self.assertGreater(by["推理"].count.tokens, 0)
-        self.assertGreater(by["工具调用"].count.tokens, 0)
+    def test_segments_fixed_order_and_english_labels(self) -> None:
+        data = _patched_collect(_fake_state(window=128_000))
+        self.assertEqual(
+            [(seg.group, seg.name, seg.en_name) for seg in data.segments],
+            SEGMENT_SPEC,
+        )
+        by = {seg.en_name: seg for seg in data.segments}
+        self.assertGreater(by["Injected Context"].count.tokens, 0)
+        self.assertGreater(by["User Messages"].count.tokens, 0)
+        self.assertGreater(by["Tool Calls"].count.tokens, 0)
+        self.assertGreater(by["Tool Results"].count.tokens, 0)
+        self.assertGreater(by["Reasoning"].count.tokens, 0)
+        self.assertGreater(by["Answers"].count.tokens, 0)
         self.assertEqual(data.usage, {"input": 100, "output": 20, "cached": 50})
-        self.assertIsNone(data.window)
+        self.assertEqual(data.window, 128_000)
+        self.assertIsNotNone(data.compact_at)
+        self.assertEqual(data.runs_count, 1)
 
     def test_builtin_and_custom_tools_split(self) -> None:
-        state = _fake_state()
+        state = _fake_state(delegation=object())
         state.runnable.tools = [
-            {"name": "read", "description": "读文件"},
+            {"name": "read_file", "description": "读文件"},
             {"name": "delegate_task", "description": "委派"},
+            {"name": "create_plugin", "description": "创建插件"},
+            {"name": "mcp_github_issue", "description": "MCP"},
+            {"name": "my_ext_tool", "description": "扩展"},
         ]
-        data = _patched_collect(state, builtin_tools=[SimpleNamespace(name="read")])
-        by = {seg.name: seg for seg in data.segments}
-        self.assertEqual(by["内置工具"].count.tokens, 10)
-        self.assertEqual(by["自定义工具"].count.tokens, 10)
+        data = _patched_collect(state, builtin_tools=[SimpleNamespace(name="read_file")])
+        by = {seg.en_name: seg for seg in data.segments}
+        # read_file + delegate_task + create_plugin 均为内置工具（3 * 10 = 30）
+        self.assertEqual(by["Built-in Tools"].count.tokens, 30)
+        self.assertIn("3 个工具", by["Built-in Tools"].source)
+        # mcp_github_issue + my_ext_tool 为自定义工具（2 * 10 = 20）
+        self.assertEqual(by["Custom Tools"].count.tokens, 20)
+        self.assertIn("MCP 1", by["Custom Tools"].source)
+        self.assertIn("扩展 1", by["Custom Tools"].source)
 
-    def test_memory_enabled_marks_pointer_note(self) -> None:
-        host = SimpleNamespace(instructions=lambda text: text)
+    def test_memory_status_builtin_external_and_off(self) -> None:
+        off_data = _patched_collect(_fake_state(memory=None))
+        self.assertEqual(off_data.memory_status, "记忆未启用")
+
+        builtin_data = _patched_collect(_fake_state(memory="builtin"))
+        self.assertIn("内置记忆已启用", builtin_data.memory_status)
+
+        host = SimpleNamespace(
+            engine_id="miniviking",
+            instructions=lambda text: text,
+            tool_specs=lambda: [],
+            prompt_block=lambda: "记忆说明",
+        )
         state = _fake_state(memory=host)
-        with mock.patch.object(collect_mod, "MemoryHost", SimpleNamespace), \
-                mock.patch.object(collect_mod, "count_text",
-                                  side_effect=lambda text, model_id: tokens_mod.CountResult(0, False)), \
-                mock.patch.object(collect_mod, "count_tool_schemas",
-                                  side_effect=lambda payloads, model_id: tokens_mod.CountResult(0, False)), \
-                mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
-                mock.patch.object(collect_mod, "tools_for_policy", return_value=[]):
-            data = collect_mod.collect(state)
-        by = {seg.name: seg for seg in data.segments}
-        self.assertEqual(by["记忆注入"].count, None)
-        self.assertIn("召回块", by["记忆注入"].note)
+        with mock.patch.object(collect_mod, "MemoryHost", SimpleNamespace):
+            ext_data = _patched_collect(state)
+        self.assertIn("外置记忆已启用", ext_data.memory_status)
+        self.assertIn("miniviking", ext_data.memory_status)
+        by = {seg.en_name: seg for seg in ext_data.segments}
+        self.assertIn("记忆引导", by["Base Prompt"].source)
+
+    def test_base_prompt_forwards_collaboration_and_policy(self) -> None:
+        captured = {}
+
+        def fake_sys(*args, **kwargs):
+            captured.update(kwargs)
+            return "系统提示 + 计划模式"
+
+        state = _fake_state(collaboration_mode="plan")
+        state.approval = "hitl"
+        state.sandbox = SimpleNamespace(probe=lambda: SimpleNamespace(available=False))
+        data = _patched_collect(state, instructions_mock=fake_sys)
+
+        self.assertEqual(captured["approval"], "hitl")
+        self.assertFalse(captured["sandbox_available"])
+        self.assertEqual(captured["collaboration_mode"], "plan")
+        self.assertEqual(captured["collaboration_prompt"], "计划模式指令")
+        by = {seg.en_name: seg for seg in data.segments}
+        self.assertIn("协作模式 (plan)", by["Base Prompt"].source)
 
 
 class CommandTest(unittest.TestCase):
-    def test_command_renders_table_and_never_forwards(self) -> None:
-        state = _fake_state()
+    def test_command_renders_fresh_session_without_5a_5b_and_collapses_history(self) -> None:
+        state = _fake_state(runs=[], window=1_050_000)
         buf = io.StringIO()
-        with mock.patch.object(collect_mod, "count_text",
-                               side_effect=lambda text, model_id: tokens_mod.CountResult(max(0, len(text) // 4), False)), \
-                mock.patch.object(collect_mod, "count_tool_schemas",
-                                  side_effect=lambda payloads, model_id: tokens_mod.CountResult(0, False)), \
-                mock.patch.object(collect_mod, "system_instructions", return_value="系统提示"), \
-                mock.patch.object(collect_mod, "tools_for_policy", return_value=[]), \
-                mock.patch.object(collect_mod, "collect",
-                                  side_effect=lambda s: _patched_collect(s)), \
+        with mock.patch.object(collect_mod, "collect", side_effect=lambda s: _patched_collect(s)), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/insight"))
         output = buf.getvalue()
-        self.assertIn("上下文洞察", output)
-        self.assertIn("窗口 未知", output)
-        self.assertIn("基础提示词", output)
+        self.assertIn("上下文洞察 · deepseek/deepseek-chat · 窗口 1.05M", output)
+        self.assertIn("压缩线", output)
+        self.assertIn("固定开销（每轮发送）", output)
+        self.assertIn("基础提示词 (Base Prompt)", output)
+        self.assertIn("内置工具 (Built-in Tools)", output)
+        self.assertIn("自定义工具 (Custom Tools)", output)
+        self.assertIn("技能索引 (Skill Injections)", output)
+        self.assertIn("对话历史（0 轮）", output)
+        self.assertIn("暂无对话历史", output)
         self.assertIn("合计", output)
-        self.assertIn("脚注", output)
+        self.assertIn("注：", output)
+        self.assertNotIn("5a", output)
+        self.assertNotIn("5b", output)
+        self.assertNotIn("见 1", output)
+
+    def test_command_renders_active_session_in_fixed_semantic_order(self) -> None:
+        messages = [
+            SimpleNamespace(role="user", content="短问题"),
+            SimpleNamespace(role="assistant", content="很长很长很长很长很长很长的回复正文" * 20),
+        ]
+        runs = [
+            SimpleNamespace(
+                messages=messages,
+                metrics={"input_tokens": 1200, "output_tokens": 300, "cached_tokens": 800},
+            )
+        ]
+        state = _fake_state(runs=runs, window=None)
+        buf = io.StringIO()
+        with mock.patch.object(collect_mod, "collect", side_effect=lambda s: _patched_collect(s)), \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(handle_command(state, "/insight"))
+        output = buf.getvalue()
+        self.assertIn("窗口 未知", output)
+        self.assertIn("上轮实测", output)
+        self.assertIn("对话历史（1 轮）", output)
+        # 即使 Answers 的 token 远大于 User Messages，仍按固定语义顺序排列。
+        user_pos = output.index("用户消息 (User Messages)")
+        answer_pos = output.index("助手回复 (Answers)")
+        self.assertLess(user_pos, answer_pos)
+        # 未触发压缩等空项合并进单行提示。
+        self.assertIn("空项：", output)
+        self.assertIn("注入上下文（未触发压缩）", output)
 
 
 if __name__ == "__main__":

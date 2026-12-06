@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, List, Optional
 
-from ..boundary.policy import sandbox_policy
+from ..boundary.policy import APPROVAL_ON_REQUEST, sandbox_policy
+from ..config.paths import APPEND_SYSTEM_PROMPT_FILE, SYSTEM_PROMPT_FILE
+from ..context.params import compact_threshold
 from ..memory.host import MemoryHost
 from ..runtime.agent import (
     extension_prompt_blocks,
@@ -15,6 +18,7 @@ from ..runtime.agent import (
     tool_names,
     tools_for_policy,
 )
+from ..runtime.prompt import project_instructions
 from .tokens import (
     CountResult,
     count_text,
@@ -23,21 +27,44 @@ from .tokens import (
     tool_schema_payloads,
 )
 
+_DELEGATION_TOOLS = frozenset({
+    "register_delegation", "list_delegations", "delegate_task", "wait_agent", "save_delegation",
+})
+_PLUGIN_CREATE_TOOLS = frozenset({"create_plugin", "create_skill"})
+_BUILTIN_CATEGORIES = (
+    ("文件", frozenset({
+        "read_file", "write_file", "edit_file", "move_file", "delete_file",
+        "list_files", "grep", "find",
+    })),
+    ("命令", frozenset({"run_shell_command", "run_powershell", "job_output", "job_stop"})),
+    ("待办", frozenset({"todo_add", "todo_list", "todo_done", "todo_start"})),
+    ("委派", _DELEGATION_TOOLS),
+    ("技能", frozenset({"get_skill_instructions", "get_skill_reference", "get_skill_script"})),
+    ("搜索", frozenset({"web_search"})),
+    ("插件创建", _PLUGIN_CREATE_TOOLS),
+)
+
 
 @dataclass
 class Segment:
-    number: str
+    group: str  # "fixed" | "history"
     name: str
-    count: Optional[CountResult]  # None 表示指针段（不重复计数）
+    en_name: str
+    count: CountResult
     source: str
     note: str = ""
 
 
 @dataclass
 class Insight:
+    provider: str
+    model_id: str
     window: Optional[int]
+    compact_at: Optional[int]
+    runs_count: int
     usage: dict
     segments: List[Segment]
+    memory_status: str
     tokenizer: str
     warnings: List[str] = field(default_factory=list)
 
@@ -62,9 +89,11 @@ def _text_of(content: Any) -> str:
     return "\n".join(parts)
 
 
-def _tool_calls_text(calls: Any) -> str:
+def _tool_calls_text(calls: Any) -> tuple[str, int]:
     lines: list[str] = []
+    count = 0
     for call in calls or ():
+        count += 1
         if isinstance(call, dict):
             fn = call.get("function") or {}
             name = fn.get("name") if isinstance(fn, dict) else None
@@ -76,7 +105,7 @@ def _tool_calls_text(calls: Any) -> str:
             args = getattr(fn, "arguments", None) or getattr(call, "arguments", None)
         rendered = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False, default=str)
         lines.append(f"{name} {rendered}")
-    return "\n".join(lines)
+    return "\n".join(lines), count
 
 
 def _usage_of(run: Any) -> dict:
@@ -109,41 +138,213 @@ def _window_of(state: Any) -> Optional[int]:
     return value if value > 0 else None
 
 
+def _compact_at_of(window: Optional[int], settings: Any) -> Optional[int]:
+    if not window or settings is None:
+        return None
+    try:
+        return compact_threshold(window, settings)
+    except Exception:
+        return None
+
+
+def _has_file_text(path: Path) -> bool:
+    try:
+        return bool(path.read_text(encoding="utf-8-sig").strip())
+    except OSError:
+        return False
+
+
+def _sandbox_available(state: Any) -> bool:
+    sandbox = getattr(state, "sandbox", None)
+    if sandbox is None:
+        return True
+    try:
+        return bool(sandbox.probe().available)
+    except Exception:
+        return False
+
+
+def _collaboration_prompt(state: Any, collab_mode: str) -> str:
+    if collab_mode == "default":
+        return ""
+    renderer = getattr(state, "collaboration_prompt", None)
+    if callable(renderer):
+        try:
+            return str(renderer(collab_mode) or "").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _memory_tool_names(memory: Any) -> set[str]:
+    if not isinstance(memory, MemoryHost):
+        return set()
+    specs_fn = getattr(memory, "tool_specs", None)
+    if not callable(specs_fn):
+        return set()
+    try:
+        return {spec.name for spec in specs_fn() if getattr(spec, "name", "")}
+    except Exception:
+        return set()
+
+
+def _has_memory_guidance(memory: Any) -> bool:
+    if not isinstance(memory, MemoryHost):
+        return False
+    if _memory_tool_names(memory):
+        return True
+    block_fn = getattr(memory, "prompt_block", None)
+    if callable(block_fn):
+        try:
+            return bool(str(block_fn() or "").strip())
+        except Exception:
+            return False
+    return False
+
+
+def _has_knowledge_block(knowledge: Any) -> bool:
+    builder = getattr(knowledge, "build_context", None)
+    if not callable(builder):
+        return False
+    try:
+        return bool(str(builder() or "").strip())
+    except Exception:
+        return False
+
+
+def _memory_status(memory: Any) -> str:
+    if memory == "builtin":
+        return "内置记忆已启用（运行期注入，不落入历史估算）"
+    if isinstance(memory, MemoryHost):
+        engine_id = getattr(memory, "engine_id", "") or "external"
+        return f"外置记忆已启用（{engine_id}，召回按轮注入，不落入历史估算）"
+    return "记忆未启用"
+
+
+def _skill_count(state: Any, skills_bundle: Any) -> int:
+    sources = getattr(state, "skill_sources", None)
+    if isinstance(sources, dict) and sources:
+        return len(sources)
+    get_all = getattr(skills_bundle, "get_all_skills", None)
+    if callable(get_all):
+        try:
+            return len(get_all())
+        except Exception:
+            pass
+    raw = getattr(skills_bundle, "_skills", None)
+    return len(raw) if isinstance(raw, dict) else 0
+
+
+def _describe_builtin_tools(payloads: list[dict], memory_tools: set[str]) -> str:
+    if not payloads:
+        return "无"
+    names = {item.get("name", "") for item in payloads}
+    tags = [label for label, members in _BUILTIN_CATEGORIES if names & members]
+    if memory_tools and (names & memory_tools):
+        tags.append("记忆")
+    if tags:
+        return f"{len(payloads)} 个工具（{' / '.join(tags)}）"
+    return f"{len(payloads)} 个工具"
+
+
+def _describe_custom_tools(payloads: list[dict]) -> str:
+    if not payloads:
+        return "未接入 MCP 或扩展工具"
+    mcp_n = sum(1 for item in payloads if str(item.get("name", "")).startswith("mcp_"))
+    ext_n = len(payloads) - mcp_n
+    if mcp_n and ext_n:
+        return f"{len(payloads)} 个工具（MCP {mcp_n} / 扩展 {ext_n}）"
+    if mcp_n:
+        return f"{mcp_n} 个 MCP 工具"
+    return f"{ext_n} 个扩展工具"
+
+
+def _base_prompt_source(
+    *,
+    project_max_chars: int,
+    collab_mode: str,
+    collab_prompt: str,
+    memory: Any,
+    knowledge: Any,
+    blocks_text: str,
+) -> str:
+    parts = ["SYSTEM.md 覆盖" if _has_file_text(SYSTEM_PROMPT_FILE) else "内置指令"]
+    if _has_file_text(APPEND_SYSTEM_PROMPT_FILE):
+        parts.append("APPEND_SYSTEM.md")
+    if project_instructions(project_max_chars):
+        parts.append("项目 AGENTS.md")
+    if collab_mode != "default" and collab_prompt:
+        parts.append(f"协作模式 ({collab_mode})")
+    if _has_memory_guidance(memory):
+        parts.append("记忆引导")
+    if knowledge is not None and _has_knowledge_block(knowledge):
+        parts.append("知识库说明")
+    if blocks_text:
+        parts.append("扩展提示词块")
+    return " + ".join(parts)
+
+
 def collect(state: Any) -> Insight:
     """采集当前会话的上下文构成；任何一段失败只影响该段（降级为空），不阻断。"""
     warnings: list[str] = []
     agent = state.runnable
     tools = list(getattr(agent, "tools", None) or ())
     memory = getattr(state, "memory", None)
+    knowledge = getattr(state, "knowledge", None)
+    project_max_chars = int(state.settings.get("project.instructions_max_chars"))
+    approval = getattr(state, "approval", APPROVAL_ON_REQUEST) or APPROVAL_ON_REQUEST
+    sandbox_ok = _sandbox_available(state)
+    collab_mode = getattr(state, "collaboration_mode", "default") or "default"
+    collab_prompt = _collaboration_prompt(state, collab_mode)
 
     instructions = system_instructions(
-        state.mode, tools, memory, getattr(state, "knowledge", None),
-        project_max_chars=int(state.settings.get("project.instructions_max_chars")),
+        state.mode, tools, memory, knowledge,
+        project_max_chars=project_max_chars,
+        approval=approval,
+        sandbox_available=sandbox_ok,
+        collaboration_mode=collab_mode,
+        collaboration_prompt=collab_prompt,
     )
     blocks_text = extension_prompt_blocks(
         getattr(state, "extension_registry", None), state.mode,
-        cap=int(state.settings.get("project.instructions_max_chars")),
+        cap=project_max_chars,
+        collaboration_mode=collab_mode,
     )
     if blocks_text:
         instructions = f"{instructions}\n\n{blocks_text}"
+
     skills_bundle = skills_for_mode(getattr(state, "plugin_skills", None), state.mode)
     snippet_fn = getattr(skills_bundle, "get_system_prompt_snippet", None)
     skill_text = snippet_fn() if callable(snippet_fn) else ""
+    skill_n = _skill_count(state, skills_bundle)
 
+    memory_tools = _memory_tool_names(memory)
     try:
         builtin_names = set(tool_names(tools_for_policy(sandbox_policy(state.mode), state.settings)))
     except Exception:
         builtin_names = set()
         warnings.append("内置工具清单读取失败，工具未按内置/自定义分栏")
+    builtin_names |= _PLUGIN_CREATE_TOOLS | memory_tools
+    if getattr(state, "delegation", None) is not None:
+        builtin_names |= _DELEGATION_TOOLS
+    if memory == "builtin":
+        builtin_names.add("update_user_memory")
+    if knowledge is not None:
+        builtin_names.add("search_knowledge_base")
+
     payloads = tool_schema_payloads(tools)
     skills_tools_fn = getattr(skills_bundle, "get_tools", None)
     if callable(skills_tools_fn):
-        # Agno 的技能读取工具按轮动态追加，不在 agent.tools 上；单独计入自定义栏。
-        payloads += tool_schema_payloads(skills_tools_fn())
+        # Agno 的技能读取工具按轮动态追加，属扩展内置面；单独补齐并归入内置工具。
+        skill_payloads = tool_schema_payloads(skills_tools_fn())
+        builtin_names |= {item.get("name", "") for item in skill_payloads}
+        payloads += skill_payloads
+
     builtin_payloads = [item for item in payloads if item.get("name") in builtin_names]
     custom_payloads = [item for item in payloads if item.get("name") not in builtin_names]
 
     user_text = assistant_text = reasoning_text = calls_text = results_text = summary_text = ""
+    summary_count = user_count = call_count = result_count = reasoning_count = assistant_count = 0
     runs: list = []
     try:
         runs = list(agent.db.get_runs(
@@ -151,56 +352,101 @@ def collect(state: Any) -> Insight:
         ) or ())
     except Exception:
         warnings.append("会话历史读取失败，历史段为空")
+
     for run in runs:
         for message in getattr(run, "messages", None) or ():
             role = _field(message, "role")
             content = _field(message, "content")
             if role == "user" and _field(message, "from_history", False):
-                summary_text += _text_of(content) + "\n"
+                text = _text_of(content)
+                if text:
+                    summary_text += text + "\n"
+                    summary_count += 1
             elif role == "user":
-                user_text += _text_of(content) + "\n"
+                text = _text_of(content)
+                if text:
+                    user_text += text + "\n"
+                    user_count += 1
             elif role == "assistant":
-                assistant_text += _text_of(content) + "\n"
-                reasoning_text += str(_field(message, "reasoning_content") or "") + "\n"
-                calls_text += _tool_calls_text(_field(message, "tool_calls")) + "\n"
+                text = _text_of(content)
+                if text:
+                    assistant_text += text + "\n"
+                    assistant_count += 1
+                reasoning = str(
+                    _field(message, "reasoning_content")
+                    or _field(message, "redacted_reasoning_content")
+                    or ""
+                )
+                if reasoning:
+                    reasoning_text += reasoning + "\n"
+                    reasoning_count += 1
+                rendered_calls, n_calls = _tool_calls_text(_field(message, "tool_calls"))
+                if rendered_calls:
+                    calls_text += rendered_calls + "\n"
+                call_count += n_calls
             elif role == "tool":
-                results_text += _text_of(content) + "\n"
+                text = _text_of(content)
+                if text:
+                    results_text += text + "\n"
+                result_count += 1
 
-    memory_count: Optional[CountResult] = None
-    memory_note = "已并入基础提示词，不重复计数"
-    if isinstance(memory, MemoryHost):
-        memory_note += "；召回块为运行期注入，不落历史，未计入"
-        warnings.append("记忆召回为运行期注入，不落历史")
+    base_source = _base_prompt_source(
+        project_max_chars=project_max_chars,
+        collab_mode=collab_mode,
+        collab_prompt=collab_prompt,
+        memory=memory,
+        knowledge=knowledge,
+        blocks_text=blocks_text,
+    )
+    if skill_text and skill_n > 0:
+        skill_source = f"{skill_n} 个已启用技能目录（/plugin 可精简）"
+    elif skill_text:
+        skill_source = "技能目录摘要（/plugin 可精简）"
     else:
-        memory_note = "记忆未启用"
+        skill_source = "未加载技能"
 
     segments = [
-        Segment("1", "基础提示词", count_text(instructions, state.model_id),
-                "SYSTEM.md 内置/覆盖 + APPEND_SYSTEM + 项目 AGENTS.md"
-                + (" + 扩展提示词块" if blocks_text else "")),
-        Segment("2", "内置工具", count_tool_schemas(builtin_payloads, state.model_id),
-                f"{len(builtin_payloads)} 个 schema"),
-        Segment("3", "自定义工具", count_tool_schemas(custom_payloads, state.model_id),
-                f"{len(custom_payloads)} 个 schema"),
-        Segment("4", "技能索引", count_text(skill_text, state.model_id),
-                "Agno <skills_system>，随系统消息发送"),
-        Segment("5a", "记忆注入", memory_count, "见基础提示词", memory_note),
-        Segment("5b", "压缩摘要", count_text(summary_text, state.model_id), "Agno 压缩摘要条目"),
-        Segment("6", "用户消息", count_text(user_text, state.model_id), f"{len(runs)} 轮"),
-        Segment("7", "工具调用", count_text(calls_text, state.model_id), "调用名与参数"),
-        Segment("8", "工具结果", count_text(results_text, state.model_id), "工具返回"),
-        Segment("9", "推理", count_text(reasoning_text, state.model_id), "reasoning_content"),
-        Segment("10", "助手回复", count_text(assistant_text, state.model_id), "assistant 正文"),
+        Segment("fixed", "基础提示词", "Base Prompt",
+                count_text(instructions, state.model_id), base_source),
+        Segment("fixed", "内置工具", "Built-in Tools",
+                count_tool_schemas(builtin_payloads, state.model_id),
+                _describe_builtin_tools(builtin_payloads, memory_tools)),
+        Segment("fixed", "自定义工具", "Custom Tools",
+                count_tool_schemas(custom_payloads, state.model_id),
+                _describe_custom_tools(custom_payloads)),
+        Segment("fixed", "技能索引", "Skill Injections",
+                count_text(skill_text, state.model_id), skill_source),
+        Segment("history", "注入上下文", "Injected Context",
+                count_text(summary_text, state.model_id),
+                f"{summary_count} 条压缩摘要" if summary_count else "未触发压缩"),
+        Segment("history", "用户消息", "User Messages",
+                count_text(user_text, state.model_id),
+                f"{user_count} 条输入" if user_count else "无"),
+        Segment("history", "工具调用", "Tool Calls",
+                count_text(calls_text, state.model_id),
+                f"{call_count} 次调用" if call_count else "无"),
+        Segment("history", "工具结果", "Tool Results",
+                count_text(results_text, state.model_id),
+                f"{result_count} 条返回" if result_count else "无"),
+        Segment("history", "思考推理", "Reasoning",
+                count_text(reasoning_text, state.model_id),
+                f"{reasoning_count} 段思考内容" if reasoning_count else "无"),
+        Segment("history", "助手回复", "Answers",
+                count_text(assistant_text, state.model_id),
+                f"{assistant_count} 条回复" if assistant_count else "无"),
     ]
-    if not runs:
-        warnings.append("当前会话暂无历史")
-    warnings.append("内联附件（图片/文件）未计入")
 
+    window = _window_of(state)
     usage = _usage_of(runs[-1]) if runs else {}
     return Insight(
-        window=_window_of(state),
+        provider=str(getattr(state, "provider", "") or ""),
+        model_id=str(getattr(state, "model_id", "") or ""),
+        window=window,
+        compact_at=_compact_at_of(window, getattr(state, "settings", None)),
+        runs_count=len(runs),
         usage=usage,
         segments=segments,
+        memory_status=_memory_status(memory),
         tokenizer=tokenizer_label(state.model_id),
         warnings=warnings,
     )

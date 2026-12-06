@@ -2,51 +2,55 @@
 
 ## 边界与目标
 
-只读采集当前模型窗口与上下文构成，输出全局分段 token 估算表；不装配执行体、不实例化记忆引擎、不写库、不改 settings。CLI 的 `/insight` 与将来的状态条诊断共用本模块；渲染留在 `cli`。
-
-状态：计划（尚未实现）。代码落地后本文件转为现状说明，实现批次与验证证据记在 HANDOFF。
+只读采集当前模型窗口、压缩线与上下文构成，输出分段 token 估算数据；不装配执行体、不实例化记忆引擎、不写库、不改 `settings`，也不就地改写 Agent 上的任何工具对象。CLI 的 `/insight` 与后续状态诊断共用本模块；渲染留在 `cli`。
 
 ## 拥有者与不变量
 
-- **只读复用**：各段内容必须经 `runtime.prompt`、`tools.assemble` 等现有装配函数的同一批入口生成，禁止复制拼装逻辑；只读取已加载对象与库内数据。
-- **口径一致**：计数复用 Agno 的 `agno.utils.tokens`（压缩阈值同源），不另造分词器；本地计数一律标注 ≈，权威值只取 Agno run 的 usage。
-- **以视窗投影为对象**：按压缩、截断后的实际送模型形态计数，不按条目流或产出端原始尺寸。
-- **不重复计数**：技能索引、记忆注入、压缩摘要各自成行；基础提示词行只标记它们的位置与指针。
-- **成本边界**：单次命令调用内完成；大段文本按内容哈希缓存，超长文本不进缓存。
+- **只读复用**：各段内容经 `runtime.agent`、`runtime.prompt`、`tools.assemble`、`context.params` 等现行装配入口同源生成，禁止复制拼装逻辑；对 `Toolkit` 惰性注册的 `Function` 与纯函数工具经 `Function.from_callable` 派生只读副本提取 schema，不改写原对象。
+- **口径一致**：计数复用 Agno 的 `agno.utils.tokens`（与压缩阈值同源），不另造分词器；本地计数在概览与合计标注 `≈`，单段触发字节降级粗估时以 `*` 区分；权威值只取最近一轮 Agno run 的 `metrics`。
+- **固定语义顺序**：十个类目分为「固定开销」与「对话历史」两组，严格按固定语义顺序输出，不按 token 数重排。
+- **不重复计数、不设占位行**：记忆静态引导归入基础提示词并在构成列标明；运行期动态召回不落历史，在底部注记说明记忆状态，不设单独的「见 1」占位行。
+- **成本边界**：单次命令调用内完成；大段文本按内容哈希缓存（LRU），超长文本跳过分词器直接按字节预筛。
 
 ## 分段口径
 
-按上下文治理方案的十层编号（1–10）展示；实现未拆分的层按整段计，缺席的层显示「无」。
+按「固定开销（每轮发送）」与「对话历史（随轮次增长）」两区、十个固定语义类目展示；中英文类目名固定成对呈现（`中文 (English)`）。
 
-| # | 类目 | 当前实现来源 | 状态 |
-|---|---|---|---|
-| 1 | 基础提示词 | `runtime.prompt`：`SYSTEM.md` 内置/覆盖渲染体 + `APPEND_SYSTEM.md` | 现行（实现未拆六模块，整段计） |
-| 2 | 内置工具 schema | `tools.assemble` 内置面 | 现行 |
-| 3 | 自定义工具 schema | 插件 / MCP 工具（含 `mcp_` 前缀） | 现行 |
-| 4 | 技能索引 | Agno `Skills.get_system_prompt_snippet()`（`<skills_system>`），随系统消息发送 | 现行 |
-| 5a | 记忆注入 | 记忆工具清单与 `prompt_block` 已并入第 1 类（指针，不重复计数）；召回块运行期注入、不落史 | 现行 |
-| 5b | 压缩摘要 | 历史中 `from_history` 的摘要消息（Agno 压缩投影） | 视实际存在 |
-| 6 | 用户消息 | Agno 消息 `role=user` | 现行 |
-| 7 | 工具调用 | assistant 消息内 `tool_calls` | 存在时 |
-| 8 | 工具结果 | `role=tool` 消息 | 存在时 |
-| 9 | 推理 | `Message.reasoning_content` / `redacted_reasoning_content` | 条件：供应商与配置决定是否入史 |
-| 10 | 助手回复 | assistant 文本（扣除工具调用与推理） | 现行 |
+### 固定开销
 
-注：记忆块物理上可能并入 system 提示词发送，仍按来源归入第 5 类；第 1 类行只留指针，不重复计数。TODO 清单不注入上下文（只经工具与 `/todos` 查看），不单列。
+| 类目 | 英文名 | 采集来源 |
+|---|---|---|
+| 基础提示词 | `Base Prompt` | `system_instructions`（含当前 `approval`、`sandbox_available`、`collaboration_mode`、记忆引导、知识库说明）+ 扩展提示词块；构成列只列实际生效项 |
+| 内置工具 | `Built-in Tools` | `tools_for_policy` 内置面 + 委派工具 + 插件创建工具 + 技能读取工具（`Skills.get_tools()`）+ 记忆工具 |
+| 自定义工具 | `Custom Tools` | MCP 工具与用户 Python 扩展工具 |
+| 技能索引 | `Skill Injections` | `Skills.get_system_prompt_snippet()` 随系统消息发送的目录摘要 |
 
-## 对外接口（计划）
+### 对话历史
 
-- `collect(state, ...) -> InsightData`：模型窗口、最近一次 run 的权威 usage、十层各行（名称、估算 token、来源摘要）。签名与数据结构待代码落地时确定。
-- 计数：UTF-8 字节数预筛（明显低于窗口时不精确计数）→ `agno.utils.tokens` 计数 → 模块内 LRU（按内容哈希）。
-- 展示：`/insight` 无参数，输出全局表；不支持按段过滤。运行中只读放行（与 `/memory` 状态一致），不弹菜单、不改状态。
+| 类目 | 英文名 | 采集来源 |
+|---|---|---|
+| 注入上下文 | `Injected Context` | 历史中 `from_history` 的压缩摘要条目（Agno 压缩投影） |
+| 用户消息 | `User Messages` | 历史中 `role=user`（非 `from_history`）消息 |
+| 工具调用 | `Tool Calls` | `assistant` 消息内 `tool_calls`（工具名与参数） |
+| 工具结果 | `Tool Results` | 历史中 `role=tool` 消息 |
+| 思考推理 | `Reasoning` | `assistant` 消息的 `reasoning_content` / `redacted_reasoning_content` |
+| 助手回复 | `Answers` | `assistant` 文本正文（扣除工具调用与推理） |
+
+TODO 清单不注入上下文（只经工具与 `/todos` 查看），不单列。
+
+## 对外接口
+
+- `collect(state) -> Insight`：返回当前 `(provider, model_id)`、模型窗口、自动压缩线（`compact_threshold`）、历史轮数、最近一轮权威 `usage`、十个固定语义 `Segment`（含 `group`、`name`、`en_name`、`count`、`source`）、`memory_status`、`tokenizer` 与 `warnings`。
+- 计数：UTF-8 字节数预筛（超 256 KB 按字节/4 粗估）→ `agno.utils.tokens` 计数 → 模块内内容哈希 LRU 缓存。
+- 展示：`/insight` 无参数，全屏只读面板渲染；运行中只读放行，不弹菜单、不改状态。
 
 ## 依赖
 
-`insight → model, config, tools, sessions, memory, plugins, runtime.prompt`（只读）；`cli → insight`。禁止反向依赖；不 import `miniviking`。
+`insight → boundary, config, context, memory, runtime`（只读）；`cli → insight`。禁止反向依赖；不 import `miniviking`。
 
-## 展示口径（已定）
+## 展示口径
 
-- 表脚注显示实际使用的分词器名，来源链：HF tokenizer → tiktoken → 字符启发式。
-- 模型窗口缺失或为 0 时，占比列显示「未知」并留空，不伪造。
-- 第 5 类分两行：记忆注入、压缩摘要，各自标注来源。
-- 估算值一律标 ≈；权威 usage 单独列出，不与估算混算。
+- 顶部展示模型、窗口、估算已用进度条与自动压缩线；有历史轮次时另起一行展示最近一轮权威 `usage`，不与估算混算。窗口未知时进度条与占比均回落为 `—` /「未知」，不伪造。
+- 列结构为 `类目 | tokens | 占已用 | 占窗口 | 构成`，跨「固定开销」「对话历史」与「合计」统一列宽对齐。
+- 固定开销保留四项骨架（0 值显示 `—` 并置淡）；对话历史在 0 轮时折叠为一行空态提示，有轮次时仅展开非零项（保持固定语义顺序），其余空项收拢为单行灰字。
+- 脚注显示实际分词器名（选择链：HF tokenizer → tiktoken → 字符启发式）、当前记忆启用状态、内联附件未计入说明及任何降级/采集告警。
