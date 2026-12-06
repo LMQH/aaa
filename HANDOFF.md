@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-12-06
+- 更新日期：2026-12-07
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
@@ -144,6 +144,21 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### v0.1.0 发版前准备与非交互 JSON 日志修复（2026-12-07，发版暂缓待 owner 指示）
+
+- 日期与环境：2026-12-07，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线回归、lint 与隔离临时目录 wheel 安装冒烟。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src tests scripts`
+  2. `./tests/run.sh`
+  3. `uv build --offline` + 校验 wheel 元数据/入口点/随包文件 + 隔离临时目录 `uv tool install --force dist/*.whl` 后验证 `aaa --version`、`aaa --help` 与无渠道退出码 `2`
+- 预期依据：`docs/product-design.md` `v0.1.0` 门禁 #2/#4/#5、`src/aaa/runtime/DESIGN.md` 日志契约与 `docs/release.md`。
+- 结果：
+  - `e07b26d` 修复 `setup_logging` 补齐 `agno-team`/`agno-workflow` 及 `run_once(..., "json")` 兜底剥离 Agno 终端 handler，消除原基线 2 项 `test_delegation.py::test_print_json_*` stdout 日志污染；`./tests/run.sh` **778 项全通过（skip 1，0 失败）**，`ruff` 全过。
+  - `9b41230` 定稿 `docs/product-design.md`、`docs/router-design.md`、重写 `docs/memo.md`、更新 `docs/release.md` 并清理两份旧 Goal Agent 调研文档。
+  - 打包与隔离安装冒烟通过：`amaterasu-agno-agent` 元数据、`Apache-2.0`、`console_scripts: aaa`、双包（`aaa`/`miniviking`）与 `create-extension/references` 均齐全，安装后 `aaa --version`/`--help` 正常。
+- 证据位置：`src/aaa/runtime/logging_setup.py`、`src/aaa/cli/app.py`、`docs/product-design.md`、`docs/release.md` 及本次命令输出。
+- 未覆盖与待决：owner 决定 `v0.1.0` 正式发版暂缓待后续指示；门禁 #3 真实渠道核心 5 闭环 E2E、首版 `CHANGELOG`、`main` 推送远端与未跟踪调研文件 `docs/research/Harness模型机制四层构思.md` 处理均留待发版启动前完成。
 
 ### 四层模型治理与思考强度（2026-12-07，含审查返工复验）
 
