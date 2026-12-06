@@ -1,6 +1,6 @@
 # 构建与发布
 
-状态：**发版门已就绪，尚未发版**（2026-11-23）。tag 由 `scripts/release.py` 创建，CI 不创建 tag；release workflow 只允许手动 dispatch + `confirm=RELEASE` + `environment: release` 审批；`SHA256SUMS` 已接入安装校验；GitHub 已配置 `main`/`v*` ruleset 与 environment required reviewers。
+状态：**发版门已就绪，尚未发版**（`v0.1.0` 首发标准见 [`product-design.md`](product-design.md)）。tag 由 `scripts/release.py` 创建，CI 不创建 tag；release workflow 只允许手动 dispatch + `confirm=RELEASE` + `environment: release` 审批；`SHA256SUMS` 已接入安装校验；GitHub 已配置 `main`/`v*` ruleset 与 environment required reviewers。
 
 ## 一、定位与边界
 
@@ -17,9 +17,9 @@
 
 | 渠道 | 内容 | 定位 |
 |---|---|---|
-| GitHub Release | wheel + sdist + `install.sh` + `SHA256SUMS` | **首版主渠道**：不依赖额外账号审批，先形成可安装产物 |
-| PyPI | wheel + sdist，包名 `amaterasu-agno-agent`，命令名 `aaa` | 下一步（owner 暂无 PyPI 账号） |
-| testPyPI | 同 PyPI 的发布演练 | 下一步，使用 owner 现有账号与凭据 |
+| GitHub Release | wheel + sdist + `install.sh` + `SHA256SUMS` | **首版主渠道**：CI 双平台冒烟并生成草稿 Release，产出唯一构建物 |
+| testPyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent` | **首版发前彩排**：本机 `uv publish` 验证元数据与上传流程，不向普通用户主推 |
+| PyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent`，命令名 `aaa` | **首版正式渠道**：包名已拍板不改；`testPyPI` 彩排通过后，由本机用同一份产物直接正式发布 |
 | Homebrew tap | 指向 PyPI 的 formula | 后续可选，首版不做 |
 
 明确不做：原生单文件二进制（每平台 ~150MB + 签名公证）、Docker 镜像、zipapp、预览包通道。
@@ -70,7 +70,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 3. 在 GitHub 手动 dispatch `release.yml`，输入 tag 与 `RELEASE`；preflight 校验 annotated tag 与 `main` 祖先链，`environment: release` 审批后构建、双平台冒烟、生成草稿 Release。
 4. `python scripts/release.py verify vX.Y.Z`
    校验：本地产物与 `SHA256SUMS`；有 `gh` 时校验 Release 资产齐全。
-5. 草稿 Release 由 owner 手动发布；`install.sh` 下载后校验 `SHA256SUMS`，校验失败不安装。
+5. 下载草稿 Release 中的 `*.whl` 与 `*.tar.gz`，在本地用 `uv publish` 先上传 `testPyPI` 彩排验流程，通过后再将同一份产物直接上传正式 `PyPI`（并用 `uv tool install amaterasu-agno-agent==X.Y.Z` 验证安装），最后由 owner 手动发布 GitHub 草稿 Release；`install.sh` 下载后校验 `SHA256SUMS`，校验失败不安装。
 
 语义化约定（pre-1.0）：`minor` 允许破坏性变更，`patch` 只含修复与新增；`major` 暂不使用。变更描述由 owner 维护的 `CHANGELOG` 承载，不由脚本生成。
 
@@ -92,7 +92,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 | `build` | preflight | `environment: release` 审批；`uv build`；版本等于 tag；生成 `SHA256SUMS`；ubuntu 安装冒烟 |
 | `smoke` | build | matrix：`ubuntu-latest` / `macos-latest`；`install.sh --wheel` 校验并安装，断言 `aaa --version` |
 | `draft-release` | smoke | 建草稿 Release 上传资产；不自动发布 |
-PyPI/testPyPI 发布与自动 e2e job 尚未实现，后续批次再加。
+首版 `testPyPI` 彩排与正式 `PyPI` 上传均由本机对草稿 Release 产物执行 `uv publish`，暂不固化进 `release.yml`；CI 自动 OIDC 发布（Trusted Publishing）与自动 e2e job 留待后续批次。
 
 通用约束：`permissions: {}` 起步按需授予；第三方 action pin 到 commit SHA；并发按 tag 去重且不取消；所有 checkout `persist-credentials: false`。
 
@@ -124,19 +124,19 @@ PyPI/testPyPI 发布与自动 e2e job 尚未实现，后续批次再加。
 | 3 | `scripts/install.sh`（POSIX） | 临时 `HOME` 下从 Release wheel 装出可运行命令；重复执行幂等 |
 | 4 | GitHub Release 草稿 + `SHA256SUMS` | 资产齐全且校验一致 |
 | 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 待首次发版验证；dependabot 已生效（`agno` 基线已 ignore） |
-| 6 | testPyPI / PyPI 批次 | testPyPI 演练发布；PyPI 注册后 `uv tool install` 可用 |
+| 6 | testPyPI 彩排 + PyPI 首版正式发布 | 下载草稿 Release 产物，本机 `uv publish` 经 testPyPI 彩排通过后直接发正式 PyPI，验证 `uv tool install amaterasu-agno-agent` 可用；CI OIDC 自动发布留待后续批次 |
 
 ## 十、风险与取舍
 
 - **需要网络自举**：安装依赖 `astral.sh` 与 GitHub/PyPI 可达；离线环境不支持（首版不解决）。
 - **Windows 未实跑**：首版只宣称 POSIX（macOS / Linux / WSL）；Windows 安装脚本与冒烟尚未实现。
 - **无版本文件**：非 git 环境（下载 sdist 手工安装）版本由构建时注入，不回落 `0.0.0`。
-- **包名注册**：`amaterasu-agno-agent` 在 PyPI 批次开始前注册占用；改名成本高。
+- **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；正式发版前需完成 PyPI 账号与 2FA/Token 准备。
 - **tag 不可变**：版本一旦发布不复用；错误只能由下一版本修正。
 
 ## 十一、发布说明：已知限制（随 Release notes 发布）
 
-- 沙箱不是 OS 级隔离：文件工具受工作区约束，shell 只有工作目录与人工审批。
-- Windows 未验证：仅支持 macOS / Linux / WSL。
-- 外部记忆引擎（miniviking）的真实召回与 `cached_tokens` 上报未实测。
-- 委派为同步执行，不支持后台目标追踪；子任务的确认动作一律拒绝并回传原因。
+- **OS 沙箱边界**：OS 级子进程写隔离仅覆盖 macOS（Seatbelt）与 Linux（`bubblewrap`），专注文件写隔离，不拦截读与网络；Windows OS 沙箱为后置专项（当前显式降级为逐条审批或非交互硬拒）。
+- **平台范围**：首版定位 POSIX（macOS / Linux / WSL）；Windows 仅通过 CI 基础自动化冒烟，真实终端按键、呈现走查与 OS 沙箱未覆盖。
+- **外置记忆引擎（`miniviking`）**：记忆功能默认关闭；`miniviking` 保留既有随包构建不拆包（默认安装不引入可选 `embedding` 重依赖），暂不纳入 `v0.1.0` 主推、必测与独立插件分发范围，待 `aaa` 核心发版后专项验收或评估拆包。
+- **委派与后台任务边界**：委派支持单会话内原生后台并发执行，但后台状态仅驻留进程内存、退出即清理，暂不支持跨重启恢复、工作树写隔离或中途干预；子代理固定不转发交互审批，需确认动作一律拒绝并回传原因。

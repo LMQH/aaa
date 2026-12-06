@@ -20,12 +20,11 @@
 | `omp-cli-design.md` | omp CLI 的子命令、状态栏、上下文维护栈、扩展生态蒸馏 | 全量 `--help` + 配置树 + 二进制字符串（2026-11-16） |
 | `最小 AgentLoop 实现学习笔记.md` | 以 Pi `agent-loop.ts` 为参照的 803 行最小循环拆解 | 本机 Pi 源码（2026-10-28） |
 | `python-release-playbook.md` | 通用 zipapp + tag push + 自更新发版模式（已否决；现行设计见 `docs/release.md`） | 结论复核（2026-11-24） |
-| `从任务到目标的Agent架构演进.md` | Harrison Chase《From tasks to goals》：任务→目标的范式转变与六项工程落地要求 | LangChain 官方博客（2026-11-16） |
-| `从任务到目标的Goal设计方法.md` | Harrison Chase《Goal Engineering》：目标设计以便于人工反馈为核心约束，含 Actively AI 案例 | LangChain 官方博客（2026-11-14） |
 | `PersonalAgent与BusinessAgent架构差异调研.md` | 两种形态的四条结构性差异与十维对照；Agno（身份/存储/外壳强、执行缝缺）、Pi Core（镜像互补）、Hermes（多实例≠多租户）三条技术线的租户化距离与选型含义 | agno 3.1.12 源码复核 + Pi 源码快照 + omp 19.0.0 发布说明 + Hermes 官方文档（2026-11-19） |
 | `佐助写轮眼进化历程.md` | 《火影忍者》佐助三勾玉→万花筒→永恒万花筒的契机、经历与能力差别整理（非技术参考） | 原作主线整理（2026-11-18） |
 | [`hermes-delegation.md`](hermes-delegation.md) | Hermes `delegate_task` 全景深读：spawn/list/steer/stop 四模式、子代理构造与工具剥离、leaf/orchestrator 递归、批量并行 join、整批后台派发与 completion 回注、live transcript、摘要预算与 spill、output_schema 契约、worktree 写隔离、心跳与配置面；与 aaa 现状逐维对照 | 本机 Hermes 源码 HEAD 直读（2026-11-26） |
 | [`codex-workspace-write.md`](codex-workspace-write.md) | Codex workspace-write 的拦截语义（源码级）：可读可写范围、文件写审批、命令审批、危险命令清单、无内置默认规则 | GitHub `openai/codex` 提交 `f229915` 直读（2026-11-27） |
 | [`Codex与OMP设计哲学对比调研.md`](Codex与OMP设计哲学对比调研.md) | 计划模式的回合结算、讨论入口与退出路径对照；协作模式与工作流门的机制差异、各自代价 | `openai/codex` @ `092fc09`、`can1357/oh-my-pi` @ `aa144e7` 源码直读（2026-12-01） |
+| [`Harness模型机制四层构思.md`](Harness模型机制四层构思.md) | 模型机制四层设计构思：模型源/模型清单（按种类分表，管默认候选与fallback）/模型角色（显式Agent与AI服务分型、绑档位或具体模型二选一）/任务消费（零配置）；含 OMP 槽位平铺缺陷对照 | OMP 机制文档核对 + 产品构思（2026-12-06） |
 
 新增调研：按主题建文件，开头一段写结论与置信度，并把条目补进本表。
