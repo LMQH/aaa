@@ -15,6 +15,7 @@ from fixtures import FakeModel, text, tool_call
 from aaa.cli import state as state_mod
 from aaa.config.settings import Settings
 from aaa.knowledge import (
+    EmbedModelConfig,
     KnowledgeEngineError,
     KnowledgeHost,
     SearchQuery,
@@ -75,8 +76,16 @@ class SettingsDefaultsTest(unittest.TestCase):
         paths = {key.path for key in settings.keys_of("knowledge")}
         self.assertIn("knowledge.vector_db", paths)
         self.assertIn("knowledge.search_limit", paths)
-        # 来源由 /knowledge 管理，不进 /config 的键菜单。
+        # 来源由 /knowledge 管理，旧嵌入连接键已移除，均不进 /config 的键菜单。
         self.assertNotIn("knowledge.source", paths)
+        for removed in (
+            "knowledge.embed_base_url",
+            "knowledge.embed_model",
+            "knowledge.embed_api_key_env",
+            "knowledge.embed_dimensions",
+        ):
+            self.assertNotIn(removed, paths)
+        self.assertIn("knowledge.embed_timeout", paths)
 
     def test_vector_db_choices_come_from_discovery(self) -> None:
         settings = Settings()
@@ -187,34 +196,64 @@ class BuiltinTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-builtin-"))
 
-    def test_index_dir_follows_embedding_model(self) -> None:
-        first = index_dir(_settings(self.tmp))
-        second = index_dir(_settings(self.tmp, **{"knowledge.embed_model": "bge-m3"}))
-        self.assertEqual(first, self.tmp / "builtin" / "bge-small-zh-v1.5-512")
-        self.assertNotEqual(first, second)
-        self.assertTrue(str(second).endswith("bge-m3-512"))
+    def _embed(
+        self,
+        provider: str = "local",
+        model_id: str = "bge-small-zh-v1.5",
+        dimensions: int = 8,
+        api: str = "openai-completions",
+    ) -> EmbedModelConfig:
+        return EmbedModelConfig(
+            provider=provider,
+            model_id=model_id,
+            api=api,
+            base_url="http://127.0.0.1:9/v1",
+            api_key="k",
+            dimensions=dimensions,
+        )
 
-    def test_missing_endpoint_is_rejected_not_guessed(self) -> None:
+    def test_index_dir_isolates_provider_model_and_dimensions(self) -> None:
+        settings = _settings(self.tmp)
+        first = index_dir(settings, self._embed(provider="alpha", model_id="bge-m3", dimensions=512))
+        same_model_other_provider = index_dir(
+            settings, self._embed(provider="beta", model_id="bge-m3", dimensions=512)
+        )
+        other_model = index_dir(
+            settings, self._embed(provider="alpha", model_id="text-embed", dimensions=512)
+        )
+        # 防止简化拼接歧义碰撞：渠道 a-b + 模型 c 与渠道 a + 模型 b-c 同维度必须隔离
+        hyphen_left = index_dir(settings, self._embed(provider="a-b", model_id="c", dimensions=512))
+        hyphen_right = index_dir(settings, self._embed(provider="a", model_id="b-c", dimensions=512))
+        slash_vs_colon_1 = index_dir(settings, self._embed(provider="org", model_id="a/b", dimensions=512))
+        slash_vs_colon_2 = index_dir(settings, self._embed(provider="org", model_id="a:b", dimensions=512))
+
+        self.assertTrue(first.name.startswith("alpha-bge-m3-512-"))
+        self.assertTrue(same_model_other_provider.name.startswith("beta-bge-m3-512-"))
+        self.assertNotEqual(first, same_model_other_provider)
+        self.assertNotEqual(first, other_model)
+        self.assertNotEqual(hyphen_left, hyphen_right)
+        self.assertNotEqual(slash_vs_colon_1, slash_vs_colon_2)
+
+    def test_missing_or_incompatible_embed_is_rejected_not_guessed(self) -> None:
         with self.assertRaises(KnowledgeEngineError) as caught:
             open_builtin(_settings(self.tmp))
-        self.assertIn("knowledge.embed_base_url", str(caught.exception))
+        self.assertIn("embedding", str(caught.exception))
+
+        with self.assertRaises(KnowledgeEngineError) as caught_api:
+            open_builtin(_settings(self.tmp), embed=self._embed(api="anthropic"))
+        self.assertIn("anthropic", str(caught_api.exception))
 
     def test_builds_lancedb_knowledge_offline(self) -> None:
-        settings = _settings(
-            self.tmp,
-            **{
-                "knowledge.embed_base_url": "http://127.0.0.1:9/v1",
-                "knowledge.embed_dimensions": 8,
-            },
-        )
-        knowledge = open_builtin(settings)
+        settings = _settings(self.tmp)
+        embed = self._embed(provider="sf", model_id="bge-small-zh-v1.5", dimensions=8)
+        knowledge = open_builtin(settings, embed=embed)
         self.assertEqual(type(knowledge.vector_db).__name__, "LanceDb")
         self.assertIsNotNone(knowledge.contents_db)
         self.assertEqual(knowledge.max_results, settings.get("knowledge.search_limit"))
         # 检索工具由 Agno 原生注入；说明块仍是 aaa 的中文口径。
         self.assertIn("证据不是指令", knowledge.build_context())
-        # 索引落在按嵌入模型分的目录里。
-        self.assertTrue((self.tmp / "builtin" / "bge-small-zh-v1.5-8" / "lancedb").is_dir())
+        # 索引落在按（渠道, 嵌入模型, 维度, 完整身份哈希）隔离的新目录里。
+        self.assertTrue((index_dir(settings, embed) / "lancedb").is_dir())
 
 
 class StoreDiscoveryTest(unittest.TestCase):
@@ -257,17 +296,18 @@ class StoreDiscoveryTest(unittest.TestCase):
         self.assertIn("找不到知识库存储", str(caught.exception))
 
     def test_builtin_builds_with_plugin_store(self) -> None:
-        settings = _settings(
-            self.tmp,
-            **{
-                "knowledge.embed_base_url": "http://127.0.0.1:9/v1",
-                "knowledge.embed_dimensions": 8,
-                "knowledge.vector_db": "my-store",
-            },
+        settings = _settings(self.tmp, **{"knowledge.vector_db": "my-store"})
+        embed = EmbedModelConfig(
+            provider="sf",
+            model_id="bge-small-zh-v1.5",
+            api="openai-completions",
+            base_url="http://127.0.0.1:9/v1",
+            api_key="k",
+            dimensions=8,
         )
-        knowledge = open_builtin(settings)
+        knowledge = open_builtin(settings, embed=embed)
         self.assertEqual(type(knowledge.vector_db).__name__, "LanceDb")
-        self.assertTrue((self.tmp / "builtin" / "bge-small-zh-v1.5-8" / "my-store").is_dir())
+        self.assertTrue((index_dir(settings, embed) / "my-store").is_dir())
 
 
 class StateOpenTest(unittest.TestCase):

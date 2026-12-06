@@ -11,6 +11,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
+from ..model.governance import (
+    ModelGovernance,
+    default_governance,
+    parse_governance,
+    serialize_governance,
+)
 from .paths import CONFIG_FILE, KNOWLEDGE_DATA_ROOT, MEMORY_DATA_ROOT
 
 # 生效方式：
@@ -111,14 +117,6 @@ KEYS: Tuple[Key, ...] = (
         apply=APPLY_RESTART),
     Key("knowledge.vector_db", "lancedb", "str", "内置知识库的向量存储",
         choices=_knowledge_vector_dbs, apply=APPLY_RESTART),
-    Key("knowledge.embed_base_url", "", "str",
-        "嵌入端点（OpenAI 兼容 /v1/embeddings，如本地 BGE 服务）", apply=APPLY_RESTART),
-    Key("knowledge.embed_model", "bge-small-zh-v1.5", "str", "嵌入模型名",
-        apply=APPLY_RESTART),
-    Key("knowledge.embed_api_key_env", "AAA_KNOWLEDGE_API_KEY", "str",
-        "读取嵌入密钥的环境变量（本地服务可留空）", apply=APPLY_RESTART),
-    Key("knowledge.embed_dimensions", 512, "int", "嵌入维度（换模型即换索引目录）",
-        minimum=1, apply=APPLY_RESTART),
     Key("knowledge.embed_timeout", 30.0, "float", "嵌入请求超时（秒）",
         minimum=0.1, maximum=300, apply=APPLY_RESTART),
     Key("knowledge.search_limit", 5, "int", "每次检索返回条数",
@@ -135,7 +133,6 @@ KEYS: Tuple[Key, ...] = (
         apply=APPLY_RESTART),
     Key("project.instructions_max_chars", 8000, "int", "项目 AGENTS.md 注入字符上限（0 不注入）",
         minimum=0, maximum=32_000),
-    Key("model.fallbacks", 2, "int", "同渠道 fallback 模型数", minimum=0, maximum=10),
     Key("model.timeout", 120, "int", "模型请求超时（秒）", minimum=1),
     Key("model.retries", 2, "int", "模型请求重试次数", minimum=0, maximum=10),
     Key("model.retry_delay", 1.0, "float", "重试间隔（秒）", minimum=0),
@@ -256,8 +253,14 @@ def _fmt(value: Any) -> str:
 class Settings:
     """一份生效中的设置；不可变语义由调用方维护，写入都经 `set` + `save`。"""
 
-    def __init__(self, values: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(
+        self,
+        values: Optional[Dict[str, Any]] = None,
+        *,
+        governance: Optional[ModelGovernance] = None,
+    ) -> None:
         self._values: Dict[str, Any] = {key.path: key.default for key in KEYS}
+        self._governance: ModelGovernance = governance if governance is not None else default_governance()
         self.warnings: List[str] = []
         for path, value in (values or {}).items():
             key = BY_PATH.get(path)
@@ -268,6 +271,19 @@ class Settings:
                 self._values[path] = coerce(key, value)
             except ValueError as exc:
                 self.warnings.append(f"{exc}，已用默认值 {_fmt(key.default)}")
+
+    def governance(self) -> ModelGovernance:
+        """第 2 + 3 层模型治理配置（不进入 /config 键表）。"""
+        return self._governance
+
+    def set_governance(self, gov: ModelGovernance) -> None:
+        self._governance = gov
+
+    def with_governance(self, gov: ModelGovernance) -> "Settings":
+        """返回携带新治理配置的副本，供保存前预检试构使用，不改原对象。"""
+        clone = Settings(dict(self._values), governance=gov)
+        clone.warnings = list(self.warnings)
+        return clone
 
     def get(self, path: str) -> Any:
         return self._values[path]
@@ -314,6 +330,18 @@ class Settings:
             lines.append(f"[{group}]")
             for name, value in table.items():
                 lines.append(f"{name} = {_toml_value(value)}")
+        if not self._governance.is_default():
+            tables_out, roles_out = serialize_governance(self._governance)
+            for name, rows in tables_out.items():
+                for row in rows:
+                    lines.append("")
+                    lines.append(f"[[model_tables.{name}]]")
+                    for field, field_val in row.items():
+                        lines.append(f"{field} = {_toml_value(field_val)}")
+            lines.append("")
+            lines.append("[model_roles]")
+            for role_id, value in roles_out.items():
+                lines.append(f"{role_id} = {_toml_value(value)}")
         return "\n".join(lines) + "\n"
 
 
@@ -322,6 +350,9 @@ def _toml_value(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return repr(value)
+    if isinstance(value, dict):
+        inner = ", ".join(f"{k} = {_toml_value(v)}" for k, v in value.items())
+        return "{ " + inner + " }"
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -367,6 +398,10 @@ def load_settings() -> Settings:
     except Exception as exc:
         settings.warnings.append(f"config.toml 无法解析（{exc}），已全部使用默认值")
         return settings
+    raw_tables = data.pop("model_tables", None)
+    raw_roles = data.pop("model_roles", None)
+    governance, gov_warnings = parse_governance(raw_tables, raw_roles)
+
     flat: Dict[str, Any] = {}
     for group, table in data.items():
         if not isinstance(table, dict):
@@ -375,8 +410,8 @@ def load_settings() -> Settings:
         for name, value in table.items():
             flat[f"{group}.{name}"] = value
     flat = _migrate_memory(flat)
-    merged = Settings(flat)
-    merged.warnings = settings.warnings + merged.warnings
+    merged = Settings(flat, governance=governance)
+    merged.warnings = settings.warnings + gov_warnings + merged.warnings
     return merged
 
 

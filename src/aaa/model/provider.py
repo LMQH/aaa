@@ -18,6 +18,10 @@ from agno.models.base import Model
 
 DEFAULT_API = "deepseek"
 
+MODEL_KIND_CHAT = "chat"
+MODEL_KIND_EMBEDDING = "embedding"
+MODEL_KINDS = (MODEL_KIND_CHAT, MODEL_KIND_EMBEDDING)
+
 
 def _api_class(module_path: str, class_name: str, extra: str) -> Callable[[], Type[Model]]:
     """协议类的惰性加载器：官方 SDK 不进基础依赖，缺了给出可操作的安装提示。"""
@@ -229,6 +233,8 @@ class ChannelModel:
     # 用户声明优先于能力字典；None 表示没声明，交给字典（再没有就是未知）。
     vision: Optional[bool] = None
     max_images: Optional[int] = None
+    kind: str = MODEL_KIND_CHAT
+    dimensions: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -270,14 +276,172 @@ def _resolve_kwargs(cls: Type[Model], kwargs: Dict[str, Any]) -> Dict[str, Any]:
     return kwargs
 
 
+_THINKING_BUDGETS: Dict[str, int] = {
+    "minimal": 1024,
+    "low": 2048,
+    "medium": 4096,
+    "high": 16384,
+    "xhigh": 32768,
+    "max": 65536,
+}
+
+_ANTHROPIC_NON_THINKING_MODELS = frozenset({
+    "claude-3-haiku-20240307",
+    "claude-3-5-haiku-20241022",
+    "claude-3-5-haiku-latest",
+})
+
+_COMPAT_THINKING_APIS = frozenset({
+    "openai-completions",
+    "openrouter",
+    "siliconflow",
+    "minimax",
+    "glm",
+})
+
+
+@dataclass(frozen=True)
+class ThinkingSupport:
+    """单条模型的思考强度协议映射结果：只把已验证的协议/档位标为 supported=True。"""
+
+    supported: bool
+    params: Dict[str, Any]
+    note: Optional[str] = None
+
+
+def describe_thinking_support(
+    api: str,
+    model_id: str,
+    thinking: str,
+    *,
+    max_tokens: Optional[int] = None,
+) -> ThinkingSupport:
+    """将统一 8 档思考强度映射为 Agno 3.1.12 官方类构造参数。
+
+    `thinking == "default"` 严格零注入；仅对有上游协议依据与载荷验证的协议标 `supported=True`。
+    """
+    level = (thinking or "default").strip()
+    if level == "default":
+        return ThinkingSupport(supported=True, params={})
+
+    if api == "openai":
+        effort = "none" if level == "off" else level
+        return ThinkingSupport(supported=True, params={"reasoning_effort": effort})
+
+    if api == "deepseek":
+        if level == "off":
+            return ThinkingSupport(supported=True, params={"use_thinking": False})
+        return ThinkingSupport(
+            supported=True,
+            params={"use_thinking": True, "reasoning_effort": level},
+        )
+
+    if api == "anthropic":
+        if model_id in _ANTHROPIC_NON_THINKING_MODELS:
+            return ThinkingSupport(
+                supported=False,
+                params={},
+                note=f"模型 {model_id} 不支持思考控制，已保持默认零注入",
+            )
+        if level == "off":
+            return ThinkingSupport(supported=True, params={"thinking": {"type": "disabled"}})
+        budget = _THINKING_BUDGETS.get(level)
+        if budget is None:
+            return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
+        params: Dict[str, Any] = {"thinking": {"type": "enabled", "budget_tokens": budget}}
+        if max_tokens is None or max_tokens <= budget:
+            params["max_tokens"] = budget + 4096
+        return ThinkingSupport(supported=True, params=params)
+
+    if api == "dashscope":
+        if level == "off":
+            return ThinkingSupport(supported=True, params={"enable_thinking": False})
+        budget = _THINKING_BUDGETS.get(level)
+        if budget is None:
+            return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
+        return ThinkingSupport(
+            supported=True,
+            params={"enable_thinking": True, "thinking_budget": budget},
+        )
+
+    if api == "moonshot":
+        if level == "off":
+            return ThinkingSupport(supported=True, params={"use_thinking": False})
+        return ThinkingSupport(
+            supported=True,
+            params={"use_thinking": True},
+            note="moonshot 仅支持思考开关，已映射为开启",
+        )
+
+    if api == "gemini":
+        lowered = (model_id or "").lower()
+        if "gemini-2.5" in lowered:
+            if level == "off":
+                return ThinkingSupport(supported=True, params={"thinking_budget": 0})
+            budget = _THINKING_BUDGETS.get(level)
+            if budget is None:
+                return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
+            return ThinkingSupport(supported=True, params={"thinking_budget": budget})
+        if "gemini-3" in lowered or "gemini-4" in lowered:
+            if level == "off":
+                return ThinkingSupport(
+                    supported=False,
+                    params={},
+                    note=f"{model_id} 使用 thinking_level 协议，不支持 off 档，已保持默认",
+                )
+            mapped = {
+                "minimal": "low",
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "high",
+                "max": "high",
+            }.get(level)
+            if mapped is None:
+                return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
+            note = f"gemini 原生支持 low/medium/high，已将 {level} 映射为 {mapped}" if mapped != level else None
+            return ThinkingSupport(supported=True, params={"thinking_level": mapped}, note=note)
+        return ThinkingSupport(
+            supported=False,
+            params={},
+            note=f"无法确认 {model_id} 的 Gemini 思考协议代际，已保持默认零注入",
+        )
+
+    if api in _COMPAT_THINKING_APIS:
+        params = {}
+        if level == "off":
+            params["reasoning_effort"] = "none"
+            if api == "glm":
+                params["extra_body"] = {"thinking": {"type": "disabled"}}
+        else:
+            params["reasoning_effort"] = level
+        return ThinkingSupport(
+            supported=False,
+            params=params,
+            note=f"兼容端点 {api} 对思考档位 {level} 的支持取决于具体模型，若端点返回 400 请调回 default",
+        )
+
+    return ThinkingSupport(
+        supported=False,
+        params={},
+        note=f"协议 {api} 暂未验证思考档位 {level}，已保持默认零注入",
+    )
+
+
 def build_model(
-    channel: Channel, model: ChannelModel, settings: SettingsLike, *, max_tokens: Optional[int] = None
+    channel: Channel,
+    model: ChannelModel,
+    settings: SettingsLike,
+    *,
+    max_tokens: Optional[int] = None,
+    thinking: str = "default",
 ) -> Model:
     """渠道 + 模型的唯一构造点：协议查表，超时与重试来自配置。
 
     `max_tokens` 显式给出时覆盖模型条目里的声明（容量字典解析出的值）。
+    `thinking == "default"` 时严格零注入任何思考参数。
     """
-    kwargs = dict(
+    kwargs: Dict[str, Any] = dict(
         id=model.id,
         base_url=channel.base_url,
         api_key=channel.api_key,
@@ -289,7 +453,11 @@ def build_model(
     limit = max_tokens if max_tokens is not None else model.max_tokens
     if limit:
         kwargs["max_tokens"] = limit
-    api_cls = API_CLASSES[channel.api_for(model)]()
+    api_name = channel.api_for(model)
+    support = describe_thinking_support(api_name, model.id, thinking, max_tokens=limit)
+    if support.params:
+        kwargs.update(support.params)
+    api_cls = API_CLASSES[api_name]()
     return api_cls(**_resolve_kwargs(api_cls, kwargs))
 
 

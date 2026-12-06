@@ -111,12 +111,12 @@ class ApiBGE:
 
     def __init__(
         self, model: str, base_url: str, api_key: str, *,
-        dimensions: int = 0, timeout: float = 30.0,
+        dimensions: int = 0, timeout: float = 30.0, provider: str = "",
     ) -> None:
         from .llm import ChatConfig, openai_client
 
         self._model = model
-        self._name = f"api:{base_url}#{model}"
+        self._name = f"host:{provider}/{model}" if provider else f"api:{base_url}#{model}"
         self._client = openai_client(ChatConfig(
             base_url=base_url, api_key=api_key, model=model, timeout=timeout,
         ))
@@ -136,11 +136,36 @@ class ApiBGE:
         return [_normalize(vector) for vector in vectors]
 
 
-def build_embedder(settings: EmbeddingSettings, data_dir) -> Optional[Embedder]:
+def build_embedder(settings: EmbeddingSettings, data_dir, host_embed=None) -> Optional[Embedder]:
     """按配置构造嵌入器；任何失败都降级为 None（纯关键词检索），只告警不抛出。"""
     if not settings.enable:
         return None
     try:
+        if settings.provider == "host":
+            from .llm import OPENAI_COMPAT_APIS
+
+            if host_embed is None:
+                logger.warning(
+                    "miniviking 嵌入 provider=host 但宿主未配置 memory_embed 模型，已降级为关键词检索"
+                )
+                return None
+            api = str(getattr(host_embed, "api", "") or "")
+            provider = str(getattr(host_embed, "provider", "") or "")
+            model = str(getattr(host_embed, "model_id", "") or "")
+            base_url = str(getattr(host_embed, "base_url", "") or "")
+            key = str(getattr(host_embed, "api_key", "") or "")
+            if api and api not in OPENAI_COMPAT_APIS:
+                logger.warning(
+                    "miniviking 嵌入暂不支持 %s 原生协议（%s/%s），已降级为关键词检索；"
+                    "请改绑 OpenAI 兼容渠道或切回 local",
+                    api, provider, model,
+                )
+                return None
+            if not (base_url and model and key):
+                logger.warning("miniviking 宿主嵌入模型信息不完整，已降级为关键词检索")
+                return None
+            dim = int(getattr(host_embed, "dimensions", None) or settings.dimensions or 0)
+            return ApiBGE(model, base_url, key, dimensions=dim, provider=provider)
         if settings.provider == "api":
             key = settings.api_key or os.environ.get(settings.api_key_env, "")
             if not (settings.base_url and settings.model and key):

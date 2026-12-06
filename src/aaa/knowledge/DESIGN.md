@@ -25,8 +25,8 @@ Agno 拥有执行路径：内置直接装配 Agno `Knowledge`；外置引擎由 
 ## 内置引擎
 
 - 存储后端：`knowledge.vector_db`，默认 `lancedb`。由 `stores` 发现：内置 `lancedb` + `~/.aaa/knowledge_stores/*.py` 与 `aaa.knowledge_stores` 入口点；插件直接实现 Agno `VectorDb`，宿主只做构造与类型校验，不做适配层。
-- 索引路径 `knowledge.data_root/builtin/<模型>-<维度>/<store-id>/`：换嵌入模型或换后端即换目录，旧向量不迁移。
-- 嵌入器：Agno `OpenAILikeEmbedder`，端点取 `knowledge.embed_base_url`（OpenAI 兼容 `/v1/embeddings`）；默认本地 BGE-small-zh-v1.5 服务，与 miniviking 共用同一地址，代码互不 import。
+- 索引路径 `knowledge.data_root/builtin/<渠道>-<模型>-<维度>-<身份哈希>/<store-id>/`：保留可读前缀，同时附加基于原始完整身份（`provider\0model_id\0dimensions`）的 SHA-256 短哈希，防止简化拼接（如渠道 `a-b` 模型 `c` 与渠道 `a` 模型 `b-c`）或跨渠道同名同维模型混读旧索引；换渠道、模型或后端即换目录，旧向量不迁移也不自动删除。
+- 嵌入器：Agno `OpenAILikeEmbedder`，由宿主按第 3 层 `knowledge_embed` 角色注入 `EmbedModelConfig`（仅支持 OpenAI 兼容 `/v1/embeddings` 端点，且严禁运行期跨模型 fallback）；未配置、缺维度或原生协议不兼容时直接拒绝构造并由宿主关闭降级。
 - 端点为空直接拒绝构造，不猜默认地址；启动期不做联网探测，服务不可用时首次检索返回 `Error` 文本。
 - 正文存储：`contents_db` 用同目录下的独立 sqlite（`contents.db`）。
 - 说明块：`BuiltinKnowledge` 只覆写 `build_context()`，返回与宿主相同的中文口径；检索与存储仍由 Agno 执行。
@@ -58,7 +58,7 @@ Agno 拥有执行路径：内置直接装配 Agno `Knowledge`；外置引擎由 
 
 ## 配置键
 
-`knowledge.source`、`knowledge.data_root`、`knowledge.vector_db`、`knowledge.embed_base_url`、`knowledge.embed_model`、`knowledge.embed_api_key_env`、`knowledge.embed_dimensions`、`knowledge.embed_timeout`、`knowledge.search_limit`、`knowledge.search_chars`、`knowledge.search_timeout`。配置表是两级键（`[组]` + 名），键名不嵌套。`knowledge.source` 不进 `/config` 键菜单，由 `/knowledge` 管理。
+`knowledge.source`、`knowledge.data_root`、`knowledge.vector_db`、`knowledge.embed_timeout`、`knowledge.search_limit`、`knowledge.search_chars`、`knowledge.search_timeout`。配置表是两级键（`[组]` + 名），键名不嵌套。`knowledge.source` 不进 `/config` 键菜单，由 `/knowledge` 管理；嵌入模型源与绑定归 `/provide` 与 `/model`。
 
 ## 接线点
 
@@ -73,4 +73,4 @@ Agno 拥有执行路径：内置直接装配 Agno `Knowledge`；外置引擎由 
 
 ## 验收对应
 
-`tests/test_knowledge.py`：默认关闭与键分组、向量库选项含内置 lancedb、发现与隔离数据目录、检索条目转换与预算、引擎异常与超时降级、外置入库转发与失败转换、缺 `insert` 的引擎按关闭启动、内置索引按模型分目录、缺端点拒绝、内置 LanceDB 离线构造、存储插件发现与类型校验（非 VectorDb 拒绝、未知 id 报错、内置路径走插件后端）、状态层降级、Agent 装配（说明块只出现一次、工具在列、检索仅在模型调用时发生）。
+`tests/test_knowledge.py`：默认关闭与键分组、向量库选项含内置 lancedb、发现与隔离数据目录、检索条目转换与预算、引擎异常与超时降级、外置入库转发与失败转换、缺 `insert` 的引擎按关闭启动、内置索引按完整身份（渠道, 模型, 维度 + 身份哈希）无歧义隔离、缺配与不兼容协议拒绝、内置 LanceDB 离线构造、存储插件发现与类型校验（非 VectorDb 拒绝、未知 id 报错、内置路径走插件后端）、状态层降级、Agent 装配（说明块只出现一次、工具在列、检索仅在模型调用时发生）。

@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from functools import wraps
 from inspect import iscoroutinefunction
 from pathlib import Path
+from typing import Callable, Optional, Union
 
 from agno.agent import Agent
 from agno.run import RunContext
@@ -29,7 +30,20 @@ from ..boundary.policy import (
     signature,
 )
 from ..config.paths import LOG_DIR
-from ..model.catalog import Resolved, vision_of
+from ..model.catalog import ModelRef, Resolved, resolve_of, vision_of
+from ..model.governance import (
+    CHAT_TABLES,
+    ROLE_SUBAGENT,
+    SERVICE_AGENT,
+    ModelGovernance,
+    ModelTargetUnavailableError,
+    ResolvedTarget,
+    TableEntry,
+    default_governance,
+    resolve_role,
+    resolve_table,
+)
+from ..model.provider import MODEL_KIND_CHAT
 from .delegation_live_log import create_live_transcripts
 from .delegation_registry import DelegationRegistry, encode, validate
 
@@ -180,22 +194,57 @@ def make_delegation_tools(
     registry: DelegationRegistry, catalog, models, default_model, build_tools, settings,
     mode: str = MODE_READ, base=None, background_runner=None,
     *, parent_policy: SandboxPolicy | None = None, sandbox_available: bool = True,
+    governance: Optional[Union[ModelGovernance, Callable[[], ModelGovernance]]] = None,
+    secret_default_ref: Optional[ModelRef] = None,
 ):
     effective_base = Path(base).resolve() if base is not None else Path.cwd().resolve()
     effective_parent = parent_policy or sandbox_policy(mode, effective_base)
+    effective_secret_default = secret_default_ref or default_model
 
-    def model_ref(spec):
+    def current_governance() -> Optional[ModelGovernance]:
+        if callable(governance):
+            return governance()
+        return governance
+
+    def resolve_actor_target(spec) -> ResolvedTarget:
+        active_gov = current_governance()
         if "model" not in spec:
-            return default_model
-        resolved = catalog.resolve(spec["model"], models)
+            if active_gov is not None:
+                return resolve_role(ROLE_SUBAGENT, active_gov, catalog, effective_secret_default)
+            return ResolvedTarget(
+                role_id=ROLE_SUBAGENT,
+                kind=MODEL_KIND_CHAT,
+                service_type=SERVICE_AGENT,
+                requested_table=None,
+                effective_table=None,
+                primary=TableEntry(default_model.provider, default_model.model_id),
+                fallbacks=(),
+            )
+        raw_model = str(spec["model"]).strip()
+        lowered = raw_model.lower()
+        if lowered in CHAT_TABLES:
+            gov = active_gov if active_gov is not None else default_governance()
+            return resolve_table(
+                lowered, gov, catalog, effective_secret_default,
+                service_type=SERVICE_AGENT, role_id=ROLE_SUBAGENT,
+            )
+        resolved = resolve_of(catalog, raw_model, models, kind=MODEL_KIND_CHAT)
         if not isinstance(resolved, Resolved):
-            raise ValueError(f"委派模型不在可用范围或名称不唯一：{spec['model']}")
-        return resolved.ref
+            raise ValueError(f"委派模型不在可用 chat 范围或名称不唯一：{spec['model']}")
+        return ResolvedTarget(
+            role_id=ROLE_SUBAGENT,
+            kind=MODEL_KIND_CHAT,
+            service_type=SERVICE_AGENT,
+            requested_table=None,
+            effective_table=None,
+            primary=TableEntry(resolved.ref.provider, resolved.ref.model_id),
+            fallbacks=(),
+        )
 
     names = _functions(build_tools()).keys()
 
     def check_actor(spec, parent_mode=None):
-        model_ref(spec)
+        resolve_actor_target(spec)
         enclosing = (
             narrow_sandbox_policy(effective_parent, parent_mode, base=effective_base)
             if parent_mode is not None
@@ -233,7 +282,8 @@ def make_delegation_tools(
 
             if kind == "workflow":
                 return Workflow(name=name, steps=[step(item) for item in spec["steps"]], telemetry=False)
-            selection = model_ref(spec)
+            target = resolve_actor_target(spec)
+            selection = target.primary
             child_policy = narrow_sandbox_policy(
                 active_parent, spec.get("sandbox_mode"), base=effective_base
             )
@@ -279,7 +329,18 @@ def make_delegation_tools(
                     if fn.entrypoint is not None and not iscoroutinefunction(fn.entrypoint):
                         fn.entrypoint = _offload(fn.entrypoint)
                     tools.append(fn)
-            options = dict(name=name, model=catalog.build(selection.provider, selection.model_id),
+            child_model = (
+                catalog.build_entry(selection)
+                if hasattr(catalog, "build_entry")
+                else catalog.build(selection.provider, selection.model_id)
+            )
+            child_fallbacks = [
+                catalog.build_entry(entry)
+                if hasattr(catalog, "build_entry")
+                else catalog.build(entry.provider, entry.model_id)
+                for entry in target.fallbacks
+            ]
+            options = dict(name=name, model=child_model,
                            tools=tools, instructions=spec["instructions"], telemetry=False)
             if kind == "team":
                 members = [build_ref(member, child_policy) for member in spec["members"]]
@@ -291,12 +352,12 @@ def make_delegation_tools(
                         "before executing the dependent task. Never mark a failed task completed."
                     )
                 return Team(mode=TeamMode(spec["mode"]), members=members, **options)
-            return Agent(id=name, **options)
+            return Agent(id=name, fallback_models=child_fallbacks or None, **options)
 
         return build(bundle, bundle["entry"], effective_parent)
 
     def register_delegation(definition: dict, run_context: RunContext) -> str:
-        """Register an Agent, Team or Workflow bundle {entry, definitions} in this session. Definitions are keyed by name; use public:name for saved dependencies."""
+        """Register an Agent, Team or Workflow bundle {entry, definitions} in this session. Definitions are keyed by name; use public:name for saved dependencies. Prefer table names (fast/default/deep) for model to keep saved definitions portable."""
         try:
             registry.register(_owner(run_context), definition, check_actor)
             return encode({"ref": definition["entry"], "saved": False})
@@ -304,9 +365,34 @@ def make_delegation_tools(
             return encode({"error": str(exc)})
 
     def list_delegations(run_context: RunContext) -> str:
-        """List visible delegation entries and the host's selectable child models and tools."""
-        return encode({"entries": registry.discover(_owner(run_context)),
-                       "models": [ref.display for ref in models], "tools": sorted(names)})
+        """List visible delegation entries, available chat model tables (fast/default/deep), selectable child models and tools."""
+        active_gov = current_governance()
+        gov = active_gov if active_gov is not None else default_governance()
+        tables_info = {}
+        for table_name in CHAT_TABLES:
+            try:
+                resolved = resolve_table(
+                    table_name, gov, catalog, effective_secret_default,
+                    service_type=SERVICE_AGENT, role_id=ROLE_SUBAGENT,
+                )
+                tables_info[table_name] = {
+                    "available": True,
+                    "primary": resolved.primary.display,
+                    "thinking": resolved.primary.thinking,
+                    "fallbacks": len(resolved.fallbacks),
+                }
+            except (ModelTargetUnavailableError, ValueError):
+                tables_info[table_name] = {"available": False, "reason": "未配置"}
+        chat_models = [
+            ref.display for ref in models
+            if not hasattr(catalog, "kind") or catalog.kind(ref.provider, ref.model_id) == MODEL_KIND_CHAT
+        ]
+        return encode({
+            "entries": registry.discover(_owner(run_context)),
+            "tables": tables_info,
+            "models": chat_models,
+            "tools": sorted(names),
+        })
 
     def delegate_task(tasks: list[dict], run_context: RunContext) -> str:
         """Start registered entries in the background. Each item needs ref and full input; returns run IDs, not results."""

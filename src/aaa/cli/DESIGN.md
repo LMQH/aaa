@@ -7,6 +7,7 @@
 - **运行底座与 CLI 分开设计**：Agno 拥有执行循环与持久化；CLI 负责交互体验与丰富呈现，不把「内核极简」解释成「界面只能输出纯文本」。
 - **已定形态**：主屏内联交互、保留终端滚动历史；Python + prompt_toolkit，不迁移全屏接管式框架。
 - **计划（独立后续会话专项）**：`/config` 设置页重组——补齐遗漏配置键、页签收拢、行内中文说明与外观页真实着色预览。
+- **四层模型治理控制面**：契约见 [docs/model-governance-design.md](../../../docs/model-governance-design.md)。顶层模型入口收口为 `/provide`（渠道、密钥、`chat`/`embedding` 种类与维度，先试构再写盘）与 `/model` 家族（`/model` 持久更新 `main` 角色跨会话生效且选具体模型后两步选思考档、`/model list` 管第 2 层清单表、`/model roles` 管第 3 层 6 角色、`/model info`/`refresh` 取代原 `/models` 且不留别名）；`--model` 保持单次不写盘并支持表名与冒号安全解析；所有保存前先试构受影响消费端，清空或删渠道致在用 `deep` 全失效时自动安全退回 `default`；清单表与角色绑定不进 `/config`。
 - **计划（择期讨论）**：呈现形态级升级（可选全屏模式、鼠标、组件库）是独立的大工程，不在当前范围；渲染耗时远低于一帧，限制是工作量而不是 Python。
 - **协作模式与 `$` 显式技能调用**：契约见 [docs/collaboration-mode-design.md](../../../docs/collaboration-mode-design.md)。协作模式是与双轴、工具面正交的第三维度：内置 `default`/`plan`，声明式 `~/.aaa/modes/<id>.md` 与项目级 `.aaa/modes/<id>.md`（纳入 `/trust` 一次合并信任）与 `ExtensionContext.register_collaboration_mode` 汇聚同一注册表；`/<id>` 切入/直发、`/default` 回默认、`Shift+Tab` 按 `order` 循环（`/mode` 保持切权限档），运行中拒绝切换；纯内存运行态（`/new`、`/session`、重启回 `default`，`/fork` 保留），切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`plan` 在轮末解析 `<proposed_plan>` 渲染计划卡片并挂四选一审查面板（默认高亮「执行当前会话」，优先于排队消息，面板关闭即清除，不自动写用户仓库）；`$` 前缀仅扫描用户原始输入并展开已发现技能正文且支持补全（`/skills` 保持清单命令不变）。
 - **遵循 Agno 原生历史语义**：含已取消运行的处理方式。凡需自造上下文回放层才能达成的目标不做，也不提供半成品命令。
@@ -184,7 +185,8 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 - Agno 原生历史是唯一回放来源；不提供清空上下文的命令，也不伪造运行成功或自建回放层。
 - print 只输出正文；json 保持既有事件协议，无横幅、ANSI、Git 与交互审批。
 - 错误标识：运行错误透传 Agno 的 `error_type` / `error_id`，配置与插件错误用异常类名；只进日志与 json，界面显示中文结论。Agno 3.1.12 的流式事件只带 `error_type`：鉴权有独立类型，限流与上下文超限退化为 `model_provider_error`（细分 `error_id` 不进事件），界面显示「上游渠道错误」加原话。不新建码表，不改退出码。
-- 退出码：成功 0、运行失败 1、用法/配置 2、被 Ctrl-C 取消 130。
+- 退出码：成功 0、运行失败 1、用法/配置 2、被 Ctrl-C 取消 130。非交互 `--mode json` 下启动选项失败（含 `--model deep` 空表、未知/歧义模型或会话缺失）先向 stdout 输出结构化 `error` 事件，再写 stderr 并以退出码 2 退出。
+- 配置落盘原子性：`/model` 与 `/model list`/`roles` 单文件修改先试构候选执行体、再写盘，写盘成功后才更新内存状态，写盘失败不污染内存；`/provide` 删渠道触发 `deep` 自动回退涉及双文件（`secret.yaml` + `config.toml`）时，若第二步写 `config.toml` 失败自动用旧配置回写 `secret.yaml` 恢复，若回滚也失败则抛出 `PartialConfigSaveError` 明示部分落盘，不误报「配置未保存」。
 
 ## 五、设置
 
@@ -216,7 +218,7 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 
 ## 八、`/knowledge`
 
-`/knowledge` 空闲时显示当前来源与内置索引路径，并弹出引擎菜单（关闭 / 内置 / 外置引擎）。`/knowledge engine [引擎]` 直达切换，只保存、重启生效。`/knowledge add <路径>` 入库：交给当前引擎——内置确认后走 Agno 原生 `insert`（切块、嵌入、写入 `contents.db` 与 LanceDB），外置转给插件的 `insert`；重复入库由引擎按内容去重。知识检索是主动面：没有轮前注入；内置检索工具由 Agno 原生注入，外置经宿主适配成同一协议。内置缺少嵌入端点时启动即关闭并提示 `knowledge.embed_base_url`。
+`/knowledge` 空闲时显示当前来源与内置索引路径，并弹出引擎菜单（关闭 / 内置 / 外置引擎）。`/knowledge engine [引擎]` 直达切换，只保存、重启生效。`/knowledge add <路径>` 入库：交给当前引擎——内置确认后走 Agno 原生 `insert`（切块、嵌入、写入 `contents.db` 与 LanceDB），外置转给插件的 `insert`；重复入库由引擎按内容去重。知识检索是主动面：没有轮前注入；内置检索工具由 Agno 原生注入，外置经宿主适配成同一协议。内置缺少嵌入模型、缺维度或协议不兼容时启动即关闭并提示通过 `/provide` 与 `/model list` 配置 `embedding` 表。
 
 ## 委派批次确认与批后汇总
 

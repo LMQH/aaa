@@ -2,6 +2,9 @@
 
 from .host import MemoryHost, render_entries
 from .protocol import (
+    HostChatModel,
+    HostEmbedModel,
+    HostModels,
     MemoryEngine,
     MemoryEntry,
     MemoryIdentity,
@@ -12,6 +15,9 @@ from .protocol import (
 from .registry import MemoryEngineError, engine_ids, get_engine
 
 __all__ = [
+    "HostChatModel",
+    "HostEmbedModel",
+    "HostModels",
     "MemoryEngine",
     "MemoryEngineError",
     "MemoryEntry",

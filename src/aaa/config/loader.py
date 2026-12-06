@@ -15,7 +15,13 @@ from typing import Dict, List, Optional
 
 import yaml
 
-from ..model.provider import DEFAULT_API, parse_cost
+from ..model.provider import (
+    DEFAULT_API,
+    MODEL_KIND_CHAT,
+    MODEL_KIND_EMBEDDING,
+    MODEL_KINDS,
+    parse_cost,
+)
 from .paths import HOME_DIR, SECRET_FILE
 from .settings import Settings
 
@@ -129,7 +135,31 @@ def _models(provider_id: str, raw: Dict, settings: Settings) -> List[Dict]:
             }
         elif isinstance(item, dict) and item.get("id"):
             entry = dict(item)
-            entry["context_window"] = int(entry.get("context_window") or 0) or fallback_window
+            raw_kind = entry.get("kind")
+            if raw_kind is None or raw_kind == "":
+                kind = MODEL_KIND_CHAT
+            elif isinstance(raw_kind, str) and raw_kind.strip() in MODEL_KINDS:
+                kind = raw_kind.strip()
+            else:
+                raise ConfigError(
+                    f"渠道 {provider_id} 模型 {entry.get('id')} 的 kind 非法：{raw_kind!r}（仅支持 chat / embedding）"
+                )
+            if kind == MODEL_KIND_EMBEDDING:
+                entry["kind"] = MODEL_KIND_EMBEDDING
+                entry["context_window"] = int(entry.get("context_window") or 0)
+                raw_dim = entry.get("dimensions")
+                if raw_dim is not None and raw_dim != "":
+                    if isinstance(raw_dim, bool) or not isinstance(raw_dim, int) or raw_dim <= 0:
+                        raise ConfigError(
+                            f"渠道 {provider_id} 嵌入模型 {entry.get('id')} 的 dimensions 必须是正整数：{raw_dim!r}"
+                        )
+                    entry["dimensions"] = raw_dim
+                else:
+                    entry.pop("dimensions", None)
+            else:
+                entry.pop("kind", None)
+                entry.pop("dimensions", None)
+                entry["context_window"] = int(entry.get("context_window") or 0) or fallback_window
         else:
             continue
         if "cost" in entry:
@@ -158,15 +188,34 @@ def _legacy_id(item: Dict, index: int, taken: Dict[str, Dict]) -> str:
 
 
 def _default_pair(channels: Dict[str, Dict], default, legacy_model) -> tuple:
-    """默认模型：结构化配置优先，失效时回落到第一个渠道的第一个模型。"""
+    """默认模型：结构化配置优先，且优先选中 chat 模型；失效时回落到首个可用 chat 模型。"""
     if isinstance(default, dict):
         provider, model = default.get("provider"), default.get("model")
     else:
         provider, model = next(iter(channels)), legacy_model
-    if provider not in channels:
-        provider = next(iter(channels))
-    ids = [item["id"] for item in channels[provider]["models"]]
-    return provider, (model if model in ids else ids[0])
+
+    def chat_ids(channel_id: str) -> List[str]:
+        return [
+            item["id"]
+            for item in channels[channel_id]["models"]
+            if (item.get("kind") or MODEL_KIND_CHAT) == MODEL_KIND_CHAT
+        ]
+
+    if provider in channels:
+        ids = chat_ids(provider)
+        if model in ids:
+            return provider, model
+        if ids:
+            return provider, ids[0]
+
+    for channel_id in channels:
+        ids = chat_ids(channel_id)
+        if ids:
+            return channel_id, ids[0]
+
+    # 极端情况：所有渠道仅配了 embedding 模型，保留首项供后续明确报错
+    first_provider = next(iter(channels))
+    return first_provider, channels[first_provider]["models"][0]["id"]
 
 
 def probe_models(base_url: str, api_key: str):

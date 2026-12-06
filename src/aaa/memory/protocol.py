@@ -71,3 +71,34 @@ class MemoryTool:
     parameters: Optional[Dict[str, Any]] = None
     read_only: bool = False
     requires_confirmation: bool = False
+
+
+@dataclass(frozen=True)
+class HostChatModel:
+    """宿主经显式 opt-in 交付的对话模型凭据（来自第 3 层 `memory` 角色）。"""
+
+    provider: str
+    model_id: str
+    api: str
+    base_url: str
+    api_key: str
+
+
+@dataclass(frozen=True)
+class HostEmbedModel:
+    """宿主经显式 opt-in 交付的嵌入模型凭据（来自第 3 层 `memory_embed` 角色）。"""
+
+    provider: str
+    model_id: str
+    api: str
+    base_url: str
+    api_key: str
+    dimensions: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class HostModels:
+    """宿主向外置记忆插件交付的模型载体（仅在插件显式 opt-in 时传入）。"""
+
+    chat: Optional[HostChatModel] = None
+    embed: Optional[HostEmbedModel] = None

@@ -128,12 +128,11 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(self.catalog.resolve("m2").ref.provider, "b")
         self.assertIsInstance(self.catalog.resolve("nope"), NotFound)
 
-    def test_scope_and_fallbacks(self) -> None:
+    def test_scope_and_removed_auto_fallbacks(self) -> None:
         self.assertEqual(len(self.catalog.scope(["a/*"])), 1)
         self.assertEqual(len(self.catalog.scope(["*/m1"])), 2)
         self.assertEqual(len(self.catalog.scope([])), 4)
-        self.assertEqual(self.catalog.fallbacks("a", "m1"), [])
-        self.assertEqual([m.id for m in self.catalog.fallbacks("b", "m1")], ["m2", "m3"])
+        self.assertFalse(hasattr(self.catalog, "fallbacks"))
 
 
 class BoundaryTest(unittest.TestCase):

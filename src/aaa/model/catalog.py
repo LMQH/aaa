@@ -14,8 +14,10 @@ from typing import Dict, Iterable, List, Optional, Tuple, Union
 from agno.models.base import Model
 
 from . import capabilities
+from .governance import THINKING_DEFAULT, TableEntry
 from .provider import (
     DEFAULT_API,
+    MODEL_KIND_CHAT,
     Channel,
     ChannelModel,
     Cost,
@@ -79,6 +81,8 @@ def from_config(config: Dict, settings: SettingsLike, directory: Optional[dict] 
                     cost=parse_cost(item.get("cost")),
                     vision=item.get("vision"),
                     max_images=item.get("max_images"),
+                    kind=item.get("kind") or MODEL_KIND_CHAT,
+                    dimensions=item.get("dimensions"),
                 )
                 for item in raw.get("models") or []
             ),
@@ -165,19 +169,28 @@ class Catalog:
             raise ValueError(f"渠道 {provider} 没有模型：{model_id}")
         return channel, model
 
-    def refs(self) -> Tuple[ModelRef, ...]:
+    def kind(self, provider: str, model_id: str) -> str:
+        model = self.require(provider, model_id)[1]
+        return model.kind or MODEL_KIND_CHAT
+
+    def dimensions(self, provider: str, model_id: str) -> Optional[int]:
+        model = self.require(provider, model_id)[1]
+        return model.dimensions
+
+    def refs(self, kind: Optional[str] = None) -> Tuple[ModelRef, ...]:
         return tuple(
             ModelRef(channel.id, model.id)
             for channel in self._channels.values()
             for model in channel.models
+            if kind is None or (model.kind or MODEL_KIND_CHAT) == kind
         )
 
-    def scope(self, patterns: Iterable[str]) -> Tuple[ModelRef, ...]:
-        """可切换范围：`enabled_models` 模式匹配；为空表示全部。
+    def scope(self, patterns: Iterable[str], kind: Optional[str] = None) -> Tuple[ModelRef, ...]:
+        """可切换范围：`enabled_models` 模式匹配；为空表示全部（按可选 kind 过滤）。
 
         模式同时匹配 `provider/model_id` 与裸 `model_id`。
         """
-        refs = self.refs()
+        refs = self.refs(kind=kind)
         patterns = [pattern for pattern in (patterns or []) if pattern]
         if not patterns:
             return refs
@@ -192,12 +205,24 @@ class Catalog:
                     break
         return tuple(selected)
 
-    def resolve(self, text: str, pool: Optional[Iterable[ModelRef]] = None) -> Resolution:
-        """解析用户输入的引用；池子默认是全量渠道。"""
+    def resolve(
+        self,
+        text: str,
+        pool: Optional[Iterable[ModelRef]] = None,
+        *,
+        kind: Optional[str] = None,
+    ) -> Resolution:
+        """解析用户输入的引用；池子默认是全量渠道（按可选 kind 过滤）。"""
         text = (text or "").strip()
         if not text:
             return NotFound(text)
-        refs = tuple(pool) if pool is not None else self.refs()
+        if pool is not None:
+            refs = tuple(
+                ref for ref in pool
+                if kind is None or self.kind(ref.provider, ref.model_id) == kind
+            )
+        else:
+            refs = self.refs(kind=kind)
         lowered = text.lower()
 
         for ref in refs:
@@ -223,25 +248,44 @@ class Catalog:
             return Ambiguous(text, candidates)
         return NotFound(text)
 
-    def build(self, provider: str, model_id: str) -> Model:
+    def build(self, provider: str, model_id: str, *, thinking: str = THINKING_DEFAULT) -> Model:
         channel, model = self.require(provider, model_id)
-        return build_model(channel, model, self._settings, max_tokens=self.max_tokens(provider, model_id))
+        return build_model(
+            channel,
+            model,
+            self._settings,
+            max_tokens=self.max_tokens(provider, model_id),
+            thinking=thinking,
+        )
+
+    def build_entry(self, entry: TableEntry) -> Model:
+        return self.build(entry.provider, entry.model_id, thinking=entry.thinking)
 
     def title_model(self, provider: str, model_id: str) -> Model:
         channel, model = self.require(provider, model_id)
         return build_title_model(channel, model)
 
-    def fallbacks(self, provider: str, model_id: str) -> List[Model]:
-        """同渠道其余模型，数量上限来自配置；跨渠道降级不隐式发生。"""
-        channel, _ = self.require(provider, model_id)
-        limit = int(self._settings.get("model.fallbacks"))
-        if limit <= 0:
-            return []
-        return [
-            build_model(channel, model, self._settings, max_tokens=self.max_tokens(provider, model.id))
-            for model in channel.models
-            if model.id != model_id
-        ][:limit]
+
+def resolve_of(
+    catalog,
+    text: str,
+    pool: Optional[Iterable[ModelRef]] = None,
+    *,
+    kind: Optional[str] = None,
+) -> Resolution:
+    """兼容不含 kind 参数的替身目录的 resolve 入口。"""
+    try:
+        return catalog.resolve(text, pool, kind=kind)
+    except TypeError:
+        return catalog.resolve(text, pool)
+
+
+def scope_of(catalog, patterns: Iterable[str], *, kind: Optional[str] = None) -> Tuple[ModelRef, ...]:
+    """兼容不含 kind 参数的替身目录的 scope 入口。"""
+    try:
+        return catalog.scope(patterns, kind=kind)
+    except TypeError:
+        return catalog.scope(patterns)
 
 
 def vision_of(catalog, provider: str, model_id: str) -> Optional[bool]:

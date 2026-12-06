@@ -1,4 +1,4 @@
-"""`/models`：模型能力字典的查看与刷新。
+"""`/model info` 与 `/model refresh`：模型能力字典的查看与刷新。
 
 刷新只在用户主动触发时联网，启动时永不联网；新字典写入用户缓存后重建执行体，
 差异逐项打印——窗口变化会改变压缩时机，看不见的变化等于没有。
@@ -13,7 +13,7 @@ from ..ui import GLYPH
 
 _logger = logging.getLogger(__name__)
 
-USAGE = "用法：/models 查看当前模型；/models refresh 从 models.dev 更新能力字典"
+USAGE = "用法：/model info 查看当前模型能力；/model refresh 从 models.dev 更新能力字典"
 
 def _rows(state: AppState) -> list:
     provider, model_id = state.provider, state.model_id
@@ -56,7 +56,7 @@ def _show(state: AppState) -> None:
         print(f"  {name:<10}{value}（{source}）")
     cached = capabilities.load_cache(MODEL_CATALOG_CACHE)
     origin = "已刷新" if cached else "随包快照"
-    print(f"  字典来源  {origin}；/models refresh 可更新")
+    print(f"  字典来源  {origin}；/model refresh 可更新")
 
 
 def _refresh(state: AppState) -> None:

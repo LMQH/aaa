@@ -706,3 +706,188 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         record(name, "PASS", "Shift+Tab//plan 切换与角标；plan 普通收尾；四选一四条路径；$ 补全与展开")
     finally:
         repl.close()
+
+
+def model_governance_case(record):
+    """P5 真实终端主路径：/provide 标嵌入模型与维度、/model list 交互编表、/model deep 持久化跨重启、清空在用 deep 自动回退。"""
+    name = "P5.1 四层模型治理与 /provide + /model 交互（PTY）"
+    home = Path(tempfile.mkdtemp(prefix="aaa-pty-gov-"))
+    work = Path(tempfile.mkdtemp(prefix="aaa-pty-gov-work-"))
+    (home / ".aaa").mkdir(parents=True)
+    # 初始不预写任何模型表；alpha/embed-a 尚未标记为 embedding，由 /provide 交互配置
+    (home / ".aaa" / "secret.yaml").write_text(
+        "version: 2\n"
+        "default:\n"
+        "  provider: alpha\n"
+        "  model: chat-a\n"
+        "providers:\n"
+        "  alpha:\n"
+        "    name: Alpha\n"
+        "    api: openai\n"
+        "    base_url: http://127.0.0.1:1/v1\n"
+        "    api_key: dummy\n"
+        "    models:\n"
+        "      - id: chat-a\n"
+        "        context_window: 128000\n"
+        "      - id: embed-a\n"
+        "  beta:\n"
+        "    name: Beta\n"
+        "    api: openai-completions\n"
+        "    base_url: http://127.0.0.1:2/v1\n"
+        "    api_key: dummy\n"
+        "    models:\n"
+        "      - id: chat-b\n"
+        "        context_window: 128000\n",
+        encoding="utf-8",
+    )
+    (home / ".aaa" / "config.toml").write_text("[ui]\nbanner_enabled = false\n", encoding="utf-8")
+    bootstrap = """
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text
+Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
+"""
+    repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
+    try:
+        if not repl.wait_for("default:chat-a", 15):
+            record(name, "FAIL", f"启动状态条未显示 default:chat-a；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        # 1) /provide 交互把 alpha/embed-a 标为 embedding 并设置维度 1024
+        repl.buffer = ""
+        repl.send("/provide\r")
+        if not repl.wait_for("编辑哪个渠道", 10):
+            record(name, "FAIL", f"/provide 未打开渠道菜单；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\r")  # 选中 alpha
+        if not repl.wait_for("设置模型种类与维度", 10):
+            record(name, "FAIL", f"/provide 未展示渠道操作菜单；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\x1b[B\r")  # 选中「设置模型种类与维度」
+        if not repl.wait_for("embed-a", 10):
+            record(name, "FAIL", f"未进入模型种类列表；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\x1b[B\r")  # 选中 embed-a
+        if not repl.wait_for("embedding（向量嵌入模型）", 10):
+            record(name, "FAIL", f"未进入模型种类选择；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\x1b[B\r")  # 选中 embedding
+        if not repl.wait_for("嵌入维度", 10):
+            record(name, "FAIL", f"未提示输入嵌入维度；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("1024\r")
+        if not repl.wait_for("dim=1024", 10):
+            record(name, "FAIL", f"嵌入维度未更新到列表；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\x1b[B\x1b[B\r")  # 选中「完成并保存」（现有默认模型仍有效，直接写盘）
+        if not repl.wait_for("已保存", 10):
+            record(name, "FAIL", f"/provide 保存失败；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        # 2) /model list embedding 交互添加 alpha/embed-a
+        repl.buffer = ""
+        repl.send("/model list embedding\r")
+        if not repl.wait_for("添加模型", 10):
+            record(name, "FAIL", f"/model list embedding 未打开表菜单；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\r")  # 选中「＋ 添加模型」
+        if not repl.wait_for("alpha/embed-a", 10):
+            record(name, "FAIL", f"embedding 候选未出现 alpha/embed-a；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\r")  # 选中 alpha/embed-a
+        if not repl.wait_for("已保存", 10):
+            record(name, "FAIL", f"embedding 表保存失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        time.sleep(0.2)
+        repl.send("\x1b")  # 返回主 REPL
+        time.sleep(0.3)
+
+        # 3) /model list deep 交互添加 beta/chat-b（high）
+        repl.buffer = ""
+        repl.send("/model list deep\r")
+        if not repl.wait_for("管理清单表：deep", 10):
+            record(name, "FAIL", f"/model list deep 未打开表菜单；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\r")  # 选中「＋ 添加模型」
+        if not repl.wait_for("beta/chat-b", 10):
+            record(name, "FAIL", f"deep 候选未出现 beta/chat-b；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\x1b[B\r")  # 选中 beta/chat-b
+        if not repl.wait_for("思考强度", 10):
+            record(name, "FAIL", f"未进入思考强度选择；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        # THINKING_LEVELS: default(0), off(1), minimal(2), low(3), medium(4), high(5)
+        repl.send("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")
+        if not repl.wait_for("已保存", 10):
+            record(name, "FAIL", f"deep 表保存失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        time.sleep(0.2)
+        repl.send("\x1b")  # 返回主 REPL
+        time.sleep(0.3)
+
+        # 4) /model list show 与 /model roles show 验证展示
+        repl.buffer = ""
+        repl.send("/model list show\r")
+        if not repl.wait_for("alpha/embed-a", 10):
+            record(name, "FAIL", f"/model list show 未展示 embedding 表；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/model roles show\r")
+        if not repl.wait_for("knowledge_embed", 10):
+            record(name, "FAIL", f"/model roles show 未展示嵌入角色；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        # 5) /model deep 持久化切换，状态条立即更新为 deep:chat-b(high)
+        repl.buffer = ""
+        repl.send("/model deep\r")
+        if not repl.wait_for("deep:chat-b(high)", 10):
+            record(name, "FAIL", f"/model deep 切换后状态条未更新；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/model info\r")
+        if not repl.wait_for("当前模型 beta/chat-b", 10):
+            record(name, "FAIL", f"/model info 输出异常；尾部：{repl.buffer[-500:]!r}")
+            return
+    finally:
+        repl.close()
+
+    # 6) 重启新窗口：应持久保持 deep:chat-b(high)；再经 /model list deep 清空在用 deep 自动退回 default:chat-a
+    repl2 = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
+    try:
+        if not repl2.wait_for("deep:chat-b(high)", 15):
+            record(name, "FAIL", f"重启后未持久保持 deep:chat-b(high)；尾部：{repl2.buffer[-500:]!r}")
+            return
+        repl2.buffer = ""
+        repl2.send("/model list deep\r")
+        if not repl2.wait_for("清空此表", 10):
+            record(name, "FAIL", f"重启后 /model list deep 未显示清空此表；尾部：{repl2.buffer[-500:]!r}")
+            return
+        repl2.buffer = ""
+        # 菜单项：0=[主] beta/chat-b, 1=＋ 添加模型, 2=清空此表
+        repl2.send("\x1b[B\x1b[B\r")
+        if not repl2.wait_for("已自动退回 default 表", 10):
+            record(name, "FAIL", f"清空在用 deep 未提示自动退回 default；尾部：{repl2.buffer[-500:]!r}")
+            return
+        time.sleep(0.2)
+        repl2.send("\x1b")  # 返回主 REPL，核对状态条已回到 default:chat-a
+        if not repl2.wait_for("default:chat-a", 10):
+            record(name, "FAIL", f"清空在用 deep 后状态条未回到 default:chat-a；尾部：{repl2.buffer[-500:]!r}")
+            return
+        record(
+            name,
+            "PASS",
+            "/provide 标嵌入与维度、/model list 交互编表、/model deep 切换跨重启、清空在用 deep 安全退回全通",
+        )
+    finally:
+        repl2.close()

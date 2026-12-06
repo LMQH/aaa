@@ -11,7 +11,14 @@ from typing import Dict, List, Optional
 import questionary
 
 from ...config.loader import CONFIG_VERSION, SECRET_FILE, probe_models, save_config
-from ...model.provider import API_CLASSES, DEFAULT_API, PRESETS, ProviderPreset
+from ...model.provider import (
+    API_CLASSES,
+    DEFAULT_API,
+    MODEL_KIND_CHAT,
+    MODEL_KIND_EMBEDDING,
+    PRESETS,
+    ProviderPreset,
+)
 from .. import picker
 from ..ui import UI_STYLE
 from .shared import _ask_menu
@@ -34,10 +41,19 @@ API_LABELS = {
 CUSTOM_PLATFORM = "custom"  # 「平台」菜单的自定义哨兵；None 表示取消。
 
 
-def configure(existing: Optional[Dict], settings) -> Optional[Dict]:
-    """渠道编辑器：选择或新增一个渠道，改完写回 secret.yaml。
+_EMBED_NAME_HINTS = ("embed", "bge-", "bge_", "m3e", "text-embedding")
 
-    返回新配置；用户中途取消时返回 None，不改动已有文件。
+
+def _looks_like_embedding(model_id: str) -> bool:
+    lowered = (model_id or "").lower()
+    return any(token in lowered for token in _EMBED_NAME_HINTS)
+
+
+def configure(existing: Optional[Dict], settings, *, persist: bool = True) -> Optional[Dict]:
+    """渠道编辑器：选择、编辑或删除一个渠道。
+
+    `persist=True`（首次启动向导）直接写回 secret.yaml；
+    `persist=False`（运行中 `/provide`）由调用方先试构再原子写盘，失败不改动现有配置。
     """
     base = copy.deepcopy(existing) if existing else {}
     providers: Dict[str, Dict] = base.get("providers") or {}
@@ -61,14 +77,31 @@ def configure(existing: Optional[Dict], settings) -> Optional[Dict]:
         if not provider_id:
             return None
         raw = {}
-
-    channel = _edit_channel(provider_id, raw, settings, preset=preset, theme=theme)
-    if channel is None:
-        return None
-    providers[provider_id] = channel
+        channel = _edit_channel(provider_id, raw, settings, preset=preset, theme=theme)
+        if channel is None:
+            return None
+        providers[provider_id] = channel
+    else:
+        action = _choose_existing_action(provider_id, len(providers) > 1, theme)
+        if action is None:
+            return None
+        if action == "delete":
+            providers.pop(provider_id, None)
+        elif action == "kinds":
+            updated_models = _edit_model_kinds(raw.get("models") or [], theme)
+            if updated_models is None:
+                return None
+            raw["models"] = updated_models
+            providers[provider_id] = raw
+        else:
+            channel = _edit_channel(provider_id, raw, settings, preset=None, theme=theme)
+            if channel is None:
+                return None
+            providers[provider_id] = channel
 
     default = _default_choice(providers, base.get("default"), theme)
     if default is None:
+        print("没有可用的 chat 模型，配置未保存。")
         return None
 
     config = {
@@ -77,9 +110,71 @@ def configure(existing: Optional[Dict], settings) -> Optional[Dict]:
         "enabled_models": [item for item in (base.get("enabled_models") or []) if isinstance(item, str)],
         "providers": providers,
     }
-    save_config(config)
-    print(f"已保存 {SECRET_FILE}")
+    if persist:
+        save_config(config)
+        print(f"已保存 {SECRET_FILE}")
     return config
+
+
+def _choose_existing_action(provider_id: str, can_delete: bool, theme: str) -> Optional[str]:
+    items = [
+        picker.Item("edit", "编辑渠道连接与模型列表"),
+        picker.Item("kinds", "设置模型种类与维度（chat / embedding）"),
+    ]
+    if can_delete:
+        items.append(picker.Item("delete", f"删除渠道 {provider_id}"))
+    picked = picker.choose(f"操作渠道 {provider_id}", items, theme=theme)
+    return None if _picked(picked) else str(picked)
+
+
+def _edit_model_kinds(models: List[Dict], theme: str) -> Optional[List[Dict]]:
+    updated = [dict(item) for item in models]
+    while True:
+        items = []
+        for idx, item in enumerate(updated):
+            kind = item.get("kind") or MODEL_KIND_CHAT
+            dim = f" dim={item['dimensions']}" if kind == MODEL_KIND_EMBEDDING and item.get("dimensions") else ""
+            items.append(picker.Item(idx, f"{item['id']}  [{kind}{dim}]"))
+        items.append(picker.Item("done", "完成并保存"))
+        picked = picker.choose("设置模型种类与维度", items, subtitle="Enter 修改 · Esc 取消", theme=theme)
+        if _picked(picked):
+            return None
+        if picked == "done":
+            return updated
+        idx = int(picked)
+        entry = updated[idx]
+        cur_kind = entry.get("kind") or MODEL_KIND_CHAT
+        new_kind = picker.choose(
+            f"{entry['id']} 的模型种类",
+            [
+                picker.Item(MODEL_KIND_CHAT, "chat（对话模型）"),
+                picker.Item(MODEL_KIND_EMBEDDING, "embedding（向量嵌入模型）"),
+            ],
+            default=cur_kind,
+            theme=theme,
+        )
+        if _picked(new_kind):
+            continue
+        if new_kind == MODEL_KIND_EMBEDDING:
+            dim_raw = picker.ask_text(
+                f"{entry['id']} 的嵌入维度（正整数，如 512 / 1024 / 1536）",
+                default=str(entry.get("dimensions") or ""),
+                theme=theme,
+            )
+            if _picked(dim_raw):
+                continue
+            dim_text = (dim_raw or "").strip()
+            if dim_text:
+                if not dim_text.isdigit() or int(dim_text) <= 0:
+                    print("维度必须是正整数。")
+                    continue
+                entry["dimensions"] = int(dim_text)
+            else:
+                entry.pop("dimensions", None)
+            entry["kind"] = MODEL_KIND_EMBEDDING
+        else:
+            entry.pop("kind", None)
+            entry.pop("dimensions", None)
 
 
 def _picked(value) -> bool:
@@ -218,6 +313,40 @@ def _edit_channel(
     models: List[Dict] = []
     for model in chosen:
         old = previous.get(model) or {}
+        entry = dict(old)
+        entry["id"] = model
+        is_embed = (old.get("kind") == MODEL_KIND_EMBEDDING) or _looks_like_embedding(model)
+        if is_embed:
+            picked_kind = picker.choose(
+                f"{model} 的模型种类",
+                [
+                    picker.Item(MODEL_KIND_EMBEDDING, "embedding（向量嵌入模型）"),
+                    picker.Item(MODEL_KIND_CHAT, "chat（对话模型）"),
+                ],
+                default=MODEL_KIND_EMBEDDING,
+                theme=theme,
+            )
+            if _picked(picked_kind):
+                return None
+            if picked_kind == MODEL_KIND_EMBEDDING:
+                dim_raw = picker.ask_text(
+                    f"{model} 的嵌入维度（正整数，如 512 / 1024 / 1536）",
+                    default=str(old.get("dimensions") or ""),
+                    theme=theme,
+                )
+                if _picked(dim_raw):
+                    return None
+                entry["kind"] = MODEL_KIND_EMBEDDING
+                entry["context_window"] = 0
+                dim_text = (dim_raw or "").strip()
+                if dim_text.isdigit() and int(dim_text) > 0:
+                    entry["dimensions"] = int(dim_text)
+                else:
+                    entry.pop("dimensions", None)
+                models.append(entry)
+                continue
+        entry.pop("kind", None)
+        entry.pop("dimensions", None)
         default = str(
             old.get("context_window")
             or detected.get(model)
@@ -228,8 +357,6 @@ def _edit_channel(
         )
         if _picked(answer):
             return None
-        entry = dict(old)
-        entry["id"] = model
         entry["context_window"] = (
             int(answer) if answer and answer.isdigit() else int(default)
         )
@@ -249,6 +376,7 @@ def _default_choice(providers: Dict[str, Dict], current, theme: str) -> Optional
         f"{pid}/{item['id']}"
         for pid, raw in providers.items()
         for item in raw.get("models") or []
+        if (item.get("kind") or MODEL_KIND_CHAT) == MODEL_KIND_CHAT
     ]
     if not references:
         return None

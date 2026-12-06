@@ -47,7 +47,7 @@ class Limits:
 @dataclass(frozen=True)
 class EmbeddingSettings:
     enable: bool = True
-    provider: str = "local"                  # local（GGUF 下载 + llama.cpp 本地推理）| api（OpenAI 兼容 embeddings）
+    provider: str = "local"                  # local（本地 GGUF）| host（跟随宿主 memory_embed 角色）| api（独立 OpenAI 兼容端点）
     model: str = "bge-small-zh-v1.5"         # BGE 系列：bge-small-zh-v1.5、bge-m3、bge-large-zh-v1.5……
     endpoint: str = "https://hf-mirror.com"  # HuggingFace 镜像；置空则直连 huggingface.co
     model_path: str = ""                     # 本地 GGUF 路径；设置后跳过下载
@@ -129,8 +129,8 @@ def _embedding(raw: Any) -> EmbeddingSettings:
         return EmbeddingSettings()
     base = EmbeddingSettings()
     provider = _text(raw, "provider", base.provider)
-    if provider not in ("local", "api"):
-        logger.warning("miniviking 配置 embedding.provider 只能是 local 或 api，使用默认值 local")
+    if provider not in ("local", "host", "api"):
+        logger.warning("miniviking 配置 embedding.provider 只能是 local、host 或 api，使用默认值 local")
         provider = "local"
     return EmbeddingSettings(
         enable=_bool(raw, "enable", base.enable),

@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Optional, Sequence
 
-from aaa.memory.protocol import MemoryEntry, MemoryIdentity, MemoryTool
+from aaa.memory.protocol import HostModels, MemoryEntry, MemoryIdentity, MemoryTool
 
 from . import config as config_module
 from .config import Config
@@ -79,6 +79,7 @@ class Engine:
     def __init__(
         self, data_dir: Path, *, client: Optional[ChatClient] = None,
         embedder: Optional[Embedder] = None, config: Optional[Config] = None,
+        host_models: Optional[HostModels] = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -87,11 +88,13 @@ class Engine:
         self.index = Index(self.data_dir / "state.sqlite3")
         if self.index.is_empty():
             self.index.reindex(self._tagged_nodes())
-        self.client = client if client is not None else build_client(self.config.llm)
+        host_chat = host_models.chat if host_models is not None else None
+        host_embed = host_models.embed if host_models is not None else None
+        self.client = client if client is not None else build_client(self.config.llm, host_chat=host_chat)
         if self.client is None:
             logger.warning("miniviking 未配置可用模型，蒸馏退化为机械摘要")
         self.embedder = embedder if embedder is not None else build_embedder(
-            self.config.embedding, self.data_dir,
+            self.config.embedding, self.data_dir, host_embed=host_embed,
         )
         if self.embedder is not None:
             try:
@@ -206,7 +209,7 @@ class Engine:
         add("limits", "list_limit", "int", c.limits.list_limit, "列出节点的条数上限", minimum=1, maximum=1_000)
         add("limits", "close_timeout", "float", c.limits.close_timeout, "close 等待上限（秒）", minimum=0.5, maximum=4.0)
         add("embedding", "enable", "bool", c.embedding.enable, "启用语义向量检索；关闭则退化为关键词")
-        add("embedding", "provider", "str", c.embedding.provider, "local（GGUF 本地推理）或 api（OpenAI 兼容）", choices=("local", "api"))
+        add("embedding", "provider", "str", c.embedding.provider, "local（本地 GGUF）、host（跟随宿主 memory_embed 角色）或 api（独立端点）", choices=("local", "host", "api"))
         add("embedding", "model", "str", c.embedding.model, "BGE 模型名（GGUF 仓库名随之推导）")
         add("embedding", "endpoint", "str", c.embedding.endpoint, "权重下载镜像；置空直连 huggingface.co")
         add("embedding", "model_path", "str", c.embedding.model_path, "本地 GGUF 路径；设置后跳过下载")

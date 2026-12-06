@@ -172,7 +172,7 @@ class ModelsCommandTests(unittest.TestCase):
     def test_unknown_argument_prints_usage(self):
         with mock.patch("builtins.print") as printed:
             models_cmd._models_command(self._state(), "whatever")
-        self.assertIn("/models refresh", str(printed.call_args_list[0]))
+        self.assertIn("/model refresh", str(printed.call_args_list[0]))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 import questionary
 from agno.agent import Agent
@@ -583,6 +583,31 @@ def approve_requirements(
     return aborted
 
 
+def _build_run_metadata(
+    channel: str = "",
+    attribution: Optional[Dict[str, Any]] = None,
+    *,
+    delegation_delivery: bool = False,
+    background_wake: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """统一构造正常轮次与 `/edit`、`/redo` 共用的渠道归因 metadata。"""
+    metadata: Dict[str, Any] = {}
+    if isinstance(attribution, dict):
+        if attribution.get("channel"):
+            metadata["channel"] = attribution["channel"]
+        if isinstance(attribution.get("role_channels"), dict):
+            metadata["role_channels"] = dict(attribution["role_channels"])
+        if isinstance(attribution.get("model_channels"), dict):
+            metadata["model_channels"] = dict(attribution["model_channels"])
+    if "channel" not in metadata and channel:
+        metadata["channel"] = channel
+    if delegation_delivery:
+        metadata["aaa_delegation_delivery"] = True
+    if background_wake:
+        metadata["aaa_background_wake"] = True
+    return metadata or None
+
+
 def stream_run(
     agent: Agent,
     text: str,
@@ -594,6 +619,7 @@ def stream_run(
     judge_mode=None,
     confirm_detail: bool = False,
     channel: str = "",
+    attribution: Optional[Dict[str, Any]] = None,
     handle: Optional[Dict] = None,
     images: Optional[List] = None,
     memory: Optional[MemoryHost] = None,
@@ -607,15 +633,15 @@ def stream_run(
     """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。"""
     render = emitter or HumanEmitter()
     approved = approved if approved is not None else set()
-    metadata = {"channel": channel} if channel else {}
     context = {}
     if delegation_results:
         safe_results = json.dumps(delegation_results, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
         context = {"dependencies": {"aaa_delegation_results": safe_results}, "add_dependencies_to_context": True}
-        metadata["aaa_delegation_delivery"] = True
-    if background_wake:
-        metadata["aaa_background_wake"] = True
-    metadata = metadata or None
+    metadata = _build_run_metadata(
+        channel, attribution,
+        delegation_delivery=bool(delegation_results),
+        background_wake=background_wake,
+    )
     if memory is not None:
         user_id = user_id or memory.user_id
     return _drain(
@@ -667,6 +693,7 @@ def stream_continue(
     judge_mode=None,
     confirm_detail: bool = False,
     channel: str = "",
+    attribution: Optional[Dict[str, Any]] = None,
     handle: Optional[Dict] = None,
     memory: Optional[MemoryHost] = None,
     tool_allows: Optional[Set[str]] = None,
@@ -683,7 +710,7 @@ def stream_continue(
     approved = approved if approved is not None else set()
     if memory is not None:
         user_id = user_id or memory.user_id
-    metadata = {"channel": channel} if channel else None
+    metadata = _build_run_metadata(channel, attribution)
     continue_from = _edit_boundary(agent, run_id) if fork and input else None
     return _drain(
         agent,

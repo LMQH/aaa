@@ -2,7 +2,7 @@
 
 import logging
 from pathlib import Path
-from typing import Any, List, Optional, Protocol, Sequence, Set
+from typing import Any, Callable, List, Optional, Protocol, Sequence, Set, Union
 
 from agno.agent import Agent
 from agno.compaction import Compaction
@@ -25,6 +25,7 @@ from ..extensions.loader import ExtensionRegistry, tool_guard
 from ..memory import MemoryEngineError
 from ..memory.host import ActiveMemory, MemoryHost
 from ..model.catalog import Catalog, ModelRef, vision_of, window_of
+from ..model.governance import THINKING_DEFAULT, ModelGovernance, TableEntry
 from ..plugins import PackSkills
 from ..sandbox import Sandbox, default_sandbox
 from ..tools.assemble import build_tools, tool_names
@@ -265,6 +266,13 @@ def _memory_options(
     return options
 
 
+def _build_entry(catalog, entry: TableEntry) -> Model:
+    builder = getattr(catalog, "build_entry", None)
+    if callable(builder):
+        return builder(entry)
+    return catalog.build(entry.provider, entry.model_id)
+
+
 def build_agent(
     catalog: Catalog,
     provider: str,
@@ -285,6 +293,11 @@ def build_agent(
     approval: str = APPROVAL_ON_REQUEST,
     collaboration_mode: str = "default",
     collaboration_prompt: str = "",
+    thinking: str = THINKING_DEFAULT,
+    fallback_entries: Sequence[TableEntry] = (),
+    memory_entry: Optional[TableEntry] = None,
+    governance: Optional[Union[ModelGovernance, Callable[[], ModelGovernance]]] = None,
+    secret_default_ref: Optional[ModelRef] = None,
 ) -> Agent:
     """构造 Agent 实例：Provider + Tools + 会话持久化 + 原生压缩 + 记忆。
 
@@ -293,7 +306,8 @@ def build_agent(
     """
     model = catalog.require(provider, model_id)[1]
 
-    fallback_models = catalog.fallbacks(provider, model_id)
+    main_entry = TableEntry(provider, model_id, thinking)
+    fallback_models = [_build_entry(catalog, entry) for entry in fallback_entries]
     compaction = Compaction(
         compact_at_tokens=compact_threshold(window_of(catalog, provider, model_id, model), settings),
         uncompacted_runs=history_runs(settings),
@@ -321,10 +335,17 @@ def build_agent(
             background_runner=background_delegation,
             parent_policy=policy,
             sandbox_available=sandbox_ok,
+            governance=governance,
+            secret_default_ref=secret_default_ref,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
 
-    model_instance = catalog.build(provider, model_id)
+    model_instance = _build_entry(catalog, main_entry)
+    memory_model_instance = (
+        _build_entry(catalog, memory_entry)
+        if memory == "builtin" and memory_entry is not None
+        else model_instance
+    )
     db = _session_db()
     instructions = system_instructions(
         mode, all_tools, memory, knowledge,
@@ -340,7 +361,7 @@ def build_agent(
     )
     if blocks_text:
         instructions = f"{instructions}\n\n{blocks_text}"
-    memory_options = _memory_options(memory, settings, model_instance, db, instructions)
+    memory_options = _memory_options(memory, settings, memory_model_instance, db, instructions)
     extension_hooks = _extension_hooks(extensions, collaboration_mode=collaboration_mode)
     if extension_hooks["pre_hooks"]:
         memory_options["pre_hooks"] = memory_options.get("pre_hooks", []) + extension_hooks["pre_hooks"]

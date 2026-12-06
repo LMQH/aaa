@@ -13,8 +13,18 @@ from . import usage_stats
 from .picker import _label_segments, _score
 from .ui import COMMANDS, ICONS
 
-# /model 之后的固定参数。
-MODEL_ARGUMENTS = [("next", "切换到下一个"), ("prev", "切换到上一个")]
+# /model 之后的固定参数（档位表与子命令优先）。
+MODEL_ARGUMENTS = [
+    ("fast", "切换到 fast 档位表"),
+    ("default", "切换到 default 档位表"),
+    ("deep", "切换到 deep 档位表"),
+    ("list", "管理第 2 层模型清单表"),
+    ("roles", "管理第 3 层模型角色绑定"),
+    ("info", "查看当前模型能力与来源"),
+    ("refresh", "从 models.dev 更新能力字典"),
+    ("next", "切换到下一个"),
+    ("prev", "切换到上一个"),
+]
 
 
 def _prefix_completion(value: str, prefix: str, meta: str, *, command: bool = False) -> Completion:
@@ -24,9 +34,6 @@ def _prefix_completion(value: str, prefix: str, meta: str, *, command: bool = Fa
     fragments = [("class:completion.match" if style == "class:picker.match" else style, text)
                  for style, text in fragments]
     return Completion(value, start_position=-len(prefix), display=FormattedText(fragments), display_meta=meta)
-
-# /models 之后的子命令补全。
-MODELS_ARGUMENTS = [("refresh", "从 models.dev 更新能力字典")]
 
 # /memory 之后的子命令与引擎 id 补全。
 MEMORY_ARGUMENTS = [("engine", "切换记忆引擎"), ("config", "引擎配置"), ("embedding", "嵌入增强（安装/状态）")]
@@ -108,13 +115,6 @@ class SlashCompleter(Completer):
             for value in APPROVAL_POLICIES:
                 if _score(value, prefix.lower()) is not None:
                     yield _prefix_completion(value, prefix, "交互偏好")
-            return
-
-        if text.startswith("/models "):
-            prefix = text[len("/models "):]
-            for value, description in MODELS_ARGUMENTS:
-                if _score(value, prefix.lower()) is not None:
-                    yield _prefix_completion(value, prefix, description, command=True)
             return
 
         if text.startswith("/model "):

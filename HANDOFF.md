@@ -89,7 +89,7 @@
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 的真实渠道验收；压缩与归档检索已在 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准，未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：三处均已用 `scripts/terminal-probe.py` 实测。iTerm2：Shift+Enter `ESC[27;2;13~`、Alt+Enter `ESC[27;3;13~`、Ctrl+Enter `ESC[27;5;13~`、Shift+Tab `ESC[Z`，四者互不混淆，owner 另用物理按键确认换行生效。Terminal.app：不支持扩展键——Shift+Enter 与 Enter 同为 CR、Alt+Enter 为 `ESC`+CR、Ctrl+Enter 无任何字节（被终端吞掉），全程无 CSI u / modifyOtherKeys 序列；外部依据为 fsck.com 终端键盘协议综述（2026-02）与仓库两处笔记，反证源 terminfo.dev（2026-10）同页正文与表格自相矛盾，不采信。另在真实 Terminal.app 窗口里读过未改动的环境（2026-11-25）：`TERM_PROGRAM=Apple_Terminal`、`TERM=xterm-256color`、`COLORTERM=truecolor`，`supports_modified_keys()` 判为 False，白名单依据的环境变量名属实。本机 tmux 3.6a（2026-11-25，脚本模拟外层终端向 tmux 客户端写入 `ESC[27;2;13~`）：默认配置下窗格内只收到裸 `CR`；加上 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` 后原样透传。Omarchy 主机（`thinkbook-omarchy`，tmux 3.8，owner 授权的只读检查）：`~/.config/tmux/tmux.conf` 已设 `extended-keys on` 与 `extended-keys-format csi-u`，外层特性只登记 `xterm-kitty:extkeys`；脚本模拟外层 iTerm2 向 tmux 写入 `ESC[27;2;13~` 或 `ESC[13;2u`，窗格内均收到 `ESC[13;2u`，`cli/key_input.py` 认该形式，兼容。外层为 `xterm-kitty` 时 tmux 起不来（远端没有该 terminfo），只影响从 Mac 以 `TERM=xterm-kitty` ssh 过去的场景。代码事实是 `supports_modified_keys` 用白名单（iTerm2/WezTerm/vscode/ghostty/Windows Terminal/tmux），不含 `Apple_Terminal`。aaa 现在在 tmux 内且未开启 `extended-keys` 时启动会提示怎么修（`key_input.tmux_extended_keys_hint`）。已知限制（只说明、不修）：经 ssh 直连远端时终端类型不随 ssh 传递，Shift+Enter 不可用，见 `docs/commands.md`。未覆盖：WezTerm、ghostty、VS Code、Warp、Windows Terminal 本机未安装（或需 Windows）；「iTerm2 + 本机 tmux」未在真机合测。
-- **发布**：发版门已就绪（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release）；尚未发版，`release.py tag` 的完整成功路径未跑（会创建真实 tag），早期检查与 pre-push 兜底已验证。PyPI/testPyPI 通道未实现；发行名待定——`aaa` 在 PyPI 与 testPyPI 均已被占，候选 `amaterasu-agno-agent` 两边可用，owner 未拍板。
+- **发布**：发版门已就绪（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release）；尚未发版，`release.py tag` 的完整成功路径未跑（会创建真实 tag），早期检查与 pre-push 兜底已验证。发行名已拍板为 `amaterasu-agno-agent`（命令名 `aaa`）；`v0.1.0` 采用 GitHub Release 草稿产物 + 本机 `uv publish`（先 `testPyPI` 彩排、通过后直接发正式 `PyPI`），CI OIDC 自动发布留待后续批次。
 - **平台**：Windows 已修复并在 GitHub 的 Windows 机器上实测通过（2026-11-25，见「Windows 实测」节）：启动、中文输出、文件与命令工具、后台任务、假模型对话、打包均正常；单测 486 项全过（跳过 15 项均为平台性限制：扩展键开关只在 POSIX 终端、`/bin/echo` 参数传递、shell 假渲染器、符号链接需权限）。界面符号与图标全平台统一，不再回退 ASCII。剩余项见「下一步」。
 
 ## 下一步（既有欠账）
@@ -115,7 +115,7 @@
 1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grill-me、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
-4. 设计对齐产品的语义：产品语义先行，架构与模块 `DESIGN.md` 按产品语义逐条复核对齐，范围待拆。
+4. 设计对齐产品的语义：产品战略已定稿（纯工程语义），见 [`docs/product-design.md`](docs/product-design.md)（确立「三层叙事隔离」、三步演进路线与 `v0.1.0` 首发 6 条硬门禁：以「四层模型治理与思考强度」为 `v0.1.0` 末条功能线，收口后全面功能冻结，经 GitHub Release + 本机 `testPyPI` 彩排后直接发布正式 `PyPI`；`miniviking` 保留随包构建、默认关闭不纳入首版主推与必测）；可选前置 Router 技术层单列设计与进度记录 [`docs/router-design.md`](docs/router-design.md)（留待第二阶段）。待 `v0.1.0` 发版收口后，再逐条复核对齐架构与模块 `DESIGN.md`。
 
 ## 异步委派验证
 
@@ -144,6 +144,27 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 四层模型治理与思考强度（2026-12-07，含审查返工复验）
+
+- 日期与环境：2026-12-07，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型、隔离临时 HOME/SQLite 与真实 PTY 终端，不联网。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src tests`
+  2. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest test_model_governance test_knowledge test_memory_engine test_miniviking test_channels_presets test_model_capabilities test_cli_menu test_cli_render test_cli_run_lifecycle test_agent_build`
+  3. `PYTHONPATH=src:tests .venv/bin/python -c "from pty_cases import model_governance_case; res=[]; model_governance_case(lambda n,s,d: res.append((n,s,d))); print(res); assert res and res[0][1] == 'PASS', res"`
+  4. 首轮落地后曾跑 `./tests/run.sh`（774 项，零新增失败，保留基线既有 2 项 `test_delegation.py::test_print_json_*` 错误与 1 项 Windows 跳过）；本轮局部返工按审查建议做上述定向复验（含 `test_delegation` 之外全部受影响模块 227 项 + PTY 全链路），未重跑全套。
+- 预期依据：`docs/plans/model-slots-spec.md`（第 3 版已批准规格）、`docs/model-governance-design.md` 及审查返工清单。
+- 结果：
+  - `ruff check src tests`：`All checks passed!`（0 告警）。
+  - 定向单测 **227/227 通过**（零 `ResourceWarning`），其中 `test_model_governance`（25 项）额外覆盖：
+    - **P2 计费闭环离线端到端**：真 Agno `Agent(model=failing_primary, fallback_models=[backup], db=SqliteDb)` 经 `stream_run` 触发原生 fallback → 读取原生 SQLite `agno_runs` → `ledger.sync` 核对跨渠道按备用渠道单价精确计费，以及跨渠道同名不同价按「未知不猜」记 `channel=None`/`cost_total=None`；
+    - **委派动态读取治理**：仅改 `subagent` 绑定或清空仅供委派用的 `deep` 表，无需重建主 Agent，下一次 `list_delegations`/`register_delegation` 立即生效；
+    - **知识库索引无歧义隔离**：`test_knowledge` 验证渠道 `a-b`+模型 `c` vs 渠道 `a`+模型 `b-c` 与 `a/b` vs `a:b` 同维度下目录绝对隔离；
+    - **写盘失败回滚**：单文件（`/model`、`/model list`/`roles`）先写盘后改内存，写盘失败零内存污染；双文件（`/provide` 删渠道触发 `deep` 回退）第二步写 `config.toml` 失败自动回滚 `secret.yaml`，回滚也失败明确抛 `PartialConfigSaveError`；
+    - **空 `deep` JSON 错误事件**：从 `app.main(["--mode", "json", "--model", "deep", "hello"])` 入口验证 stdout 产出结构化 `{"type": "error", "error_type": "ModelTargetUnavailableError", ...}` 事件且退出码为 `2`。
+  - PTY 主路径 `P5.1 四层模型治理与 /provide + /model 交互（PTY）`：`PASS`（初始不预写模型表，实测 `/provide` 标嵌入模型与维度 `1024` → `/model list embedding` 添加嵌入模型 → `/model list deep` 添加 `beta/chat-b(high)` → `/model list show`/`roles show`/`info` → `/model deep` 持久化跨重启保持 `deep:chat-b(high)` → `/model list deep` 清空在用 `deep` 自动退回 `default:chat-a`）。
+- 证据位置：`tests/test_model_governance.py`、`tests/test_knowledge.py`、`tests/pty_cases.py:model_governance_case`、`docs/model-governance-design.md`、`docs/plans/model-slots-spec.md`。
+- 未覆盖风险：P4 思考档位标注的「已验证载荷」仅代表 Agno `get_request_params()` 产出的客户端请求体已核对，**未做真实远端厂商端点 200/400 实网验收**；`/provide` 交互式删除渠道路径与 `miniviking` 真机本地 GGUF 加载未单独录 PTY；Windows 真机未测；全量 `./tests/run.sh` 仅在首轮运行（零新增失败，非全绿——保留基线既有 2 项 `test_delegation.py::test_print_json_*` 报错与 1 项 Windows 跳过）。
 
 ### 协作模式与显式技能调用（2026-12-06）
 

@@ -123,18 +123,45 @@ EXIT_USAGE = 2
 EXIT_CANCELLED = 130
 
 
+def _parse_cli_model_arg(catalog, raw: str):
+    """解析 `--model <ref>[:<thinking>]`：先完整匹配模型 id，防止含冒号模型名（如 qwen3:32b）被误切。"""
+    from ..model.governance import THINKING_DEFAULT, THINKING_LEVELS
+    from ..model.provider import MODEL_KIND_CHAT
+
+    text = (raw or "").strip()
+    direct = catalog.resolve(text, kind=MODEL_KIND_CHAT)
+    if isinstance(direct, (Resolved, Ambiguous)):
+        return direct, THINKING_DEFAULT
+    if ":" in text:
+        head, suffix = text.rsplit(":", 1)
+        if suffix in THINKING_LEVELS:
+            return catalog.resolve(head, kind=MODEL_KIND_CHAT), suffix
+    return direct, THINKING_DEFAULT
+
+
 def apply_options(state: AppState, options: Options) -> None:
-    """把启动参数落到状态上：模型、权限模式、续接的会话。"""
+    """把启动参数落到状态上：模型（单次进程覆盖不写盘）、权限模式、续接的会话。"""
+    from ..model.governance import CHAT_TABLES, ModelTargetUnavailableError
+
     changed = False
     if options.model:
-        result = state.catalog.resolve(options.model)
-        if isinstance(result, Ambiguous):
-            names = "、".join(ref.display for ref in result.candidates)
-            _fail(f"模型引用有歧义：{options.model} 命中 {names}，请加渠道前缀。")
-        if not isinstance(result, Resolved):
-            _fail(f"没有匹配的模型：{options.model}")
-        state.provider, state.model_id = result.ref.provider, result.ref.model_id
-        changed = True
+        arg = options.model.strip()
+        if arg.lower() in CHAT_TABLES:
+            try:
+                state.set_model_table(arg.lower(), persist=False)
+            except (ModelTargetUnavailableError, ValueError) as exc:
+                _fail(str(exc), options, type(exc).__name__)
+        else:
+            result, thinking = _parse_cli_model_arg(state.catalog, arg)
+            if isinstance(result, Ambiguous):
+                names = "、".join(ref.display for ref in result.candidates)
+                _fail(f"模型引用有歧义：{options.model} 命中 {names}，请加渠道前缀。", options)
+            if not isinstance(result, Resolved):
+                _fail(f"没有匹配的 chat 模型：{options.model}", options)
+            try:
+                state.set_model(result.ref.provider, result.ref.model_id, persist=False, thinking=thinking)
+            except (ModelTargetUnavailableError, ValueError) as exc:
+                _fail(str(exc), options, type(exc).__name__)
     if options.permission and options.permission != state.mode:
         state.mode = options.permission
         changed = True
@@ -144,17 +171,17 @@ def apply_options(state: AppState, options: Options) -> None:
         try:
             state.rebuild_runnable()
         except ValueError as exc:
-            _fail(str(exc))
+            _fail(str(exc), options, type(exc).__name__)
 
     if options.continue_session:
         session = latest_session_for_cwd(state.runnable, str(Path.cwd()), state.settings)
         if session is None:
-            _fail(f"当前目录没有可续聊的 Agent 会话：{Path.cwd()}")
+            _fail(f"当前目录没有可续聊的 Agent 会话：{Path.cwd()}", options)
         state.select_session(session)
     elif options.resume:
         session = find_session(state.runnable, options.resume, state.settings)
         if session is None:
-            _fail(f"没有匹配的会话：{options.resume}")
+            _fail(f"没有匹配的会话：{options.resume}", options)
         state.select_session(session)
 
 
@@ -172,7 +199,14 @@ def _judge_scope(state: AppState) -> tuple:
     return base, mode, approval, sandbox_available, sandbox_policy(mode, base)
 
 
-def _fail(message: str) -> None:
+def _fail(
+    message: str,
+    options: Optional[Options] = None,
+    error_type: Optional[str] = "ConfigError",
+    error_id: Optional[str] = None,
+) -> None:
+    if options is not None:
+        _emit_startup_error(options, message, error_type, error_id)
     print(message, file=sys.stderr)
     raise SystemExit(EXIT_USAGE)
 
@@ -346,11 +380,12 @@ def run_once(
     judge_base, judge_mode, _, sandbox_available, policy_obj = _judge_scope(state)
 
     def run_turn(text, *, files=None, results=None):
+        attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
         return stream_run(
             state.runnable, text, state.session_id, state.approved, emitter,
             user_id=_user_id(state), judge_base=judge_base, judge_mode=judge_mode,
             confirm_detail=bool(state.settings.get("cli.confirm_detail")),
-            channel=state.provider, images=files,
+            channel=state.provider, attribution=attribution, images=files,
             memory=state.memory if isinstance(state.memory, MemoryHost) else None,
             tool_allows=getattr(state, "tool_allows", None),
             delegation_results=results, background_wake=results is not None,
@@ -612,10 +647,15 @@ def _run_application(
             mode_label += " · 无沙箱降级"
         if getattr(state, "approval", APPROVAL_ON_REQUEST) != APPROVAL_ON_REQUEST:
             mode_label += f" · {state.approval}"
+        model_text = (
+            state.status_model_label()
+            if hasattr(state, "status_model_label")
+            else f"{model.id} ({channel.name or channel.id})"
+        )
         return FormattedText(editor_status(
             width,
             logo=str(settings.get("ui.logo") or "α"),
-            model=f"{model.id} ({channel.name or channel.id})",
+            model=model_text,
             cwd=ellipsize(cwd, int(settings.get("ui.toolbar_width"))),
             git=hud["git"],
             cost=hud["cost"],
@@ -1291,13 +1331,14 @@ def _run_application(
             judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
             confirm_detail = bool(state.settings.get("cli.confirm_detail"))
             channel = state.provider
+            attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
 
             def worker(emitter, handle):
                 remember_session(str(Path.cwd()), session_id)
                 summary = stream_run(
                     agent, text, session_id, state.approved, emitter=emitter,
                     user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
-                    confirm_detail=confirm_detail, channel=channel,
+                    confirm_detail=confirm_detail, channel=channel, attribution=attribution,
                     handle=handle, images=images,
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
@@ -1307,7 +1348,11 @@ def _run_application(
                 )
                 if (not background_wake and not summary.get("error") and not summary.get("cancelled")
                         and not handle["cancel_requested"]):
-                    selected_channel, model = state.selection()
+                    if hasattr(state, "resolved_tiny_target"):
+                        tiny = state.resolved_tiny_target().primary
+                        selected_channel, model = state.catalog.require(tiny.provider, tiny.model_id)
+                    else:
+                        selected_channel, model = state.selection()
                     ensure_session_name(
                         agent, selected_channel, model, session_id, text, named,
                         GLYPH["title"], state.settings,
@@ -1322,6 +1367,7 @@ def _run_application(
             user_id = _user_id(state)
             judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
             confirm_detail = bool(state.settings.get("cli.confirm_detail"))
+            attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
 
             def worker(emitter, handle):
                 return stream_continue(
@@ -1330,6 +1376,7 @@ def _run_application(
                     regenerate=kwargs.get("regenerate", False), approved=state.approved,
                     emitter=emitter, user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
                     confirm_detail=confirm_detail, handle=handle, channel=state.provider,
+                    attribution=attribution,
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
                     approval=approval, sandbox_available=sandbox_available,

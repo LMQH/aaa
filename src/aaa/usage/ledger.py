@@ -105,7 +105,7 @@ def sync(
 
         added = updated = 0
         for run_id, session_id, status, created_at, updated_at, run_data in pending:
-            channel, events = _events(run_data)
+            events = _events(run_data)
             if not events:
                 continue
             cwd = cwds.get(session_id)
@@ -116,7 +116,7 @@ def sync(
                  cache_read, cache_write, reasoning,
                  _cost(price, channel, model_id, created_at,
                        input_tokens, output_tokens, cache_read, cache_write))
-                for model_type, model_id, input_tokens, output_tokens, cache_read, cache_write, reasoning in events
+                for model_type, channel, model_id, input_tokens, output_tokens, cache_read, cache_write, reasoning in events
             ])
             if run_id in known:
                 updated += 1
@@ -168,12 +168,48 @@ def _cwd_map(source: sqlite3.Connection) -> Dict[str, str]:
     return {session_id: cwd for session_id, cwd in rows}
 
 
-def _events(run_data: Dict) -> Tuple[Optional[str], List[Tuple]]:
-    """一次 run 拆成「渠道 + 每个模型角色一行」；没有用量时返回空列表。"""
+def _resolve_event_channel(
+    metadata: Dict,
+    model_type: str,
+    model_id: str,
+) -> Optional[str]:
+    """按「未知不猜」原则解析单条 metrics 的真实渠道。
+
+    - 非主对话独立角色（如 `memory_model`）优先按 `role_channels[base_type]` 归因；
+    - 主对话（`model` / `model:2` 等）按 `model_channels[model_id]` 归因，若该值显式为
+      `None`（跨渠道同名歧义）或缺失则记 `None`（未定价），绝不回落主渠道猜测；
+    - 未携带新归因字段的旧 run 仍兼容读取单值 `metadata["channel"]`。
+    """
+    role_channels = metadata.get("role_channels")
+    model_channels = metadata.get("model_channels")
+    has_new_attribution = isinstance(role_channels, dict) or isinstance(model_channels, dict)
+    base_type = model_type.split(":", 1)[0]
+
+    if base_type != "model":
+        if isinstance(role_channels, dict) and base_type in role_channels:
+            val = role_channels[base_type]
+            return val if isinstance(val, str) and val else None
+        if has_new_attribution:
+            return None
+        fallback = metadata.get("channel")
+        return fallback if isinstance(fallback, str) and fallback else None
+
+    if isinstance(model_channels, dict):
+        if model_id in model_channels:
+            val = model_channels[model_id]
+            return val if isinstance(val, str) and val else None
+        return None
+
+    fallback = metadata.get("channel")
+    return fallback if isinstance(fallback, str) and fallback else None
+
+
+def _events(run_data: Dict) -> List[Tuple]:
+    """一次 run 拆成「每个模型角色一行（含独立渠道归因）」；没有用量时返回空列表。"""
     if not isinstance(run_data, dict):
-        return None, []
-    metadata = run_data.get("metadata") or {}
-    channel = metadata.get("channel") if isinstance(metadata, dict) else None
+        return []
+    raw_metadata = run_data.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
 
     metrics = run_data.get("metrics") or {}
     details = metrics.get("details") or {}
@@ -185,17 +221,21 @@ def _events(run_data: Dict) -> Tuple[Optional[str], List[Tuple]]:
                 # the first role key unchanged and put additional models in distinct
                 # slots of the existing (run_id, model_type) primary key.
                 slot = str(model_type) if not index else f"{model_type}:{index + 1}"
-                event = _event(slot, str(entry.get("id") or ""), entry)
+                model_id = str(entry.get("id") or "")
+                channel = _resolve_event_channel(metadata, slot, model_id)
+                event = _event(slot, channel, model_id, entry)
                 if event:
                     events.append(event)
     if not events:
-        event = _event("model", str(run_data.get("model") or ""), metrics)
+        model_id = str(run_data.get("model") or "")
+        channel = _resolve_event_channel(metadata, "model", model_id)
+        event = _event("model", channel, model_id, metrics)
         if event:
             events.append(event)
-    return (channel if isinstance(channel, str) else None), events
+    return events
 
 
-def _event(model_type: str, model_id: str, metrics: Dict) -> Optional[Tuple]:
+def _event(model_type: str, channel: Optional[str], model_id: str, metrics: Dict) -> Optional[Tuple]:
     tokens = (
         int(metrics.get("input_tokens") or 0),
         int(metrics.get("output_tokens") or 0),
@@ -204,7 +244,7 @@ def _event(model_type: str, model_id: str, metrics: Dict) -> Optional[Tuple]:
     )
     if not any(tokens) or not model_id:
         return None
-    return (model_type, model_id, *tokens, int(metrics.get("reasoning_tokens") or 0))
+    return (model_type, channel, model_id, *tokens, int(metrics.get("reasoning_tokens") or 0))
 
 
 def _cost(

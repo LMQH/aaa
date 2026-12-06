@@ -17,6 +17,7 @@
 - `knowledge` 只经装配点接入：内置是 Agno `Knowledge`（向量库默认 LanceDB、嵌入走 OpenAI 兼容端点，索引按嵌入模型分目录）；外置由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，同样传给 `Agent(knowledge=…)`。检索工具由 Agno 原生注入，说明块由 `system_instructions` 合成，`add_knowledge_to_context` 关闭——没有轮前自动注入。
 - Agent 只使用应用传入的生效来源：内置保留 Agno 原生 `MemoryManager`（同一 model/db）；外置只借用宿主召回与观察回调，不创建原生 manager；关闭两者都不用。装配不发现、不创建外置引擎。
 - 不启用治理策略；知识库只按 `knowledge.source` 装配，关闭时不构造。`add_history_to_context` 与 `num_history_runs` 负责把同会话历史带进下一轮。
+- 主对话（`main`）、内置记忆（`memory`）与委派（`subagent`）按第 3 层模型角色装配：主 Agent 与委派子 Agent 消费表内显式跨渠道有序 `fallback_models` 与条目思考强度；内置 `MemoryManager` 仅消费 `memory` 角色首位有效主模型；委派工具（`list_delegations`/`register_delegation`/`delegate_task`）每次调用实时读取已生效的模型治理配置（`governance` 可传动态读取器），改绑 `subagent` 或编辑/清空仅供委派用的表无需重建主 Agent 即可在下次委派生效；委派定义接受 `chat` 表名（`fast`/`default`/`deep`）与具体 `chat` 模型，空 `deep` 与 `embedding` 模型显式拒绝。
 - `fallback_models` 为空时传 `None`，不传空列表。
 
 ## 对外接口

@@ -43,7 +43,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `message` | 位置参数，首条消息；非交互模式省略则从 stdin 读 |
 | `-p`、`--print` | 单轮执行，只把助手正文写到 stdout 后退出 |
 | `--mode interactive\|print\|json` | 输出形态；`json` 每行一个事件 |
-| `-m`、`--model <引用>` | 本次运行使用的模型，支持 `渠道/模型` 与裸 id；歧义时报候选 |
+| `-m`、`--model <引用>` | 本次运行使用的 `chat` 档位表（`fast` / `default` / `deep`）或模型（`<渠道>/<模型>[:思考档]`）；歧义时报候选 |
 | `--permission <模式>` | 本次运行的权限模式，取值同 `/mode` |
 | `--approval <档位>` | 本次运行的交互偏好（`hitl` / `on-request` / `never`），取值同 `/approval`；非交互模式固定按 `never` 处理 |
 | `-c`、`--continue` | 续接当前目录最近可续聊的 Agent 会话 |
@@ -67,9 +67,9 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | 命令 | 作用 |
 |---|---|
 | `/help` | 打印命令表 |
-| `/provide` | 渠道编辑器：选渠道或新增，改协议、地址、Key、模型与窗口 |
+| `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（页签 / 分组 / 键值，`←→` 切页、`⏎` 改值、`⇥` 跳分组、输入即搜索、`Esc` 关闭）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start <动画名>` 切换启动动画 |
-| `/model` | 切换模型：列表选择、`<渠道>/<模型>` 精确切换、`next` / `prev` 循环 |
+| `/model` | 模型统一入口：切主对话表（`fast`/`default`/`deep`）或具体模型（选后设思考档，跨会话持久生效）；`/model list [show]` 管第 2 层清单表；`/model roles [show]` 管第 3 层角色绑定；`/model info` / `refresh` 查刷能力字典 |
 | `/mode` | 切换权限模式（`read-only` / `workspace-write` / `danger-full-access`） |
 | `/approval` | 切换交互偏好（`hitl` / `on-request` / `never`）；默认偏好经 `/config boundary.default_approval` 配置 |
 | `/default` | 切回默认协作模式 |
@@ -78,7 +78,6 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/compact` | 立即压缩当前 Agent 会话 |
 | `/usage` | 用量与花费：默认今天，`/usage week` / `/usage month` |
 | `/insight` | 上下文分段占用（只读估算；运行中可查看） |
-| `/models` | 当前模型的能力与来源（看图、窗口、最大输出、价格、图片预算）；`/models refresh` 从 models.dev 更新能力字典，完成后重建执行体 |
 | `/memory` | 查看当前记忆引擎并切换（空闲时弹菜单，重启生效） |
 | `/memory engine [引擎]` | 直达切换：关闭、内置或一个外置引擎，重启生效 |
 | `/memory config [键] [值]` | 当前外置引擎的配置面：无参进菜单，键＋值直达修改（重启生效） |
@@ -129,9 +128,9 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 - `/knowledge`：空闲时显示当前来源与内置索引路径，并弹出引擎菜单（关闭 / 内置 / 外置引擎）。Esc/Ctrl-C 取消不改动；运行中只显示状态。
 - `/knowledge engine [引擎]`：直达切换，可用 `off`、`builtin` 或 `external:<id>`；未知引擎拒绝且不改动。
-- `/knowledge add <文件或目录>`：确认一次后交给当前引擎。内置调用 `knowledge.embed_base_url` 的嵌入服务并写入索引，重复入库按内容去重；外置把路径原样转给插件的 `insert`，切块、嵌入与去重由插件自管。
+- `/knowledge add <文件或目录>`：确认一次后交给当前引擎。内置调用第 3 层 `knowledge_embed` 角色绑定的嵌入模型（经 `/provide` 接入、`/model list` 配 `embedding` 表）并写入索引，重复入库按内容去重；外置把路径原样转给插件的 `insert`，切块、嵌入与去重由插件自管。
 - 知识库是主动检索面：模型按需调用 `search_knowledge_base`，结果带出处；没有每轮自动注入，也不会写入会话历史。
-- 内置引擎用 LanceDB + OpenAI 兼容嵌入端点，索引按嵌入模型分目录；换模型即重建。缺少 `knowledge.embed_base_url` 时启动即关闭并提示。
+- 内置引擎用 LanceDB + OpenAI 兼容嵌入端点，索引按（渠道、嵌入模型、维度）隔离分目录；换渠道或模型即换目录，旧向量不迁移也不自动删除。未配置 `knowledge_embed` 角色或协议不兼容时启动即关闭并提示。
 - `knowledge.vector_db` 可选择内置 lancedb 或已安装的知识库存储后端，换库即换索引目录。
 - 选择只保存，重启后生效；切换不迁移数据。
 
@@ -151,19 +150,21 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 中途取消（Ctrl-C / 空输入）不写文件；保存后立即生效并切到默认模型。
 
-## `/model`：模型切换
+## `/model`：四层模型切换与治理
 
-候选来自「已配置的渠道 × 模型」经 `enabled_models` 过滤后的范围。
+统一收口主对话切换、第 2 层清单表（`fast`/`default`/`deep`/`embedding`）、第 3 层角色绑定（`main`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。
 
 | 输入 | 行为 |
 |---|---|
-| `/model` | 列表选择，默认高亮当前模型 |
-| `/model gw/gpt-4o` | 精确切换 |
-| `/model gpt-4o` | 只有一个渠道有该模型时直接切换 |
-| 同名模型分布在多个渠道 | 报歧义并列出 `渠道/模型` 候选，不切换 |
-| `/model next`、`/model prev` | 在范围内循环；不足两个时提示 |
+| `/model` | 列表选择：顶部三张 `chat` 表，中部可切换 `chat` 模型（选中具体模型后第二步选思考档），底部快捷进入 `list`/`roles` |
+| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `main` 角色，不改动 `default` 表） |
+| `/model gw/gpt-4o [high]` | 精确直绑主对话至具体 `chat` 模型与可选思考档（跨会话持久生效） |
+| `/model next`、`/model prev` | 在可切换 `chat` 范围内循环；不足两个时提示 |
+| `/model list [show]` | 查看或交互管理第 2 层清单表（`chat` 三表有序跨渠道容灾；`embedding` 单表不跨模型 fallback、重启生效） |
+| `/model roles [show]` | 查看或交互管理第 3 层 6 个角色绑定（显式分组 `Agent · chat`、`AI 服务 · chat`、`AI 服务 · embedding`） |
+| `/model info` / `/model refresh` | 查看当前模型能力来源 / 从 models.dev 刷新能力字典并重建执行体 |
 
-切换成功即落盘为默认模型；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部模型可切换。
+交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 `chat` 模型可切换。
 
 ## `/mode` 与 `/approval`：权限模式与交互偏好
 

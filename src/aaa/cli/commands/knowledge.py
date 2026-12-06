@@ -5,7 +5,12 @@ from typing import Optional
 
 from ... import trust as trust_mod
 from ...config.settings import save as save_settings
-from ...knowledge import engine_ids, index_dir
+from ...knowledge import engine_ids
+from ...model.governance import (
+    ROLE_KNOWLEDGE_EMBED,
+    ModelTargetUnavailableError,
+    resolve_role,
+)
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
@@ -28,12 +33,11 @@ def _knowledge_status(state: AppState) -> None:
             print(f"知识库未启用（配置：{sanitize(source)}，本次启动未加载）。")
         return
     if source == "builtin":
-        model = sanitize(str(state.settings.get("knowledge.embed_model")))
+        model = sanitize(str(getattr(state.knowledge, "embed_label", "") or "未记录"))
         print(f"知识库：内置　嵌入：{model}")
-        try:
-            print(f"索引：{index_dir(state.settings)}")
-        except Exception:
-            pass
+        idx_path = getattr(state.knowledge, "embed_index_path", None)
+        if idx_path is not None:
+            print(f"索引：{idx_path}")
         return
     label = sanitize(str(getattr(state.knowledge, "engine_id", source)))
     print(f"知识库：外置：{label}")
@@ -69,8 +73,11 @@ def _knowledge_engine(state: AppState, source: str) -> bool:
         print(f"{GLYPH['fail']} 保存失败：{sanitize(str(exc))}")
         return False
     print(f"{GLYPH['ok']} 已保存：{choices[source]}。重启后生效。")
-    if source == "builtin" and not str(state.settings.get("knowledge.embed_base_url")).strip():
-        print("内置知识库需要嵌入端点：用 /config knowledge.embed_base_url 指向本地 BGE 服务。")
+    if source == "builtin":
+        try:
+            resolve_role(ROLE_KNOWLEDGE_EMBED, state.settings.governance(), state.catalog)
+        except (ModelTargetUnavailableError, ValueError):
+            print("内置知识库需要嵌入模型：请先用 /provide 接入嵌入模型，并在 /model list 中配置 embedding 表。")
     return True
 
 

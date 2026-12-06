@@ -33,3 +33,5 @@
 - 召回与观察显式携带用户和会话；召回按宿主条数和字符预算截断，异常或超时降级；观察以运行标识关联，失败不回滚会话。守护线程超时只停止等待，不能取消插件代码。`close()` 同样有等待上限；插件须自行停止非守护后台线程。
 - `/memory` 空闲时显示当前引擎并弹出操作菜单（切换引擎；外置引擎附「引擎配置」），运行中只显示状态；外置没有 `read` 就不显示条目数。引擎选择只保存，不构造候选插件，不重启。
 - 引擎可声明 `config_specs()` / `apply_config(values)`（均为可选方法）：前者列出可调项（键 `section.field`、类型、范围/可选值、当前值、是否密钥），宿主据此渲染 `/memory config` 并校验输入；后者把键值写进引擎自己的配置文件。两者缺失即没有配置面，内置记忆无此协议。
+
+- 宿主模型显式 opt-in 交付：`protocol.py` 定义 `HostModels(chat, embed)`；`registry.get_engine` 仅在工厂显式声明 `accepts_host_models = True`（或模块级 `ACCEPTS_HOST_MODELS = True`）**且**签名显式含具名参数 `host_models`（明确排除 `**kwargs`）时才交付 `memory` / `memory_embed` 角色凭据；其余插件仅收 `data_dir`。`miniviking` 显式 opt-in，支持 `embedding.provider = local | host | api`，本地 GGUF 保持归插件自管，非 OpenAI 兼容协议显式告警降级。

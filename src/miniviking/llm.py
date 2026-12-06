@@ -11,7 +11,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from typing import Optional, Protocol
+from typing import Any, Optional, Protocol
 
 from .config import LLMSettings
 
@@ -77,8 +77,21 @@ def _http_proxy() -> Optional[str]:
     return None
 
 
-def build_client(settings: LLMSettings) -> Optional[ChatClient]:
-    config = resolve(settings)
+OPENAI_COMPAT_APIS = frozenset({
+    "openai",
+    "openai-completions",
+    "deepseek",
+    "moonshot",
+    "dashscope",
+    "minimax",
+    "openrouter",
+    "siliconflow",
+    "glm",
+})
+
+
+def build_client(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatClient]:
+    config = resolve(settings, host_chat=host_chat)
     if config is None:
         return None
     try:
@@ -88,8 +101,8 @@ def build_client(settings: LLMSettings) -> Optional[ChatClient]:
         return None
 
 
-def resolve(settings: LLMSettings) -> Optional[ChatConfig]:
-    """显式配置优先；否则继承 aaa 的默认渠道与模型。"""
+def resolve(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatConfig]:
+    """显式配置优先；否则 inherit=true 时优先消费宿主 `memory` 角色，最后回落默认渠道。"""
     explicit_key = settings.api_key or os.environ.get(settings.api_key_env, "")
     if settings.base_url and settings.model and explicit_key:
         return ChatConfig(
@@ -103,6 +116,30 @@ def resolve(settings: LLMSettings) -> Optional[ChatConfig]:
         )
     if not settings.inherit:
         return None
+    if host_chat is not None:
+        api = str(getattr(host_chat, "api", "") or "")
+        provider = str(getattr(host_chat, "provider", "") or "")
+        model = str(getattr(host_chat, "model_id", "") or "")
+        base_url = str(getattr(host_chat, "base_url", "") or "")
+        api_key = str(getattr(host_chat, "api_key", "") or "")
+        if api and api not in OPENAI_COMPAT_APIS:
+            logger.warning(
+                "miniviking 蒸馏暂不支持 %s 原生协议（%s/%s），已退化为机械摘要；"
+                "请将 memory 角色改绑 OpenAI 兼容渠道或在 /memory config 配置独立模型",
+                api, provider, model,
+            )
+            return None
+        if not (base_url and api_key and model):
+            return None
+        return ChatConfig(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            provider=provider,
+            temperature=settings.temperature,
+            max_tokens=settings.max_tokens,
+            timeout=settings.timeout,
+        )
     try:
         from aaa.config.loader import load_config
         from aaa.config.settings import Settings
@@ -119,7 +156,14 @@ def resolve(settings: LLMSettings) -> Optional[ChatConfig]:
         channel = config["providers"][provider]
         base_url = str(channel["base_url"])
         api_key = str(channel["api_key"])
+        api = str(channel.get("api") or "")
     except (KeyError, TypeError):
+        return None
+    if api and api not in OPENAI_COMPAT_APIS:
+        logger.warning(
+            "miniviking 蒸馏暂不支持 %s 原生协议（%s/%s），已退化为机械摘要",
+            api, provider, model,
+        )
         return None
     if not (base_url and api_key and model):
         return None

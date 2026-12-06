@@ -13,17 +13,57 @@ from agno.skills import Skills
 from .. import plugins, trust
 from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES
 from ..config.loader import save_config
-from ..config.paths import DELEGATIONS_DIR, MODEL_CATALOG_CACHE, SKILLS_DIRS
+from ..config.paths import (
+    CONFIG_FILE,
+    DELEGATIONS_DIR,
+    MODEL_CATALOG_CACHE,
+    SECRET_FILE,
+    SKILLS_DIRS,
+)
 from ..config.settings import Settings, save
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
 from ..extensions.protocol import CollaborationModeSpec, RenderInfo
-from ..knowledge import KnowledgeEngineError, KnowledgeHost, open_builtin
+from ..knowledge import (
+    EmbedModelConfig,
+    KnowledgeEngineError,
+    KnowledgeHost,
+    open_builtin,
+)
 from ..knowledge import get_engine as get_knowledge_engine
-from ..memory import MemoryEngineError, MemoryHost, get_engine
+from ..memory import (
+    HostChatModel,
+    HostEmbedModel,
+    HostModels,
+    MemoryEngineError,
+    MemoryHost,
+    get_engine,
+)
 from ..memory.host import ActiveMemory
 from ..model import capabilities
-from ..model.catalog import Catalog, ModelRef, from_config
-from ..model.provider import Channel, ChannelModel
+from ..model.catalog import Catalog, ModelRef, from_config, scope_of
+from ..model.governance import (
+    CHAT_TABLE_DEEP,
+    ROLE_KNOWLEDGE_EMBED,
+    ROLE_MAIN,
+    ROLE_MEMORY,
+    ROLE_MEMORY_EMBED,
+    ROLE_SPECS,
+    ROLE_SUBAGENT,
+    ROLE_TINY,
+    SERVICE_AGENT,
+    THINKING_DEFAULT,
+    ModelGovernance,
+    ModelTargetUnavailableError,
+    ResolvedTarget,
+    RoleBinding,
+    TableEntry,
+    audit_target,
+    build_channel_attribution,
+    resolve_direct,
+    resolve_role,
+    resolve_table,
+)
+from ..model.provider import MODEL_KIND_CHAT, Channel, ChannelModel
 from ..runtime.agent import build_agent
 from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
@@ -36,7 +76,74 @@ from .render import sanitize
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
 
 
-def _open_memory(settings: Settings) -> ActiveMemory:
+def _resolve_host_models(
+    settings: Settings,
+    catalog: Optional[Catalog],
+    secret_default: Optional[ModelRef],
+) -> Optional[HostModels]:
+    if catalog is None:
+        return None
+    gov = settings.governance()
+    host_chat: Optional[HostChatModel] = None
+    host_embed: Optional[HostEmbedModel] = None
+    try:
+        mem_target = resolve_role(ROLE_MEMORY, gov, catalog, secret_default)
+        ch, mod = catalog.require(mem_target.primary.provider, mem_target.primary.model_id)
+        if ch is not None and mod is not None:
+            host_chat = HostChatModel(
+                provider=ch.id,
+                model_id=mod.id,
+                api=ch.api_for(mod),
+                base_url=ch.base_url,
+                api_key=ch.api_key,
+            )
+    except (ModelTargetUnavailableError, ValueError, AttributeError):
+        pass
+    try:
+        emb_target = resolve_role(ROLE_MEMORY_EMBED, gov, catalog, secret_default)
+        ch, mod = catalog.require(emb_target.primary.provider, emb_target.primary.model_id)
+        if ch is not None and mod is not None:
+            host_embed = HostEmbedModel(
+                provider=ch.id,
+                model_id=mod.id,
+                api=ch.api_for(mod),
+                base_url=ch.base_url,
+                api_key=ch.api_key,
+                dimensions=mod.dimensions,
+            )
+    except (ModelTargetUnavailableError, ValueError, AttributeError):
+        pass
+    if host_chat is None and host_embed is None:
+        return None
+    return HostModels(chat=host_chat, embed=host_embed)
+
+
+def _resolve_knowledge_embed(
+    settings: Settings,
+    catalog: Optional[Catalog],
+) -> Optional[EmbedModelConfig]:
+    if catalog is None:
+        return None
+    try:
+        target = resolve_role(ROLE_KNOWLEDGE_EMBED, settings.governance(), catalog)
+        ch, mod = catalog.require(target.primary.provider, target.primary.model_id)
+    except (ModelTargetUnavailableError, ValueError):
+        return None
+    return EmbedModelConfig(
+        provider=ch.id,
+        model_id=mod.id,
+        api=ch.api_for(mod),
+        base_url=ch.base_url,
+        api_key=ch.api_key,
+        dimensions=mod.dimensions,
+    )
+
+
+def _open_memory(
+    settings: Settings,
+    catalog: Optional[Catalog] = None,
+    secret_default: Optional[ModelRef] = None,
+) -> ActiveMemory:
     source = settings.get("memory.source")
     if source == "builtin":
         return "builtin"
@@ -49,8 +156,12 @@ def _open_memory(settings: Settings) -> ActiveMemory:
             raise MemoryEngineError(f"未知记忆引擎：{source}")
         engine_id = source.removeprefix("external:")
         extra_dir = trust.trusted_project_dir(settings, "memory_engines")
+        host_models = _resolve_host_models(settings, catalog, secret_default)
         engine = get_engine(
-            engine_id, Path(settings.get("memory.data_root")).expanduser(), extra_dir=extra_dir
+            engine_id,
+            Path(settings.get("memory.data_root")).expanduser(),
+            extra_dir=extra_dir,
+            host_models=host_models,
         )
         host = MemoryHost(engine, engine_id, settings)
         if not callable(getattr(engine, "recall", None)):
@@ -71,14 +182,15 @@ def _open_memory(settings: Settings) -> ActiveMemory:
     return host
 
 
-def _open_knowledge(settings: Settings):
+def _open_knowledge(settings: Settings, catalog: Optional[Catalog] = None):
     """按 knowledge.source 构造内置或外置知识库；失败关闭降级，不覆盖保存的选择。"""
     source = settings.get("knowledge.source")
     if source == "off":
         return None
     if source == "builtin":
         try:
-            return open_builtin(settings)
+            embed = _resolve_knowledge_embed(settings, catalog)
+            return open_builtin(settings, embed=embed)
         except (Exception, SystemExit) as exc:
             error_type, error_id = identify_exc(exc)
             reason = str(exc) if isinstance(exc, KnowledgeEngineError) else type(exc).__name__
@@ -114,6 +226,10 @@ def _open_knowledge(settings: Settings):
         print(message, file=sys.stderr)
         return None
     return host
+
+
+class PartialConfigSaveError(RuntimeError):
+    """双文件配置保存时第二步写盘失败且第一步回滚也失败。"""
 
 
 @dataclass
@@ -164,6 +280,8 @@ class AppState:
     collaboration_mode: str = "default"
     # 当前挂起的计划审查提议；只在产出当轮末尾有效，面板关闭即清空。
     active_plan_proposal: Optional[Any] = None
+    # 当前生效的主对话解析目标（单次 --model 覆盖时与持久化角色分离，不写盘）。
+    active_main_target: Optional[ResolvedTarget] = None
 
     @classmethod
     def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset(),
@@ -171,10 +289,25 @@ class AppState:
         """按归一后的配置构造主 Agent，发现扩展点。`trusted` 是已确认的仓库信任类别。"""
         catalog = from_config(config, settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
-        provider, model_id = default["provider"], default["model"]
+        secret_default = ModelRef(default["provider"], default["model"])
+        gov = settings.governance()
+        try:
+            main_target = resolve_role(ROLE_MAIN, gov, catalog, secret_default)
+        except ModelTargetUnavailableError:
+            gov, reverted = gov.revert_deep_bindings()
+            if reverted:
+                save(settings.with_governance(gov))
+                settings.set_governance(gov)
+                settings.warnings.append(
+                    f"模型表 deep 已无有效模型，已将 {', '.join(reverted)} 自动退回 default 表"
+                )
+            main_target = resolve_role(ROLE_MAIN, gov, catalog, secret_default)
+        for warning in main_target.warnings:
+            settings.warnings.append(warning)
+        provider, model_id = main_target.primary.provider, main_target.primary.model_id
         mode = settings.get("boundary.default_mode")
         approval = settings.get("boundary.default_approval")
-        scope = catalog.scope(config.get("enabled_models") or [])
+        scope = scope_of(catalog, config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
 
         project = plugins.project_dirs() if bool(settings.get("project.enabled")) else None
         discovery = plugins.discover_extensions(project, trusted=trusted, skills_user_dirs=SKILLS_DIRS)
@@ -252,14 +385,24 @@ class AppState:
             skills=skills,
         )
         sandbox = default_sandbox()
-        memory = _open_memory(settings)
-        knowledge = _open_knowledge(settings)
+        memory = _open_memory(settings, catalog, secret_default)
+        knowledge = _open_knowledge(settings, catalog)
+        memory_target = (
+            resolve_role(ROLE_MEMORY, gov, catalog, secret_default)
+            if memory == "builtin"
+            else None
+        )
         try:
             runnable = build_agent(
                 catalog, provider, model_id, mode, settings, extra_tools=extra_tools, skills=skills,
                 memory=memory, knowledge=knowledge, delegation=delegation, delegation_models=scope,
                 background_delegation=background_delegation, extensions=registry, sandbox=sandbox,
                 approval=approval,
+                thinking=main_target.primary.thinking,
+                fallback_entries=main_target.fallbacks,
+                memory_entry=memory_target.primary if memory_target is not None else None,
+                governance=settings.governance,
+                secret_default_ref=secret_default,
             )
         except BaseException:
             if isinstance(memory, MemoryHost):
@@ -295,6 +438,7 @@ class AppState:
             approval=approval,
             sandbox=sandbox,
             collaboration_modes=tuple(modes),
+            active_main_target=main_target,
         )
         return state
 
@@ -427,20 +571,91 @@ class AppState:
         if mode != previous and self.background_delegation is not None:
             self.background_delegation.cancel_owner(self.delegation_owner)
 
-    def rebuild_runnable(self) -> None:
-        """按当前设置重建主 Agent。"""
-        self.runnable = build_agent(
-            self.catalog, self.provider, self.model_id, self.mode, self.settings,
-            extra_tools=self.extra_tools, skills=self.plugin_skills, memory=self.memory,
+    def secret_default_ref(self) -> ModelRef:
+        default = self.config.get("default")
+        if isinstance(default, dict) and default.get("provider") and default.get("model"):
+            return ModelRef(default["provider"], default["model"])
+        return ModelRef(self.provider, self.model_id)
+
+    def resolved_main_target(self) -> ResolvedTarget:
+        if self.active_main_target is not None:
+            return self.active_main_target
+        entry = TableEntry(self.provider, self.model_id, THINKING_DEFAULT)
+        if not callable(getattr(self.catalog, "require", None)):
+            return ResolvedTarget(
+                role_id=ROLE_MAIN,
+                kind=MODEL_KIND_CHAT,
+                service_type=SERVICE_AGENT,
+                requested_table=None,
+                effective_table=None,
+                primary=entry,
+                fallbacks=(),
+            )
+        return resolve_direct(
+            entry,
+            MODEL_KIND_CHAT,
+            SERVICE_AGENT,
+            self.catalog,
+            role_id=ROLE_MAIN,
+        )
+
+    def resolved_memory_target(self) -> Optional[ResolvedTarget]:
+        if self.memory != "builtin":
+            return None
+        return resolve_role(ROLE_MEMORY, self.settings.governance(), self.catalog, self.secret_default_ref())
+
+    def resolved_tiny_target(self) -> ResolvedTarget:
+        return resolve_role(ROLE_TINY, self.settings.governance(), self.catalog, self.secret_default_ref())
+
+    def run_attribution(self) -> Dict[str, Any]:
+        return build_channel_attribution(self.resolved_main_target(), self.resolved_memory_target())
+
+    def status_model_label(self) -> str:
+        """状态条模型段：槽位态带表前缀，直绑单模型仅展模型名；非 default 思考档附简标。"""
+        main = self.resolved_main_target()
+        prefix = f"{main.requested_table}:" if main.requested_table else ""
+        suffix = f"({main.primary.thinking})" if main.primary.thinking != THINKING_DEFAULT else ""
+        return f"{prefix}{main.primary.model_id}{suffix}"
+
+    def _build_runnable_for(
+        self,
+        catalog: Catalog,
+        settings: Settings,
+        main_target: ResolvedTarget,
+        secret_default: ModelRef,
+        scope: Tuple[ModelRef, ...],
+    ) -> Agent:
+        memory_target = (
+            resolve_role(ROLE_MEMORY, settings.governance(), catalog, secret_default)
+            if self.memory == "builtin"
+            else None
+        )
+        return build_agent(
+            catalog,
+            main_target.primary.provider,
+            main_target.primary.model_id,
+            self.mode,
+            settings,
+            extra_tools=self.extra_tools,
+            skills=self.plugin_skills,
+            memory=self.memory,
             knowledge=self.knowledge,
-            delegation=self.delegation, delegation_models=self.scope(),
+            delegation=self.delegation,
+            delegation_models=scope,
             background_delegation=self.background_delegation,
             extensions=self.extension_registry,
             sandbox=self.sandbox,
             approval=self.approval,
             collaboration_mode=self.collaboration_mode,
             collaboration_prompt=self.collaboration_prompt(self.collaboration_mode),
+            thinking=main_target.primary.thinking,
+            fallback_entries=main_target.fallbacks,
+            memory_entry=memory_target.primary if memory_target is not None else None,
+            governance=self.settings.governance,
+            secret_default_ref=secret_default,
         )
+
+    def _refresh_completer(self) -> None:
         self.completer = SlashCompleter(
             [ref.display for ref in self.scope()], self.settings,
             extra_commands=[
@@ -452,25 +667,160 @@ class AppState:
             ],
             skills=self.plugin_skills,
         )
+
+    def rebuild_runnable(self) -> None:
+        """按当前设置重建主 Agent。"""
+        main_target = self.resolved_main_target()
+        self.runnable = self._build_runnable_for(
+            self.catalog,
+            self.settings,
+            main_target,
+            self.secret_default_ref(),
+            self.scope(),
+        )
+        self._refresh_completer()
         self.context_tokens = None
 
     def scope(self) -> Tuple[ModelRef, ...]:
-        """可切换范围：enabled_models 模式匹配后的模型。"""
-        return self.catalog.scope(self.config.get("enabled_models") or [])
+        """可切换范围：enabled_models 模式匹配后的 chat 模型。"""
+        return scope_of(self.catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
 
     def review_root(self) -> Path:
         """文件改动 diff 预览的根：统一文件工具读根为文件系统锚点。"""
         cwd = Path.cwd().resolve()
         return Path(cwd.anchor) if cwd.anchor else Path("/")
 
-    def set_model(self, provider: str, model_id: str, *, persist: bool = True) -> None:
-        """切换模型：先确认存在，再重建，最后才落盘。"""
-        self.catalog.require(provider, model_id)
-        self.provider, self.model_id = provider, model_id
-        self.rebuild_runnable()
+    def set_model_table(self, table_name: str, *, persist: bool = True) -> ResolvedTarget:
+        """将主对话切换到指定 chat 档位表：先校验与试构，通过后再写盘。"""
+        gov = self.settings.governance()
+        target = resolve_table(
+            table_name,
+            gov,
+            self.catalog,
+            self.secret_default_ref(),
+            service_type=SERVICE_AGENT,
+            role_id=ROLE_MAIN,
+        )
+        candidate_gov = gov.with_role(ROLE_MAIN, RoleBinding.for_table(table_name)) if persist else gov
+        candidate_settings = self.settings.with_governance(candidate_gov) if persist else self.settings
+        candidate_runnable = self._build_runnable_for(
+            self.catalog, candidate_settings, target, self.secret_default_ref(), self.scope(),
+        )
         if persist:
-            self.config["default"] = {"provider": provider, "model": model_id}
-            save_config(self.config)
+            save(candidate_settings)
+            self.settings.set_governance(candidate_gov)
+        self.provider, self.model_id = target.primary.provider, target.primary.model_id
+        self.active_main_target = target
+        self.runnable = candidate_runnable
+        self._refresh_completer()
+        self.context_tokens = None
+        return target
+
+    def set_model(
+        self,
+        provider: str,
+        model_id: str,
+        *,
+        persist: bool = True,
+        thinking: str = THINKING_DEFAULT,
+    ) -> ResolvedTarget:
+        """将主对话切换到具体 chat 模型：先校验与试构，通过后再持久化更新 main 角色。"""
+        target = resolve_direct(
+            TableEntry(provider, model_id, thinking),
+            MODEL_KIND_CHAT,
+            SERVICE_AGENT,
+            self.catalog,
+            role_id=ROLE_MAIN,
+        )
+        gov = self.settings.governance()
+        candidate_gov = gov.with_role(ROLE_MAIN, RoleBinding.for_entry(target.primary)) if persist else gov
+        candidate_settings = self.settings.with_governance(candidate_gov) if persist else self.settings
+        candidate_runnable = self._build_runnable_for(
+            self.catalog, candidate_settings, target, self.secret_default_ref(), self.scope(),
+        )
+        if persist:
+            save(candidate_settings)
+            self.settings.set_governance(candidate_gov)
+        self.provider, self.model_id = provider, model_id
+        self.active_main_target = target
+        self.runnable = candidate_runnable
+        self._refresh_completer()
+        self.context_tokens = None
+        return target
+
+    def apply_governance(self, new_gov: ModelGovernance) -> Dict[str, Any]:
+        """保存第 2/3 层模型治理变更：保存前试构受影响消费端，失败绝不落盘。"""
+        old_gov = self.settings.governance()
+        secret_default = self.secret_default_ref()
+
+        reverted_deep: Tuple[str, ...] = ()
+        try:
+            resolve_table(CHAT_TABLE_DEEP, new_gov, self.catalog, secret_default)
+            deep_ok = True
+        except ModelTargetUnavailableError:
+            deep_ok = False
+        if not deep_ok:
+            new_gov, reverted_deep = new_gov.revert_deep_bindings()
+
+        old_main = self.resolved_main_target()
+        old_mem = self.resolved_memory_target()
+
+        new_main = resolve_role(ROLE_MAIN, new_gov, self.catalog, secret_default)
+        resolve_role(ROLE_SUBAGENT, new_gov, self.catalog, secret_default)
+        new_mem = (
+            resolve_role(ROLE_MEMORY, new_gov, self.catalog, secret_default)
+            if self.memory == "builtin"
+            else None
+        )
+
+        # 只要实际解析结果变化（含间接表依赖如空 fast 回落 default），即触发试构与重建
+        need_rebuild = (
+            old_main.signature != new_main.signature
+            or (old_mem.signature if old_mem else None) != (new_mem.signature if new_mem else None)
+        )
+
+        candidate_settings = self.settings.with_governance(new_gov)
+        candidate_runnable = None
+        if need_rebuild:
+            candidate_runnable = self._build_runnable_for(
+                self.catalog, candidate_settings, new_main, secret_default, self.scope(),
+            )
+
+        # 校验与试构通过后先写盘，写盘成功后再更新内存状态
+        save(candidate_settings)
+        self.settings.set_governance(new_gov)
+
+        if need_rebuild and candidate_runnable is not None:
+            self.provider, self.model_id = new_main.primary.provider, new_main.primary.model_id
+            self.active_main_target = new_main
+            self.runnable = candidate_runnable
+            self._refresh_completer()
+            self.context_tokens = None
+
+        restart_roles: List[str] = []
+        immediate_roles: List[str] = []
+        for spec in ROLE_SPECS:
+            if spec.id == ROLE_MAIN:
+                continue
+            if old_gov.role(spec.id) == new_gov.role(spec.id) and old_gov.tables == new_gov.tables:
+                continue
+            if spec.id == ROLE_MEMORY:
+                if isinstance(self.memory, MemoryHost):
+                    restart_roles.append(spec.id)
+            elif spec.apply == "restart":
+                restart_roles.append(spec.id)
+            elif spec.apply == "immediate":
+                immediate_roles.append(spec.id)
+
+        warnings = list(new_main.warnings) + list(audit_target(new_main, self.catalog))
+        return {
+            "rebuilt": need_rebuild,
+            "reverted_deep": reverted_deep,
+            "restart_roles": tuple(dict.fromkeys(restart_roles)),
+            "immediate_roles": tuple(dict.fromkeys(immediate_roles)),
+            "warnings": tuple(dict.fromkeys(warnings)),
+            "main_target": new_main,
+        }
 
     def cycle_model(self, step: int) -> Optional[ModelRef]:
         """在可切换范围里前后移动；范围不足两个时返回 None。"""
@@ -483,18 +833,80 @@ class AppState:
             index = 0
         return refs[(index + step) % len(refs)]
 
-    def apply_config(self, config: Dict) -> None:
-        """渠道编辑后换掉配置与目录，回到新的默认模型。"""
-        self.config = config
-        self.catalog = from_config(config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
+    def apply_config(self, config: Dict, *, persist_secret: bool = False) -> Tuple[str, ...]:
+        """渠道编辑后先试构再写盘：失败不改现有配置；删渠道致在用 deep 全失效时自动安全退回 default。"""
+        new_catalog = from_config(config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
-        self.set_model(default["provider"], default["model"], persist=False)
+        new_secret_default = ModelRef(default["provider"], default["model"])
+        new_scope = scope_of(new_catalog, config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
+
+        gov = self.settings.governance()
+        reverted_deep: Tuple[str, ...] = ()
+        try:
+            resolve_table(CHAT_TABLE_DEEP, gov, new_catalog, new_secret_default)
+            deep_ok = True
+        except ModelTargetUnavailableError:
+            deep_ok = False
+        if not deep_ok:
+            gov, reverted_deep = gov.revert_deep_bindings()
+
+        new_main = resolve_role(ROLE_MAIN, gov, new_catalog, new_secret_default)
+        candidate_settings = self.settings.with_governance(gov) if reverted_deep else self.settings
+        candidate_runnable = self._build_runnable_for(
+            new_catalog, candidate_settings, new_main, new_secret_default, new_scope,
+        )
+
+        # 先试构通过再写盘；双文件写入若第二步失败则回滚第一步，避免留下半写状态
+        if persist_secret:
+            save_config(config)
+        if reverted_deep:
+            try:
+                save(candidate_settings)
+            except Exception as exc:
+                if persist_secret:
+                    try:
+                        save_config(self.config)
+                    except Exception as rollback_exc:
+                        raise PartialConfigSaveError(
+                            f"{SECRET_FILE} 已写入，但写入 {CONFIG_FILE} 失败（{exc}）"
+                            f"且回滚 {SECRET_FILE} 失败（{rollback_exc}）；请检查配置文件"
+                        ) from exc
+                    raise RuntimeError(
+                        f"写入 {CONFIG_FILE} 失败（{exc}），已自动回滚 {SECRET_FILE}；配置未保存"
+                    ) from exc
+                raise
+            self.settings.set_governance(gov)
+
+        self.config = config
+        self.catalog = new_catalog
+        self.provider, self.model_id = new_main.primary.provider, new_main.primary.model_id
+        self.active_main_target = new_main
+        self.runnable = candidate_runnable
+        self._refresh_completer()
+        self.context_tokens = None
+
+        notes: List[str] = []
+        if reverted_deep:
+            notes.append(f"模型表 deep 已无有效模型，已将 {', '.join(reverted_deep)} 自动退回 default 表")
+        notes.extend(new_main.warnings)
+        notes.extend(audit_target(new_main, new_catalog))
+        return tuple(dict.fromkeys(notes))
 
     def apply_settings(self) -> None:
-        """配置改完：先落盘，再按生效方式重建。"""
+        """配置改完：先试构，再落盘。"""
+        new_catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
+        new_main = resolve_role(ROLE_MAIN, self.settings.governance(), new_catalog, self.secret_default_ref())
+        new_scope = scope_of(new_catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
+        candidate_runnable = self._build_runnable_for(
+            new_catalog, self.settings, new_main, self.secret_default_ref(), new_scope,
+        )
         save(self.settings)
-        self.catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
-        self.rebuild_runnable()
+        self.catalog = new_catalog
+        self.provider, self.model_id = new_main.primary.provider, new_main.primary.model_id
+        self.active_main_target = new_main
+        self.runnable = candidate_runnable
+        self._refresh_completer()
+        self.context_tokens = None
 
     def reload_catalog(self) -> None:
         """能力字典刷新后重建目录与执行体：窗口与图片能力都可能变了。"""

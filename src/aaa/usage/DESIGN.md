@@ -29,8 +29,7 @@
 ## 渠道归因
 
 Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型在两个渠道上的价。
-因此运行路径在 `agent.run(..., metadata={"channel": <渠道 id>})` 里记下渠道；
-账本按 `(channel, model_id)` 计价。没有该字段的历史 run 渠道为 `NULL`，永久未定价。
+因此运行路径（`stream_run` 正常轮次与 `stream_continue` 的 `/edit`、`/redo`）统一在 metadata 中写入 `channel`、`role_channels`（按角色记录独立渠道，如 `memory_model`）与 `model_channels`（主表 `[primary, *fallbacks]` 唯一归属渠道；跨渠道同名 `model_id` 显式写入 `None`）。账本入账时对 `memory_model` 等独立角色查 `role_channels`，对主对话查 `model_channels`——遇到 `None` 或未知来源严格按「未知不猜」记 `channel=NULL` 永久未定价，不为旧账本补归因。
 
 ## 数据
 

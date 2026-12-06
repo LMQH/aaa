@@ -57,7 +57,7 @@ def build_parser(
         "--mode", dest="output", choices=OUTPUT_MODES,
         help="输出形态：interactive / print / json",
     )
-    parser.add_argument("-m", "--model", metavar="REF", help="本轮使用的模型，形如 <渠道>/<模型>")
+    parser.add_argument("-m", "--model", metavar="REF", help="本次使用的档位表（fast/default/deep）或模型（<渠道>/<模型>[:思考档]）")
     parser.add_argument(
         "--permission", choices=MODES, default=default_mode,
         help=f"权限模式，默认 {default_mode}",

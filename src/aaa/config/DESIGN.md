@@ -28,6 +28,7 @@
 - `normalize_config(data, settings)`：v1 渠道 id 取主机名首段（`api.deepseek.com` → `deepseek`），冲突加序号；窗口缺省取 `model.default_context_window`；默认模型失效时回落到第一个渠道的第一个模型。
 - `probe_models(base_url, api_key)`：`GET /models`，15 秒超时；读不到窗口记 0 交由用户手填。
 - `Settings`：`get(path)`、`set(path, raw)`（校验并抛 `ValueError`）、`groups()`、`keys_of(group)`、`describe(path)`、`to_toml()`。
+- `config.toml` 同时托管 `[model_tables.*]` 与 `[model_roles]`（第 2/3 层四层模型治理配置，经 `Settings.governance()` / `with_governance()` / `set_governance()` 读写与原子写回），绝不进 `KEYS` 与 `/config` 键菜单，仅由 `/model` 家族独占管理；旧 `model.fallbacks` 与 `knowledge.embed_{base_url,model,api_key_env,dimensions}` 已移除。
 - `load_settings()` / `save(settings)`。
 
 
