@@ -47,7 +47,9 @@ GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
 COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
     "ui": (
         "ui.theme",
+        "ui.thinking_detail",
         "ui.tool_detail",
+        "ui.activity_detail",
         "ui.motion",
         "ui.images",
         "ui.external_renderers",
@@ -107,9 +109,20 @@ OPTION_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
         "light": "浅色终端专用配色",
         "ansi": "终端原生 16 色，无背景色块",
     },
+    "ui.thinking_detail": {
+        "off": "隐藏思考过程，仅在状态行显示思考中",
+        "summary": "思考中状态行显示字数，结束后落一行摘要（Ctrl-O 看全文）",
+        "full": "在对话主流流式输出完整思考过程（弱化斜体）",
+    },
     "ui.tool_detail": {
-        "compact": "每条工具调用单行语义摘要",
-        "verbose": "展开参数摘要与着色 diff 片段",
+        "minimal": "仅保留合并后的单行执行结果",
+        "compact": "树状两行展示调用意图与结果摘要",
+        "verbose": "展开结构化参数、着色 diff 与返回正文前 N 行预览",
+    },
+    "ui.activity_detail": {
+        "off": "仅保留模型降级切换告警，其余活动静默",
+        "compact": "显示自动压缩、内置记忆更新与文末引用来源",
+        "verbose": "额外显示钩子起止耗时与每步模型请求指标",
     },
     "ui.motion": {
         "full": "低帧率动态旋转与按秒计时",
@@ -148,7 +161,10 @@ EXTRA_CHOICES: Dict[str, Tuple[str, ...]] = {
 # 短中文名覆盖（未列出的键自动取 key.label 括号前摘要）。
 SHORT_LABELS: Dict[str, str] = {
     "ui.theme": "配色主题",
-    "ui.tool_detail": "工具展示粒度",
+    "ui.thinking_detail": "思考过程显露",
+    "ui.tool_detail": "工具过程显露",
+    "ui.activity_detail": "系统活动显露",
+    "ui.tool_preview_lines": "工具预览行数",
     "ui.motion": "运行态动效",
     "ui.logo": "状态条标识",
     "ui.images": "终端内联图片",

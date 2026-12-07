@@ -59,6 +59,8 @@ GLYPH = {
     "working": "⎋",
     "bar": "─",
     "mark": "╎",
+    "branch": "└",
+    "warn": "!",
     "title": "▸",
     "pointer": "❯",
     "mode": "▶",
@@ -102,6 +104,7 @@ ICONS = {
 TOKENS = (
     "fg", "bright", "muted", "meta", "dim", "border", "surface",
     "accent", "prompt", "activity", "success", "warning", "error",
+    "thinking", "guide",
     "c1", "c2", "c3", "c4", "c5", "c6",
     "band_bg", "cursor",
 )
@@ -112,6 +115,7 @@ THEME_TOKENS = {
         "border": "#576270", "surface": "default",
         "accent": "#42c5f5", "prompt": "ansicyan", "activity": "#e0a45b",
         "success": "#7bd88f", "warning": "#e0a45b", "error": "#ff6b6b",
+        "thinking": "#8593a6", "guide": "#576270",
         # c1 上下文条、c2 费用、c3 补全正文、c4 待办标题、c5 进行中、c6 待处理
         "c1": "#42aec9", "c2": "#dec181", "c3": "#cfd6df", "c4": "#8ab4f8", "c5": "#ffd166", "c6": "#9aa0a6",
         "band_bg": "#161b22", "cursor": "#7fd1ff",
@@ -122,6 +126,7 @@ THEME_TOKENS = {
         "border": "ansiwhite", "surface": "default",
         "accent": "ansiyellow", "prompt": "ansiwhite", "activity": "ansiyellow",
         "success": "#7bd88f", "warning": "ansiyellow", "error": "ansired",
+        "thinking": "#cccccc", "guide": "ansiwhite",
         "c1": "ansicyan", "c2": "ansiyellow", "c3": "#ffffff", "c4": "#ffffff", "c5": "#ffff00", "c6": "#aaaaaa",
         "band_bg": "default", "cursor": "#ffffff",
     },
@@ -131,6 +136,7 @@ THEME_TOKENS = {
         "border": "#807caa", "surface": "default",
         "accent": "#7ef9ff", "prompt": "#ff6ec7", "activity": "#ff6ec7",
         "success": "#7bd88f", "warning": "#ffd166", "error": "#ff6b6b",
+        "thinking": "#9b96c4", "guide": "#706b9e",
         "c1": "#7ef9ff", "c2": "#f8dc8c", "c3": "#d8d8f0", "c4": "#7ef9ff", "c5": "#ff6ec7", "c6": "#8a8ab0",
         "band_bg": "#171226", "cursor": "#ff6ec7",
     },
@@ -140,6 +146,7 @@ THEME_TOKENS = {
         "border": "#b8c2cc", "surface": "default",
         "accent": "#0b7ec2", "prompt": "#0b7ec2", "activity": "#b7791f",
         "success": "#2f855a", "warning": "#b7791f", "error": "#c53030",
+        "thinking": "#64748b", "guide": "#94a3b8",
         "c1": "#0b7ec2", "c2": "#975a16", "c3": "#3d4753", "c4": "#2b6cb0", "c5": "#b7791f", "c6": "#718096",
         "band_bg": "#e8edf3", "cursor": "#2b6cb0",
     },
@@ -149,6 +156,7 @@ THEME_TOKENS = {
         "dim": "ansibrightblack", "border": "ansibrightblack", "surface": "default",
         "accent": "ansicyan", "prompt": "ansicyan", "activity": "ansiyellow",
         "success": "ansigreen", "warning": "ansiyellow", "error": "ansired",
+        "thinking": "ansibrightblack", "guide": "ansibrightblack",
         "c1": "ansicyan", "c2": "ansiyellow", "c3": "ansiwhite", "c4": "ansiblue", "c5": "ansiyellow", "c6": "ansiwhite",
         "band_bg": "default", "cursor": "default",
     },
@@ -205,6 +213,9 @@ CLASS_TEMPLATES = {
     "transcript.success": "{success}",
     "transcript.warning": "{warning}",
     "transcript.error": "{error}",
+    "transcript.thinking": "{thinking} italic",
+    "transcript.guide": "{guide}",
+    "transcript.activity": "{muted}",
     # 详情区 diff 行：增删行复用成功/错误语义色。
     "diff.add": "{success}",
     "diff.del": "{error}",
@@ -222,6 +233,7 @@ THEME_CLASS_OVERRIDES = {
         "table.header": "bold {muted}",
         "table.total": "bold {accent}",
         "picker.title": "bold {fg}",
+        "transcript.thinking": "{thinking}",
     },
     # 霓虹：选择器指针用品红，与提示符同色。
     "neon": {
@@ -603,11 +615,12 @@ _ANSI_NAMED = {
 }
 
 
-def token_ansi(token: str, theme: str = "default") -> str:
+def token_ansi(token: str, theme: str = "default", *, italic: bool = False) -> str:
     """主题 token → SGR 前景色前缀，供滚动历史的 ANSI 输出路径使用；default/未知返回空串。"""
     value = str(THEME_TOKENS.get(theme, THEME_TOKENS["default"]).get(token, ""))
+    prefix = "\x1b[3m" if italic and theme != "contrast" else ""
     if not value or value == "default":
-        return ""
+        return prefix
     if value.startswith("#"):
         digits = value[1:]
         if len(digits) == 3:
@@ -615,10 +628,10 @@ def token_ansi(token: str, theme: str = "default") -> str:
         try:
             red, green, blue = int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
         except ValueError:
-            return ""
-        return f"\x1b[38;2;{red};{green};{blue}m"
+            return prefix
+        return f"{prefix}\x1b[38;2;{red};{green};{blue}m"
     code = _ANSI_NAMED.get(value)
-    return f"\x1b[{code}m" if code else ""
+    return f"{prefix}\x1b[{code}m" if code else prefix
 
 
 # Markdown 主题：标题/引用/行内码/列表映射到主题语义 token；代码块按主题选

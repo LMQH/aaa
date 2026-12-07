@@ -51,6 +51,7 @@ from .ui import (
     GLYPH,
     StatusLine,
     code_theme_for,
+    display_width,
     ellipsize,
     markdown_theme,
     token_ansi,
@@ -142,6 +143,125 @@ def _result_summary(result) -> str:
     return first[:120] + ("…" if len(first) > 120 else "")
 
 
+def _fmt_tokens(value: Optional[int]) -> str:
+    """把 token 数量压成紧凑可读形式（如 14.2k / 92k / 850）。"""
+    if value is None:
+        return ""
+    count = int(value)
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 10_000:
+        return f"{count / 1_000:.0f}k"
+    if count >= 1_000:
+        return f"{count / 1_000:.1f}k"
+    return str(count)
+
+
+def _format_arg_value(value) -> str:
+    """把单个工具参数值整理为简洁单行文本。"""
+    if isinstance(value, str):
+        lines = value.splitlines()
+        if not lines:
+            return '""'
+        first = lines[0]
+        extra = f"（+{len(lines) - 1} 行）" if len(lines) > 1 else ""
+        return f"{ellipsize(first, 120)}{extra}"
+    if isinstance(value, (dict, list)):
+        try:
+            raw = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            raw = str(value)
+        return ellipsize(raw, 120)
+    return ellipsize(str(value), 120)
+
+
+def _thinking_summary_snippet(text: str, width: int) -> str:
+    """提炼思考过程首句摘要，折叠空白并按列宽截断。"""
+    for raw in str(text).splitlines():
+        compact = " ".join(raw.split())
+        if compact:
+            return ellipsize(compact, max(16, width))
+    return ""
+
+
+def _result_preview_lines(result, limit: int, width: int) -> tuple[List[str], int]:
+    """把工具返回正文裁成最多 limit 行的预览，返回 (展示行, 剩余行数)。"""
+    text = str(result or "")
+    raw_lines = [sanitize(line) for line in text.splitlines()]
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
+    if not raw_lines:
+        return [], 0
+    cap = max(1, int(limit))
+    col_cap = max(20, int(width) - 8)
+    shown = [ellipsize(line, col_cap) for line in raw_lines[:cap]]
+    remaining = max(0, len(raw_lines) - cap)
+    return shown, remaining
+
+
+def _extract_citations(citations) -> List[Dict[str, str]]:
+    """从 Agno Citations 提取去重前的 URL 与文档引用条目。"""
+    if citations is None:
+        return []
+    out: List[Dict[str, str]] = []
+    for item in getattr(citations, "urls", None) or ():
+        url = str(getattr(item, "url", None) or "").strip()
+        title = str(getattr(item, "title", None) or "").strip()
+        if url or title:
+            out.append({"title": title, "url": url})
+    for doc in getattr(citations, "documents", None) or ():
+        title = str(getattr(doc, "document_title", None) or getattr(doc, "file_name", None) or "").strip()
+        excerpt = str(getattr(doc, "cited_text", None) or "").strip()
+        if title or excerpt:
+            out.append({"title": title, "url": ellipsize(" ".join(excerpt.split()), 96)})
+    return out
+
+
+def _extract_memory_items(memories) -> List[str]:
+    """从 MemoryUpdateCompletedEvent.memories 提炼单行记忆摘要。"""
+    out: List[str] = []
+    for item in memories or ():
+        if isinstance(item, str):
+            text = item.strip()
+        elif isinstance(item, dict):
+            text = str(item.get("memory") or item.get("content") or "").strip()
+        else:
+            text = str(getattr(item, "memory", None) or getattr(item, "content", None) or "").strip()
+        if text:
+            out.append(" ".join(text.split()))
+    return out
+
+
+def _looks_redacted_blob(text: str) -> bool:
+    """Agno 把部分提供方的加密思考（如 redacted_thinking.data）合进 reasoning_content，
+    识别纯长串密文/base64 块避免把乱码打到终端。"""
+    stripped = text.strip()
+    if len(stripped) < 48 or any(ch.isspace() for ch in stripped):
+        return False
+    return all(ch.isalnum() or ch in "+/_=-" for ch in stripped)
+
+
+def _extract_reasoning_step_delta(step, cumulative_text: str, already: str) -> str:
+    """从 ReasoningStepEvent 提炼尚未输出的新增思考文本，避免与 delta 重复。"""
+    cum = str(cumulative_text or "")
+    if cum:
+        if already and cum.startswith(already):
+            return cum[len(already):]
+        if not already:
+            return cum
+    if step is None:
+        return ""
+    title = str(getattr(step, "title", None) or "").strip()
+    body = str(getattr(step, "reasoning", None) or "").strip()
+    if title and body:
+        chunk = f"{title}：{body}\n"
+    else:
+        chunk = (body or title) + ("\n" if (body or title) else "")
+    if chunk and chunk.strip() and chunk.strip() in already:
+        return ""
+    return chunk
+
+
 def _batch_change_note(result) -> Optional[str]:
     """委派收件时的改动汇总：改动文件清单与有动作被拒的子任务数。"""
     try:
@@ -191,15 +311,19 @@ def _args_diff(name: str, args) -> Optional[str]:
 
 
 class HumanEmitter:
-    """交互渲染：状态行、流式正文、工具行。"""
+    """交互渲染：状态行、流式正文、思考过程、工具树与系统活动。"""
 
     def __init__(self, theme=None, settings_get=None) -> None:
         self.status = StatusLine()
         self.line_open = False
         self.colors = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-        # theme 是返回主题名的回调（热切即时生效）；settings_get 读取 ui.tool_detail。
+        # theme 是返回主题名的回调（热切即时生效）；settings_get 读取 ui.* 显露档位。
         self._theme_name = theme or (lambda: "default")
         self._settings_get = settings_get
+        self._tool_summaries: Dict[str, str] = {}
+        self._thinking_open = False
+        self._thinking_col = 0
+        self._thinking_started_output = False
         name = str(self._theme_name())
         self.markdown = MarkdownStream(
             color=self.colors, theme=markdown_theme(name), code_theme=code_theme_for(name),
@@ -211,9 +335,25 @@ class HumanEmitter:
         if self.markdown.code_theme != expected:
             self.markdown.retarget(markdown_theme(name), expected)
 
+    def _setting(self, key: str, default):
+        getter = self._settings_get or (lambda k, d=None: d)
+        value = getter(key)
+        return default if value is None else value
+
+    def _thinking_detail(self) -> str:
+        return str(self._setting("ui.thinking_detail", "summary") or "summary")
+
     def _detail(self) -> str:
-        getter = self._settings_get or (lambda key, default=None: default)
-        return str(getter("ui.tool_detail") or "compact")
+        return str(self._setting("ui.tool_detail", "compact") or "compact")
+
+    def _activity_detail(self) -> str:
+        return str(self._setting("ui.activity_detail", "compact") or "compact")
+
+    def _tool_preview_lines(self) -> int:
+        try:
+            return max(1, int(self._setting("ui.tool_preview_lines", 8)))
+        except (TypeError, ValueError):
+            return 8
 
     def _terminal_width(self) -> int:
         return shutil.get_terminal_size().columns
@@ -228,8 +368,15 @@ class HumanEmitter:
             self._write(("" if self.line_open else "\n") + tail)
             self.line_open = True
 
+    def _close_thinking_stream(self) -> None:
+        if self._thinking_open:
+            self._write("\n")
+            self._thinking_open = False
+            self._thinking_col = 0
+
     def _line(self, text: str) -> None:
         self.status.clear()
+        self._close_thinking_stream()
         self._flush_markdown()
         self._write(("\n" if self.line_open else "") + sanitize(text) + "\n")
         self.line_open = False
@@ -237,6 +384,7 @@ class HumanEmitter:
     def _styled_line(self, text: str, ansi: str = "") -> None:
         """语义着色行：正文先过 sanitize 再包主题色 ANSI，绝不放大工具文本自带的转义。"""
         self.status.clear()
+        self._close_thinking_stream()
         self._flush_markdown()
         body = sanitize(text)
         if ansi and self.colors:
@@ -244,49 +392,321 @@ class HumanEmitter:
         self._write(("\n" if self.line_open else "") + body + "\n")
         self.line_open = False
 
+    def _guide_line(
+        self,
+        indent: str,
+        glyph: str,
+        text: str,
+        *,
+        text_token: str = "muted",
+        guide_token: str = "guide",
+        italic: bool = False,
+    ) -> None:
+        """带左侧单宽导引符号的语义行：导引符号与正文各自按主题 token 着色。"""
+        self.status.clear()
+        self._close_thinking_stream()
+        self._flush_markdown()
+        body = sanitize(text)
+        theme = str(self._theme_name())
+        if self.colors:
+            g_ansi = token_ansi(guide_token, theme)
+            t_ansi = token_ansi(text_token, theme, italic=italic)
+            g_part = f"{g_ansi}{glyph}\x1b[0m" if g_ansi else glyph
+            t_part = f"{t_ansi}{body}\x1b[0m" if t_ansi else body
+            rendered = f"{indent}{g_part} {t_part}"
+        else:
+            rendered = f"{indent}{glyph} {body}"
+        self._write(("\n" if self.line_open else "") + rendered + "\n")
+        self.line_open = False
+
+    def _stream_thinking_chunk(self, chunk: str, theme: str) -> None:
+        """full 档流式思考：逐字输出到对话主流，每行以弱化导引线 `╎` 起始并按终端列宽软折。"""
+        clean = sanitize(chunk)
+        if not clean:
+            return
+        self.status.clear()
+        self._flush_markdown()
+        if self.line_open:
+            self._write("\n")
+            self.line_open = False
+        if not self._thinking_started_output:
+            self._thinking_started_output = True
+        max_cols = max(20, self._terminal_width() - 4)
+        g_ansi = token_ansi("guide", theme) if self.colors else ""
+        t_ansi = token_ansi("thinking", theme, italic=True) if self.colors else ""
+        lead = f"  {g_ansi}{GLYPH['mark']}\x1b[0m " if g_ansi else f"  {GLYPH['mark']} "
+
+        def emit_styled(part: str) -> None:
+            if not part:
+                return
+            if t_ansi:
+                self._write(f"{t_ansi}{part}\x1b[0m")
+            else:
+                self._write(part)
+
+        for raw in clean.splitlines(keepends=True):
+            has_nl = raw.endswith("\n")
+            line = raw[:-1] if has_nl else raw
+            if not self._thinking_open:
+                self._write(lead)
+                self._thinking_open = True
+                self._thinking_col = 0
+            seg = ""
+            for ch in line:
+                w = max(0, display_width(ch))
+                if self._thinking_col and self._thinking_col + w > max_cols:
+                    emit_styled(seg)
+                    self._write("\n" + lead)
+                    seg = ch
+                    self._thinking_col = w
+                else:
+                    seg += ch
+                    self._thinking_col += w
+            emit_styled(seg)
+            if has_nl:
+                self._write("\n")
+                self._thinking_open = False
+                self._thinking_col = 0
+
+    def _emit_error_lines(self, text: str, limit: int, *, skip_first: bool = False) -> None:
+        lines = [sanitize(line) for line in str(text or "").splitlines() if line.strip()]
+        if skip_first and lines:
+            lines = lines[1:]
+        if not lines:
+            return
+        col_cap = max(20, self._terminal_width() - 8)
+        for line in lines[:limit]:
+            self._guide_line("      ", GLYPH["mark"], ellipsize(line, col_cap), text_token="error")
+        if len(lines) > limit:
+            self._guide_line(
+                "      ", GLYPH["mark"], f"… 还有 {len(lines) - limit} 行，按 Ctrl-O 查看全文",
+                text_token="dim",
+            )
+
     def event(self, kind: str, **data) -> None:
         self._sync_theme()
         theme = str(self._theme_name())
         if kind == "model_start":
             self.status.update(f"  \x1b[2m{GLYPH['working']} Working…\x1b[0m")
+        elif kind == "model_fallback":
+            primary = str(data.get("primary") or "主模型")
+            target = str(data.get("model") or "备用模型")
+            self._guide_line(
+                "  ", GLYPH["warn"], f"主模型 {primary} 异常，已切换至 {target}",
+                text_token="warning", guide_token="warning",
+            )
+        elif kind == "reasoning_start":
+            self._thinking_open = False
+            self._thinking_col = 0
+            self._thinking_started_output = False
+        elif kind == "reasoning_delta":
+            if self._thinking_detail() == "full" and data.get("text"):
+                self._stream_thinking_chunk(str(data["text"]), theme)
+        elif kind == "reasoning_done":
+            mode = self._thinking_detail()
+            self._close_thinking_stream()
+            duration = float(data.get("duration") or 0.0)
+            text = str(data.get("text") or "").strip()
+            redacted = bool(data.get("redacted"))
+            if mode == "summary":
+                if redacted and not text:
+                    self._guide_line(
+                        "  ", GLYPH["mark"], f"思考 {duration:.1f}s · 提供方已隐藏推理细节",
+                        text_token="thinking", italic=True,
+                    )
+                elif text:
+                    snippet = _thinking_summary_snippet(text, max(24, self._terminal_width() - 22))
+                    self._guide_line(
+                        "  ", GLYPH["mark"], f"思考 {duration:.1f}s · {snippet}",
+                        text_token="thinking", italic=True,
+                    )
+            elif mode == "full" and redacted and not self._thinking_started_output:
+                self._guide_line(
+                    "  ", GLYPH["mark"], f"思考 {duration:.1f}s · 提供方已隐藏推理细节",
+                    text_token="thinking", italic=True,
+                )
+            self._thinking_started_output = False
         elif kind == "content":
             self.status.clear()
+            self._close_thinking_stream()
             rendered = self.markdown.feed(sanitize(str(data["text"])))
             if rendered:
                 self._write(("" if self.line_open else "\n") + rendered)
                 self.line_open = True
         elif kind == "tool_start":
-            line = f"  {GLYPH['dot']} {ellipsize(tool_summary(data['tool'], data.get('args')), 160)}"
-            self._styled_line(line, "\x1b[2m" if self.colors else "")
-            if self._detail() == "verbose":
+            key = str(data.get("call_id") or data["tool"])
+            summary = ellipsize(tool_summary(data["tool"], data.get("args")), 160)
+            self._tool_summaries[key] = summary
+            detail = self._detail()
+            if detail == "minimal":
+                return
+            self._guide_line("  ", GLYPH["title"], summary, text_token="muted", guide_token="guide")
+            if detail == "verbose":
                 args = data.get("args")
-                if isinstance(args, dict) and args:
-                    shown = json.dumps(args, ensure_ascii=False, default=str)
-                    if len(shown) > 200:
-                        shown = shown[:197] + "…"
-                    self._styled_line(f"    {shown}", "\x1b[2m" if self.colors else "")
                 diff_text = _args_diff(str(data.get("tool", "")), args)
+                if isinstance(args, dict) and args:
+                    shown_items = [
+                        (k, v) for k, v in args.items()
+                        if not (diff_text and k in ("old_str", "new_str"))
+                    ]
+                    for arg_key, arg_val in shown_items[:8]:
+                        self._guide_line(
+                            "    ", GLYPH["mark"], f"{arg_key}: {_format_arg_value(arg_val)}",
+                            text_token="dim", guide_token="guide",
+                        )
+                    if len(shown_items) > 8:
+                        self._guide_line(
+                            "    ", GLYPH["mark"], f"… 还有 {len(shown_items) - 8} 个参数",
+                            text_token="dim", guide_token="guide",
+                        )
                 if diff_text:
-                    self._styled_line("    拟议修改片段（行号非文件行号，实际结果以工具返回为准）")
+                    self._guide_line(
+                        "    ", GLYPH["mark"], "拟议修改片段（行号非文件行号，实际结果以工具返回为准）",
+                        text_token="dim", guide_token="guide",
+                    )
                     rendered = render_diff(
                         diff_text, width=self._terminal_width(), color=self.colors, max_lines=INLINE_DIFF_LINES,
                     )
                     self._write(("" if self.line_open else "\n") + rendered)
                     self.line_open = False
         elif kind == "tool_done":
-            summary = _result_summary(data.get("result"))
+            key = str(data.get("call_id") or data["tool"])
+            start_summary = self._tool_summaries.pop(key, str(data["tool"]))
+            result = data.get("result")
+            summary = _result_summary(result)
             suffix = f" · {summary}" if summary else ""
             failed = bool(data.get("error"))
             mark = GLYPH["fail"] if failed else GLYPH["ok"]
-            self._styled_line(
-                f"  {mark} {data['tool']} {data['duration']:.1f}s{suffix}",
-                token_ansi("error" if failed else "success", theme),
+            status_token = "error" if failed else "success"
+            detail = self._detail()
+            if detail == "minimal":
+                self._styled_line(
+                    f"  {mark} {start_summary} · {data['duration']:.1f}s{suffix}",
+                    token_ansi(status_token, theme),
+                )
+                return
+            self._guide_line(
+                "    ", GLYPH["branch"], f"{mark} {data['duration']:.1f}s{suffix}",
+                text_token=status_token, guide_token="guide",
             )
+            if failed and detail == "compact":
+                err_body = data["error"] if isinstance(data.get("error"), str) else result
+                self._emit_error_lines(str(err_body or ""), 4, skip_first=bool(summary))
+            elif detail == "verbose":
+                body_source = result if result is not None and str(result).strip() else (
+                    data.get("error") if isinstance(data.get("error"), str) else ""
+                )
+                raw_text = str(body_source or "")
+                raw_lines = [line for line in raw_text.splitlines() if line.strip()]
+                if len(raw_lines) > 1 or (raw_lines and len(raw_lines[0]) > 120):
+                    shown, remaining = _result_preview_lines(
+                        raw_text, self._tool_preview_lines(), self._terminal_width(),
+                    )
+                    body_token = "error" if failed else "muted"
+                    for preview_line in shown:
+                        self._guide_line("      ", GLYPH["mark"], preview_line, text_token=body_token)
+                    if remaining:
+                        self._guide_line(
+                            "      ", GLYPH["mark"], f"… 还有 {remaining} 行，按 Ctrl-O 查看全文",
+                            text_token="dim",
+                        )
         elif kind == "tool_error":
-            self._styled_line(
-                f"  {GLYPH['fail']} {data['tool']} {data['duration']:.1f}s · {data.get('error') or 'error'}",
-                token_ansi("error", theme),
+            key = str(data.get("call_id") or data["tool"])
+            start_summary = self._tool_summaries.pop(key, str(data["tool"]))
+            err_text = str(data.get("error") or "error")
+            first_err = ellipsize(err_text.splitlines()[0] if err_text.splitlines() else err_text, 120)
+            detail = self._detail()
+            if detail == "minimal":
+                self._styled_line(
+                    f"  {GLYPH['fail']} {start_summary} · {data['duration']:.1f}s · {first_err}",
+                    token_ansi("error", theme),
+                )
+                return
+            self._guide_line(
+                "    ", GLYPH["branch"], f"{GLYPH['fail']} {data['duration']:.1f}s · {first_err}",
+                text_token="error", guide_token="guide",
             )
+            extra_cap = self._tool_preview_lines() if detail == "verbose" else 3
+            self._emit_error_lines(err_text, extra_cap, skip_first=True)
+        elif kind == "activity_done":
+            act_mode = self._activity_detail()
+            if act_mode == "off":
+                return
+            category = str(data.get("category") or "")
+            if category == "compaction":
+                parts: List[str] = ["已压缩上下文"]
+                if data.get("messages_compacted"):
+                    parts.append(f"{data['messages_compacted']} 条消息")
+                before, after = data.get("tokens_before"), data.get("tokens_after")
+                if before is not None and after is not None:
+                    parts.append(f"{_fmt_tokens(before)} → {_fmt_tokens(after)} tokens")
+                self._guide_line("  ", GLYPH["dot"], " · ".join(parts), text_token="muted")
+            elif category == "memory":
+                items = list(data.get("items") or ())
+                count = int(data.get("count") or len(items))
+                if count:
+                    self._guide_line("  ", GLYPH["dot"], f"已更新 {count} 条记忆", text_token="muted")
+                    if act_mode == "verbose":
+                        for item in items[:5]:
+                            self._guide_line("    ", GLYPH["mark"], ellipsize(item, 110), text_token="dim")
+                        if len(items) > 5:
+                            self._guide_line("    ", GLYPH["mark"], f"… 还有 {len(items) - 5} 条记忆", text_token="dim")
+            elif category == "compression":
+                parts = ["已压缩工具结果"]
+                if data.get("tool_results_compressed"):
+                    parts.append(f"{data['tool_results_compressed']} 条")
+                orig, comp = data.get("original_size"), data.get("compressed_size")
+                if orig is not None and comp is not None:
+                    parts.append(f"{orig} → {comp}")
+                self._guide_line("  ", GLYPH["dot"], " · ".join(parts), text_token="muted")
+            elif act_mode == "verbose":
+                if category == "hook":
+                    phase = "前置钩子" if data.get("phase") == "pre" else "后置钩子"
+                    name = str(data.get("name") or "")
+                    dur = data.get("duration")
+                    dur_s = f" · {dur:.2f}s" if isinstance(dur, (int, float)) else ""
+                    label = f"{phase} {name}{dur_s}" if name else f"{phase}{dur_s}"
+                    self._guide_line("  ", GLYPH["dot"], label, text_token="dim")
+                elif category == "session_summary":
+                    self._guide_line("  ", GLYPH["dot"], "已更新会话摘要", text_token="dim")
+                elif category == "custom":
+                    msg = str(data.get("message") or "").strip()
+                    if msg:
+                        self._guide_line("  ", GLYPH["dot"], ellipsize(msg, 140), text_token="dim")
+        elif kind == "model_done":
+            if self._activity_detail() != "verbose":
+                return
+            parts = []
+            model_name = str(data.get("model") or "").strip()
+            parts.append(f"请求 {model_name}" if model_name else "模型请求")
+            ttft = data.get("ttft")
+            if isinstance(ttft, (int, float)) and ttft > 0:
+                parts.append(f"首字 {ttft:.1f}s")
+            tok_parts: List[str] = []
+            if data.get("input_tokens"):
+                tok_parts.append(f"输入 {_fmt_tokens(data['input_tokens'])}")
+            if data.get("output_tokens"):
+                tok_parts.append(f"输出 {_fmt_tokens(data['output_tokens'])}")
+            if data.get("reasoning_tokens"):
+                tok_parts.append(f"思考 {_fmt_tokens(data['reasoning_tokens'])}")
+            if data.get("cache_read_tokens"):
+                tok_parts.append(f"缓存命中 {_fmt_tokens(data['cache_read_tokens'])}")
+            if tok_parts:
+                parts.append(" / ".join(tok_parts))
+            if len(parts) > 1:
+                self._guide_line("  ", GLYPH["dot"], " · ".join(parts), text_token="dim")
+        elif kind == "citations":
+            if self._activity_detail() == "off":
+                return
+            items = list(data.get("items") or ())
+            if not items:
+                return
+            self._guide_line("  ", GLYPH["dot"], "引用来源", text_token="muted")
+            for idx, item in enumerate(items[:10], 1):
+                title = str(item.get("title") or "").strip()
+                url = str(item.get("url") or "").strip()
+                body = f"[{idx}] {title} — {url}" if (title and url) else f"[{idx}] {title or url}"
+                self._guide_line("    ", GLYPH["mark"], ellipsize(body, max(32, self._terminal_width() - 8)), text_token="dim")
         elif kind == "error":
             self._styled_line(
                 f"  {GLYPH['fail']} {display_message(data.get('message'), data.get('error_type'), data.get('error_id'))}",
@@ -322,6 +742,7 @@ class HumanEmitter:
 
     def close(self) -> None:
         self.status.clear()
+        self._close_thinking_stream()
         self._flush_markdown()
         if self.line_open:
             self._write("\n")
@@ -755,12 +1176,74 @@ def _drain(
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
     tool_start: Dict[str, float] = {}
+    hook_start: Dict[tuple, float] = {}
     summary: Dict = {"error_type": None, "error_id": None}
     memory_run_token = None
     run_id: Optional[str] = None
     pieces: list = []
     completed = False
     retired_events: list = []  # 被替换下来的旧事件流，保持引用到本轮结束
+    interactive_render = not isinstance(render, (PlainEmitter, JsonEmitter))
+    primary_model = getattr(getattr(agent, "model", None), "id", None)
+    fallback_notified: Optional[str] = None
+    model_req_started: Optional[float] = None
+    reasoning_active = False
+    reasoning_started: Optional[float] = None
+    reasoning_buf: List[str] = []
+    reasoning_redacted = False
+    citations_seen: List[Dict[str, str]] = []
+    citations_keys: Set[tuple] = set()
+
+    def _collect_citations(raw_citations) -> None:
+        if not interactive_render or raw_citations is None:
+            return
+        for item in _extract_citations(raw_citations):
+            dedup = (item.get("title", ""), item.get("url", ""))
+            if dedup not in citations_keys:
+                citations_keys.add(dedup)
+                citations_seen.append(item)
+
+    def _emit_reasoning_chunk(chunk: str = "", *, redacted: bool = False) -> None:
+        nonlocal reasoning_active, reasoning_started, reasoning_redacted
+        if not interactive_render:
+            return
+        if not reasoning_active:
+            reasoning_active = True
+            reasoning_started = time.monotonic()
+            reasoning_buf.clear()
+            reasoning_redacted = False
+            render.event("reasoning_start")
+        if redacted:
+            reasoning_redacted = True
+            render.event(
+                "reasoning_delta", text="", redacted=True,
+                chars=sum(len(part) for part in reasoning_buf),
+            )
+        elif chunk:
+            reasoning_buf.append(chunk)
+            render.event(
+                "reasoning_delta", text=chunk, redacted=False,
+                chars=sum(len(part) for part in reasoning_buf),
+            )
+
+    def _close_reasoning() -> None:
+        nonlocal reasoning_active, reasoning_started, reasoning_redacted
+        if not reasoning_active:
+            return
+        duration = max(0.0, time.monotonic() - reasoning_started) if reasoning_started is not None else 0.0
+        text = "".join(reasoning_buf)
+        if interactive_render:
+            render.event(
+                "reasoning_done",
+                text=text,
+                duration=duration,
+                redacted=reasoning_redacted and not text.strip(),
+            )
+        reasoning_active = False
+        reasoning_started = None
+        reasoning_buf.clear()
+        reasoning_redacted = False
+
     save_token = save_approvals.set({})
     override_token = approved_overrides.set({})
 
@@ -786,13 +1269,62 @@ def _drain(
                             agent.cancel_run(run_id=run_id)
                             handle["cancel_native"] = True
                 if isinstance(event, agent_events.ModelRequestStartedEvent):
-                    render.event("model_start")
-                elif isinstance(event, agent_events.RunContentEvent) and event.content:
-                    pieces.append(str(event.content))
-                    render.event("content", text=str(event.content))
+                    _close_reasoning()
+                    model_req_started = time.monotonic()
+                    req_model = getattr(event, "model", None)
+                    req_provider = getattr(event, "model_provider", None)
+                    if (interactive_render and primary_model and req_model
+                            and req_model != primary_model and req_model != fallback_notified):
+                        fallback_notified = req_model
+                        render.event(
+                            "model_fallback", primary=primary_model,
+                            model=req_model, provider=req_provider,
+                        )
+                    if interactive_render:
+                        render.event("model_start", model=req_model, provider=req_provider)
+                    else:
+                        render.event("model_start")
+                elif isinstance(event, agent_events.ReasoningStartedEvent):
+                    if interactive_render and not reasoning_active:
+                        reasoning_active = True
+                        reasoning_started = time.monotonic()
+                        reasoning_buf.clear()
+                        reasoning_redacted = False
+                        render.event("reasoning_start")
+                elif isinstance(event, agent_events.ReasoningContentDeltaEvent):
+                    if getattr(event, "reasoning_content", None):
+                        _emit_reasoning_chunk(str(event.reasoning_content))
+                elif isinstance(event, agent_events.ReasoningStepEvent):
+                    delta = _extract_reasoning_step_delta(
+                        getattr(event, "content", None),
+                        getattr(event, "reasoning_content", ""),
+                        "".join(reasoning_buf),
+                    )
+                    if delta:
+                        _emit_reasoning_chunk(delta)
+                elif isinstance(event, agent_events.ReasoningCompletedEvent):
+                    _close_reasoning()
+                elif isinstance(event, agent_events.RunContentEvent):
+                    if getattr(event, "reasoning_content", None):
+                        raw_reasoning = str(event.reasoning_content)
+                        if _looks_redacted_blob(raw_reasoning):
+                            _emit_reasoning_chunk("", redacted=True)
+                        else:
+                            _emit_reasoning_chunk(raw_reasoning)
+                    if getattr(event, "redacted_reasoning_content", None):
+                        _emit_reasoning_chunk("", redacted=True)
+                    if getattr(event, "citations", None):
+                        _collect_citations(event.citations)
+                    if event.content:
+                        _close_reasoning()
+                        pieces.append(str(event.content))
+                        render.event("content", text=str(event.content))
+                    if interactive_render and getattr(event, "image", None) is not None:
+                        render.event("media_images", images=[event.image])
                 elif isinstance(event, (
                     agent_events.ToolCallStartedEvent, agent_events.ToolCallCompletedEvent, agent_events.ToolCallErrorEvent,
                 )) and event.tool:
+                    _close_reasoning()
                     if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
                         # 温和插话的打断点：当前工具结束、或模型要发起新工具时，才请求原生取消。
                         handle["cancel_native"] = True
@@ -801,7 +1333,7 @@ def _drain(
                     name = getattr(tool, "tool_name", None) or "tool"
                     call_id = getattr(tool, "tool_call_id", None)
                     key = call_id or name
-                    private = {} if isinstance(render, (PlainEmitter, JsonEmitter)) else {"call_id": call_id}
+                    private = {} if not interactive_render else {"call_id": call_id}
                     if isinstance(event, agent_events.ToolCallStartedEvent):
                         tool_start[key] = time.monotonic()
                         render.event("tool_start", tool=name, args=getattr(tool, "tool_args", None), **private)
@@ -826,6 +1358,8 @@ def _drain(
                                 result if isinstance(result, str) and name in file_tools
                                 and result.startswith("Error") else None
                             )
+                            if getattr(event, "images", None):
+                                private["images"] = event.images
                         render.event(
                             "tool_done", tool=name, duration=_tool_duration(tool, tool_start.pop(key, None)),
                             **private,
@@ -837,12 +1371,121 @@ def _drain(
                             if batch_note:
                                 render.event("warning", message=batch_note)
                 elif isinstance(event, agent_events.ModelRequestCompletedEvent):
+                    _close_reasoning()
                     if getattr(event, "input_tokens", None):
                         summary["context_tokens"] = event.input_tokens
+                    if interactive_render:
+                        elapsed = time.monotonic() - model_req_started if model_req_started is not None else None
+                        render.event(
+                            "model_done",
+                            model=getattr(event, "model", None),
+                            provider=getattr(event, "model_provider", None),
+                            input_tokens=getattr(event, "input_tokens", None),
+                            output_tokens=getattr(event, "output_tokens", None),
+                            total_tokens=getattr(event, "total_tokens", None),
+                            reasoning_tokens=getattr(event, "reasoning_tokens", None),
+                            cache_read_tokens=getattr(event, "cache_read_tokens", None),
+                            cache_write_tokens=getattr(event, "cache_write_tokens", None),
+                            ttft=getattr(event, "time_to_first_token", None),
+                            duration=elapsed,
+                        )
+                elif isinstance(event, agent_events.CompactionStartedEvent):
+                    _close_reasoning()
+                    if interactive_render:
+                        render.event("activity_start", category="compaction", label="压缩上下文中…")
+                elif isinstance(event, agent_events.CompactionCompletedEvent):
+                    if interactive_render:
+                        render.event(
+                            "activity_done",
+                            category="compaction",
+                            messages_compacted=getattr(event, "messages_compacted", None),
+                            tokens_before=getattr(event, "tokens_before", None),
+                            tokens_after=getattr(event, "tokens_after", None),
+                            archived=getattr(event, "archived", None),
+                        )
+                elif isinstance(event, agent_events.MemoryUpdateStartedEvent):
+                    _close_reasoning()
+                    if interactive_render:
+                        render.event("activity_start", category="memory", label="更新记忆中…")
+                elif isinstance(event, agent_events.MemoryUpdateCompletedEvent):
+                    if interactive_render:
+                        memories = getattr(event, "memories", None) or []
+                        render.event(
+                            "activity_done",
+                            category="memory",
+                            count=len(memories),
+                            items=_extract_memory_items(memories),
+                        )
+                elif isinstance(event, agent_events.PreHookStartedEvent):
+                    if interactive_render:
+                        name = str(getattr(event, "pre_hook_name", None) or "")
+                        hook_start[("pre", name)] = time.monotonic()
+                        render.event(
+                            "activity_start", category="hook", phase="pre", name=name,
+                            label=f"前置钩子 {name}…" if name else "前置钩子…",
+                        )
+                elif isinstance(event, agent_events.PreHookCompletedEvent):
+                    if interactive_render:
+                        name = str(getattr(event, "pre_hook_name", None) or "")
+                        started = hook_start.pop(("pre", name), None)
+                        dur = time.monotonic() - started if started is not None else None
+                        render.event("activity_done", category="hook", phase="pre", name=name, duration=dur)
+                elif isinstance(event, agent_events.PostHookStartedEvent):
+                    _close_reasoning()
+                    if interactive_render:
+                        name = str(getattr(event, "post_hook_name", None) or "")
+                        hook_start[("post", name)] = time.monotonic()
+                        render.event(
+                            "activity_start", category="hook", phase="post", name=name,
+                            label=f"后置钩子 {name}…" if name else "后置钩子…",
+                        )
+                elif isinstance(event, agent_events.PostHookCompletedEvent):
+                    if interactive_render:
+                        name = str(getattr(event, "post_hook_name", None) or "")
+                        started = hook_start.pop(("post", name), None)
+                        dur = time.monotonic() - started if started is not None else None
+                        render.event("activity_done", category="hook", phase="post", name=name, duration=dur)
+                elif isinstance(event, agent_events.CompressionStartedEvent):
+                    if interactive_render:
+                        render.event("activity_start", category="compression", label="压缩工具结果中…")
+                elif isinstance(event, agent_events.CompressionCompletedEvent):
+                    if interactive_render:
+                        render.event(
+                            "activity_done",
+                            category="compression",
+                            tool_results_compressed=getattr(event, "tool_results_compressed", None),
+                            original_size=getattr(event, "original_size", None),
+                            compressed_size=getattr(event, "compressed_size", None),
+                        )
+                elif isinstance(event, agent_events.SessionSummaryStartedEvent):
+                    if interactive_render:
+                        render.event("activity_start", category="session_summary", label="生成会话摘要中…")
+                elif isinstance(event, agent_events.SessionSummaryCompletedEvent):
+                    if interactive_render:
+                        render.event("activity_done", category="session_summary")
+                elif isinstance(event, agent_events.CustomEvent):
+                    if interactive_render:
+                        msg = (
+                            getattr(event, "message", None)
+                            or getattr(event, "label", None)
+                            or getattr(event, "content", None)
+                        )
+                        if msg:
+                            render.event("activity_done", category="custom", message=str(msg))
                 elif isinstance(event, agent_events.RunPausedEvent):
+                    _close_reasoning()
                     paused = event
                     break
                 elif isinstance(event, agent_events.RunCompletedEvent):
+                    _close_reasoning()
+                    if getattr(event, "citations", None):
+                        _collect_citations(event.citations)
+                    if interactive_render and citations_seen:
+                        render.event("citations", items=list(citations_seen))
+                        citations_seen.clear()
+                        citations_keys.clear()
+                    if interactive_render and getattr(event, "images", None):
+                        render.event("media_images", images=event.images)
                     if not summary.get("cancelled"):
                         completed = True
                     metrics = getattr(event, "metrics", None)
@@ -853,6 +1496,7 @@ def _drain(
                         if usage is not None:
                             summary["usage"] = usage
                 elif isinstance(event, agent_events.RunErrorEvent):
+                    _close_reasoning()
                     error_type, error_id = identify_event(event)
                     logger.error("run error: error_type=%s error_id=%s message=%s",
                                  error_type, error_id, event.content or "run error")
@@ -862,12 +1506,14 @@ def _drain(
                     render.event("error", message=event.content,
                                  error_type=error_type, error_id=error_id)
                 elif isinstance(event, agent_events.RunCancelledEvent):
+                    _close_reasoning()
                     logger.warning("run cancelled")
                     summary["cancelled"] = True
                     if not summary.get("aborted"):
                         render.event("cancelled")
 
             if paused is None:
+                _close_reasoning()
                 break
 
             if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):

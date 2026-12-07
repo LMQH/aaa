@@ -86,9 +86,12 @@ class Controller:
         self.after_stop: Optional[tuple] = None
         self.current_text: Optional[str] = None
         self.tool_calls: list = []
-        # 运行态摘要：本轮启动单调时间戳与当前活跃工具名（活动行显示用）。
+        # 运行态摘要：本轮启动单调时间戳、活跃工具、思考进度与系统活动标签（活动行显示用）。
         self.started_at: Optional[float] = None
         self.current_tool: Optional[str] = None
+        self.current_activity: Optional[str] = None
+        self.thinking_active: bool = False
+        self.thinking_chars: int = 0
         self.background = getattr(state, "background_delegation", None)
         self.background_paused = False
         self.start_background = None
@@ -164,6 +167,9 @@ class Controller:
         self.tool_calls = []
         self.started_at = time.monotonic()
         self.current_tool = None
+        self.current_activity = None
+        self.thinking_active = False
+        self.thinking_chars = 0
         self.handle = handle
         self.session_id = self.state.session_id
         self.phase = "starting"
@@ -198,6 +204,10 @@ class Controller:
                     self.background_paused = False
                 self.answer(False)
                 self.handle = None
+                self.current_tool = None
+                self.current_activity = None
+                self.thinking_active = False
+                self.thinking_chars = 0
                 self.phase = "idle"
                 self.done.set()
         held, self.after_stop = self.after_stop, None
@@ -371,8 +381,31 @@ class Controller:
         self.cancel()
 
     def _track_tools(self, kind, data):
-        """记录本轮已发生的工具调用及状态，供停止后发送的消息说明打断前的进度。"""
-        if kind == "tool_start":
+        """记录本轮已发生的工具调用、思考进度与系统活动状态，供活动行与打断续发使用。"""
+        if kind == "reasoning_start":
+            self.thinking_active = True
+            self.thinking_chars = 0
+            self.current_activity = None
+        elif kind == "reasoning_delta":
+            self.thinking_active = True
+            chars = data.get("chars")
+            if isinstance(chars, int):
+                self.thinking_chars = chars
+        elif kind == "reasoning_done":
+            self.thinking_active = False
+            self.thinking_chars = 0
+        elif kind == "activity_start":
+            self.current_activity = str(data.get("label") or "") or None
+        elif kind == "activity_done":
+            self.current_activity = None
+        elif kind == "content":
+            self.thinking_active = False
+            self.thinking_chars = 0
+            self.current_activity = None
+        elif kind == "tool_start":
+            self.thinking_active = False
+            self.thinking_chars = 0
+            self.current_activity = None
             self.current_tool = str(data.get("tool", "")) or None
             self.tool_calls.append({
                 "name": str(data.get("tool", "")), "args": data.get("args"),

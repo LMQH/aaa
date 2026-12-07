@@ -53,8 +53,16 @@ def _themes() -> Tuple[str, ...]:
     return UI_THEMES
 
 
+def _thinking_detail_modes() -> Tuple[str, ...]:
+    return ("off", "summary", "full")
+
+
 def _tool_detail_modes() -> Tuple[str, ...]:
-    return ("compact", "verbose")
+    return ("minimal", "compact", "verbose")
+
+
+def _activity_detail_modes() -> Tuple[str, ...]:
+    return ("off", "compact", "verbose")
 
 
 def _motion_modes() -> Tuple[str, ...]:
@@ -171,9 +179,17 @@ KEYS: Tuple[Key, ...] = (
     Key("ui.theme", "default", "str",
         "配色主题（default=默认深色，contrast=高对比，neon=霓虹，light=浅色终端，ansi=终端原生 16 色），切换即时生效",
         choices=lambda: list(_themes()), apply=APPLY_IMMEDIATE),
-    Key("ui.tool_detail", "compact", "str",
-        "工具展示粒度（compact=语义单行，verbose=参数摘要与着色 diff）", choices=_tool_detail_modes,
+    Key("ui.thinking_detail", "summary", "str",
+        "思考过程显露（off=隐藏，summary=结束后摘要，full=流式完整思考）", choices=_thinking_detail_modes,
         apply=APPLY_IMMEDIATE),
+    Key("ui.tool_detail", "compact", "str",
+        "工具过程显露（minimal=单行结果，compact=树状摘要，verbose=参数、diff 与返回预览）", choices=_tool_detail_modes,
+        apply=APPLY_IMMEDIATE),
+    Key("ui.activity_detail", "compact", "str",
+        "系统运行活动显露（off=仅降级提示，compact=压缩/记忆/引用，verbose=含钩子与每步指标）",
+        choices=_activity_detail_modes, apply=APPLY_IMMEDIATE),
+    Key("ui.tool_preview_lines", 8, "int", "verbose 档工具返回正文的行内预览上限",
+        minimum=1, maximum=40, apply=APPLY_IMMEDIATE),
     Key("ui.motion", "full", "str",
         "运行态动效（full=低帧率旋转与计时，reduced=静态图标与计时，none=纯静态）", choices=_motion_modes,
         apply=APPLY_IMMEDIATE),

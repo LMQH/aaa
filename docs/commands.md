@@ -23,13 +23,13 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `Shift+Enter` | 插入换行，不发送；iTerm2/WezTerm/ghostty/VS Code 由 CLI 自动开启修饰键上报，无需配置。tmux 内默认会把 Shift+Enter 压成回车，需在 `~/.tmux.conf` 加 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"`（未配置时启动会提示）；kitty 与 macOS Terminal 不支持，需自行映射或改用 `Ctrl-J`。经 ssh 直连远端时终端类型不会传过去，Shift+Enter 不可用：改用 `Ctrl-J` 换行，或在远端套一层 tmux |
 | `Ctrl-J` | 兼容换行 |
 | `Alt+Enter` | 运行中把草稿排队，等当前轮结束后自动执行（与 Up 取回历史、Alt+Up 取回队列并列的业内惯例键位） |
-| `Esc` | 补全菜单打开时关闭；审批待决时拒绝；否则收起工具详情；运行中立即打断（温和插话挂起时升级为立即打断） |
+| `Esc` | 补全菜单打开时关闭；审批待决时若详情抽屉已展开先收起抽屉，否则拒绝；普通态收起详情抽屉或立即打断运行（温和插话挂起时升级为立即打断） |
 | `Ctrl-C` | 清空草稿（Up 取回）；窗口期内再次按下退出；审批时草稿为空则拒绝 |
 | `Ctrl-D` | 空草稿空闲时退出 |
 | `Ctrl-G` | `$VISUAL`/`$EDITOR` 编辑草稿，失败保留原稿 |
 | `Alt+Up` | 从当前会话的暂停队列取回最近一条 |
-| `Ctrl-O` | 展开/收起最近一次工具调用的完整参数与实际返回结果，不抢草稿焦点 |
-| `PgUp` / `PgDn` | 补全菜单打开时按页移动；工具详情展开时按页滚动；报告面板内滚动内容；都不覆盖草稿 |
+| `Ctrl-O` | 展开/收起本轮完整思考段与全部工具调用详情（打开后 `←`/`→` 切条目、`↑`/`↓` 逐行滚动、`Esc` 关闭），不抢草稿焦点 |
+| `PgUp` / `PgDn` | 补全菜单打开时按页移动；详情抽屉展开时按页滚动（静默兼容）；报告面板内滚动内容；都不覆盖草稿 |
 | 报告面板 | `/help`、`/todos`、`/skills`、`/insight`、`/trust`、`/usage` 以带边框和标题的全屏面板显示；`Esc` 关闭返回输入区，内容不写入滚动历史 |
 | `Shift+Tab` | 空闲时循环协作模式（`default → plan → 自定义`，按注册表 `order`）；运行、审批或停止期间拒绝。权限模式改用 `/mode` |
 

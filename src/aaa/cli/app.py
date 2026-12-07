@@ -807,6 +807,11 @@ def _run_application(
 
         @kb.add("escape", filter=approval_filter, eager=True)
         def _(event) -> None:
+            # 审批挂起期间若已打开详情抽屉，Esc 优先收起抽屉，避免误拒审批。
+            if tool_details.expanded:
+                tool_details.toggle()
+                event.app.invalidate()
+                return
             controller.answer(False)
 
         @kb.add("c-c", filter=approval_filter, eager=True)
@@ -868,7 +873,18 @@ def _run_application(
             if controller.phase == "stopping":
                 parts.append(f"{_motion_glyph(motion)} 正在停止… · {controller.elapsed_seconds()}s")
             elif controller.busy and controller.approval is None:
-                label = controller.current_tool or ("思考中…" if controller.phase == "running" else "启动中…")
+                if controller.current_tool:
+                    label = controller.current_tool
+                elif getattr(controller, "current_activity", None):
+                    label = controller.current_activity
+                elif getattr(controller, "thinking_active", False):
+                    chars = int(getattr(controller, "thinking_chars", 0) or 0)
+                    if str(settings.get("ui.thinking_detail")) == "summary" and chars > 0:
+                        label = f"思考中… · 已思考 {chars} 字"
+                    else:
+                        label = "思考中…"
+                else:
+                    label = "思考中…" if controller.phase == "running" else "启动中…"
                 parts.append(f"{_motion_glyph(motion)} {label} · {controller.elapsed_seconds()}s")
             if controller.queue:
                 parts.append(f"排队 {len(controller.queue)}")
@@ -914,7 +930,7 @@ def _run_application(
         @kb.add("c-o", filter=~approval_filter)
         def _(event) -> None:
             if not tool_details.toggle():
-                print(f"{GLYPH['dot']} 暂无工具详情。")
+                print(f"{GLYPH['dot']} 暂无本轮详情。")
             elif tool_details.expanded and detail_height() == 0:
                 tool_details.toggle()
                 print(f"{GLYPH['dot']} 窗口太矮：收起草稿或放大窗口后再按 Ctrl-O。")
@@ -922,19 +938,39 @@ def _run_application(
 
         @kb.add("c-o", filter=approval_filter)
         def _(event) -> None:
-            """审批挂起期间展开/收起工具详情，不退出、不拒绝当前审批。"""
+            """审批挂起期间展开/收起本轮详情，不退出、不拒绝当前审批。"""
             if not tool_details.toggle():
-                print(f"{GLYPH['dot']} 暂无工具详情。")
+                print(f"{GLYPH['dot']} 暂无本轮详情。")
             event.app.invalidate()
 
         details_open = Condition(lambda: tool_details.expanded)
 
-        @kb.add("pageup", filter=details_open)
+        @kb.add("up", filter=details_open & ~approval_filter & ~plan_filter, eager=True)
+        def _(event) -> None:
+            tool_details.scroll_lines(-1)
+            event.app.invalidate()
+
+        @kb.add("down", filter=details_open & ~approval_filter & ~plan_filter, eager=True)
+        def _(event) -> None:
+            tool_details.scroll_lines(1)
+            event.app.invalidate()
+
+        @kb.add("left", filter=details_open & ~plan_filter, eager=True)
+        def _(event) -> None:
+            tool_details.step(-1)
+            event.app.invalidate()
+
+        @kb.add("right", filter=details_open & ~plan_filter, eager=True)
+        def _(event) -> None:
+            tool_details.step(1)
+            event.app.invalidate()
+
+        @kb.add("pageup", filter=details_open, eager=True)
         def _(event) -> None:
             tool_details.scroll(-1)
             event.app.invalidate()
 
-        @kb.add("pagedown", filter=details_open)
+        @kb.add("pagedown", filter=details_open, eager=True)
         def _(event) -> None:
             tool_details.scroll(1)
             event.app.invalidate()
@@ -998,7 +1034,7 @@ def _run_application(
             last_interrupt[0] = now
             print(f"{GLYPH['dot']} 再按一次 Ctrl-C 退出")
 
-        @kb.add("up", filter=~approval_filter)
+        @kb.add("up", filter=~approval_filter & ~plan_filter & ~details_open)
         def _(event) -> None:
             buffer = event.current_buffer
             if buffer.complete_state:
@@ -1627,6 +1663,41 @@ def _run_application(
                 session.app.output.write_raw(sequence + "\n")
             session.app.invalidate()
 
+        def show_media_images(media_items, *, seen: Optional[set] = None) -> None:
+            """展示 Agno 工具/回复附带的 Image 列表（支持本地路径与原始字节）。"""
+            if not media_items or not bool(settings.get("ui.images")):
+                return
+            paths: List[Path] = []
+            shown = seen if seen is not None else set()
+            for item in media_items:
+                fp = getattr(item, "filepath", None)
+                if fp:
+                    path = Path(str(fp))
+                    if path.is_file() and path not in shown:
+                        shown.add(path)
+                        paths.append(path)
+                        continue
+                raw = getattr(item, "content", None)
+                if isinstance(raw, (bytes, bytearray)) and raw:
+                    data = bytes(raw)
+                    name = str(getattr(item, "id", None) or "image.png")
+                    if len(data) > image_max_bytes:
+                        print_formatted_text(f"[图片] {name} 超过 {settings.get('ui.image_max_kb')}KB，未内联显示")
+                        continue
+                    if protocol is None:
+                        print_formatted_text(images_mod.label(Path(name), data))
+                        continue
+                    columns = session.app.output.get_size().columns
+                    sequence = (
+                        images_mod.encode_iterm2(data, name, columns)
+                        if protocol == images_mod.ITERM2
+                        else images_mod.encode_kitty(data, columns)
+                    )
+                    session.app.output.write_raw(sequence + "\n")
+                    session.app.invalidate()
+            if paths:
+                show_images(paths)
+
         class AppRenderer(HumanEmitter):
             """事件先更新 HUD，再按统一渲染输出。"""
 
@@ -1657,6 +1728,9 @@ def _run_application(
                             hud["items"] = normalize(payload["todos"])
                     except (ValueError, TypeError):
                         pass
+                if kind == "media_images":
+                    show_media_images(data.get("images"))
+                    return
                 if kind != "model_start":
                     super().event(kind, **data)
                 if kind == "tool_done" and not data.get("error"):
@@ -1665,6 +1739,8 @@ def _run_application(
                     )
                     if found:
                         show_images(found)
+                    if data.get("images"):
+                        show_media_images(data.get("images"), seen=set(found))
 
         def reload_session_hud() -> None:
             tool_details.clear()

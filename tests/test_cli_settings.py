@@ -171,8 +171,9 @@ class InteractiveRunTest(unittest.TestCase):
         self.assertIn("ui.theme", changed)
 
     def test_bool_toggles_in_place_with_space(self):
-        # 外观页第 4 项是 ui.images（bool，默认 True）：↓↓↓ Space 翻转，Esc 关闭。
-        s, applied, _changed = self._run("\x1b[B\x1b[B\x1b[B \x1b")
+        # 移到外观页的 ui.images（bool，默认 True）：按索引下移 + Space 翻转，Esc 关闭。
+        steps = sv.COMMON_KEYS["ui"].index("ui.images")
+        s, applied, _changed = self._run("\x1b[B" * steps + " \x1b")
         self.assertFalse(s.get("ui.images"))
         self.assertEqual(applied, [("ui.images", "false")])
 
