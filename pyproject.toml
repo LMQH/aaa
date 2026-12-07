@@ -5,7 +5,7 @@ description = "终端里的 Agno agent harness（aaa）"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 authors = [{ name = "LMQH" }]
 keywords = ["agent", "agno", "cli", "harness", "terminal"]
 classifiers = [
