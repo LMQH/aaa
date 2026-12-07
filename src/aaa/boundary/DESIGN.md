@@ -6,8 +6,8 @@
 
 ## 拥有者与不变量
 
-- **权限约束轴（`SandboxMode`）**：封闭三档——`read-only`（默认）、`workspace-write`、`danger-full-access`；`MODES` 是唯一来源，`cli/args` 的 `--permission`、`/mode` 与 `config.settings` 的 `boundary.default_mode` 均取自它。
-- **交互偏好轴（`ApprovalPolicy`）**：封闭三档——`hitl`、`on-request`（交互默认）、`never`（非交互与后台委派子代理强制落此档）；`APPROVAL_POLICIES` 是唯一来源，`cli/args` 的 `--approval`、`/approval` 与 `config.settings` 的 `boundary.default_approval` 均取自它。
+- **权限约束轴（`SandboxMode`）**：封闭三档——`read-only`、`workspace-write`（默认）、`danger-full-access`；`MODES` 与 `DEFAULT_MODE` 是唯一来源，`cli/args` 的 `--permission`、`/permissions` 与 `config.settings` 的 `boundary.default_mode` 均取自它。
+- **交互偏好轴（`ApprovalPolicy`）**：封闭三档——`hitl`、`on-request`（交互默认）、`never`（非交互与后台委派子代理强制落此档）；`APPROVAL_POLICIES` 是唯一来源，`cli/args` 的 `--approval`、`/permissions` 与 `config.settings` 的 `boundary.default_approval` 均取自它。
   - **铁律**：静默绝不扩权。`never` 档只抑制人工弹窗，凡需拦截的越界、危险、提权、未声明只读外部工具或无沙箱降级命令一律返回 `deny`。
 - **`SandboxPolicy`（不可变值对象）**：
   - `read-only`：`writable_roots = ()`，禁止一切文件写。
@@ -18,7 +18,7 @@
   - `ALWAYS_ASK_TOOLS`（`create_plugin`、`create_skill`）或 `always_ask=True`：`never` 返回 `deny`，其余返回 `confirm`（不可进「本会话总是允许」缓存）。
   - 读类内置工具（`read_file`、`list_files`、`grep`、`find`）与任务清单/只读辅助工具：一律 `allow`。
   - 写类内置工具（`write_file`、`edit_file`、`move_file`、`delete_file`）：先用 `SandboxPolicy.can_write` 校验全部目标路径——任一越界则 `never` 返回 `deny`、其余返回 `confirm`；均在可写范围内时 `hitl` 返回 `confirm`、其余 `allow`。
-  - 命令类工具（`run_shell_command`、`run_powershell`）：依次检查危险命令清单（全模式含 `danger-full-access`）、显式提权标记（`escalate=True`）、受限模式下的无沙箱降级（`sandbox_available == False`）——命中任一则 `never` 返回 `deny`、其余返回 `confirm`；其余正常命令在 `hitl` 返回 `confirm`、其余 `allow`。
+  - 命令类工具（`run_shell_command`、`run_powershell`）：依次检查极薄危险命令清单（POSIX 仅 `rm -f` 及包装穿透；交互主会话显式 `danger-full-access` + `never` 时放行，其余受限/非交互/子代理 `never` 返 `deny`、`on-request`/`hitl` 返 `confirm`）、显式提权标记（`escalate=True`）、受限模式下的无沙箱降级（`sandbox_available == False`）——命中任一则 `never` 返回 `deny`、其余返回 `confirm`；其余正常命令在 `hitl` 返回 `confirm`、其余 `allow`。
   - `delegate_task`：`hitl` 返回 `confirm`；`never` 返回 `allow`（后台子代理自身强制落 `never` 且单向收窄，降级时由子代理侧拒跑命令，不误伤纯只读/进程内文件受控子代理）；`on-request` 仅在受限模式且无沙箱降级时返回 `confirm`，否则 `allow`。
   - 外部工具（MCP 与 Python 扩展）：`danger-full-access` 下 `hitl` 返回 `confirm`、其余 `allow`；受限模式下显式声明 `read_only=True` 返回 `allow`，未声明或为 `False` 时 `never` 返回 `deny`、其余 `confirm`。
 - **单次审批覆盖令牌**：`cli/run.py` 批准某次越界写、提权命令或无沙箱降级命令后，经 `grant_override(override_key(...))` 写入线程/上下文局部 `ContextVar`；工具层执行前经 `consume_override(...)` 一次性消费，用完即失效，防止模型绕过审批直接传 `escalate=True` 或越界写盘。

@@ -129,7 +129,7 @@ def discover_commands(dirs) -> List[CustomCommand]:
 # 内置保留名：内置协作模式（default、plan）与内置系统命令；同名模式文件拒绝加载。
 # 命令名与 cli.ui.COMMANDS 保持一致，测试钉住两者。
 BUILTIN_COMMAND_NAMES = frozenset({
-    "help", "config", "provide", "model", "mode", "approval", "default", "todos",
+    "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
     "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
     "session", "new", "exit",

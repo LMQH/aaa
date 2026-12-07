@@ -10,7 +10,12 @@ import tomllib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
+from ..boundary.policy import (
+    APPROVAL_ON_REQUEST,
+    APPROVAL_POLICIES,
+    DEFAULT_MODE,
+    MODES,
+)
 from ..model.governance import (
     ModelGovernance,
     default_governance,
@@ -98,7 +103,7 @@ class Key:
         return self.path.split(".", 1)[1]
 
 
-# 键表顺序即 `/config` 菜单顺序。默认值与 `boundary.MODES[0]` 必须一致。
+# 键表顺序即 `/config` 菜单顺序；权限默认值由 `/permissions` 管理，默认 `workspace-write`。
 KEYS: Tuple[Key, ...] = (
     Key("memory.source", "off", "str", "记忆引擎（通过 /memory 管理）", apply=APPLY_RESTART),
     Key("memory.data_root", str(MEMORY_DATA_ROOT), "str", "外置记忆数据根目录",
@@ -165,10 +170,10 @@ KEYS: Tuple[Key, ...] = (
     Key("delegation.wait_max_ms", 120_000, "int", "委派等待时长上限（毫秒）", minimum=1),
     Key("delegation.summary_max_chars", 4000, "int", "单任务结果进入主会话的字符预算，超出则截断并落盘全文",
         minimum=500),
-    Key("boundary.default_mode", "read-only", "str", "新会话的默认权限模式",
+    Key("boundary.default_mode", DEFAULT_MODE, "str", "默认权限模式（通过 /permissions 管理）",
         choices=_modes, apply=APPLY_RESTART),
     Key("boundary.default_approval", APPROVAL_ON_REQUEST, "str",
-        "新会话的默认交互偏好（hitl / on-request / never）",
+        "默认审批偏好（通过 /permissions 管理）",
         choices=_approvals, apply=APPLY_RESTART),
     Key("cli.confirm_detail", False, "bool",
         "委派批次确认弹窗展示详情档（默认概览：入口名、任务数、工具名与输入摘录）",
@@ -320,7 +325,8 @@ class Settings:
         return seen
 
     def keys_of(self, group: str) -> List[Key]:
-        return [key for key in KEYS if key.group == group and key.path not in ("memory.source", "knowledge.source")]
+        excluded = ("memory.source", "knowledge.source", "boundary.default_mode", "boundary.default_approval")
+        return [key for key in KEYS if key.group == group and key.path not in excluded]
 
     def describe(self, path: str) -> str:
         key = BY_PATH[path]

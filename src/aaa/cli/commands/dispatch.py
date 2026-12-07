@@ -1,17 +1,6 @@
 """斜杠命令分派：把 `/x` 路由到各命令族；路由本身保持薄。"""
 
-from ...boundary.policy import (
-    APPROVAL_HITL,
-    APPROVAL_NEVER,
-    APPROVAL_ON_REQUEST,
-    APPROVAL_POLICIES,
-    MODE_FULL,
-    MODE_READ,
-    MODE_WRITE,
-    MODES,
-)
 from ...config.loader import SECRET_FILE
-from .. import picker
 from ..state import AppState, PartialConfigSaveError
 from ..ui import GLYPH, print_help
 from .channel import configure
@@ -21,9 +10,9 @@ from .insight import _insight_command
 from .knowledge import _knowledge_command
 from .memory import _memory_command
 from .model import _model_command
+from .permissions import _permissions_command
 from .session import _session_command, _session_menu
 from .settings import _config_command
-from .shared import _menu
 from .todos import _todos_command
 from .trust import _trust_command
 from .usage import _usage_command
@@ -115,51 +104,8 @@ def handle_command(state: AppState, text: str) -> bool:
         _config_command(state, argument)
         return True
 
-    if text == "/mode" or text.startswith("/mode "):
-        argument = text[len("/mode"):].strip()
-        if not argument:
-            mode_labels = {
-                MODE_READ: "只读：禁写文件与受限写命令",
-                MODE_WRITE: "工作区可写：区内放行、越界需确认",
-                MODE_FULL: "全权限：无写隔离，危险命令仍按偏好判定",
-            }
-            argument = _menu(
-                state, "权限模式",
-                [picker.Item(mode, mode, mode_labels.get(mode, "")) for mode in MODES],
-                default=state.mode,
-            )
-            if argument in (picker.BACK, picker.ABORT):
-                return True
-        if argument not in MODES:
-            print(f"未知模式：{argument}")
-            return True
-        try:
-            state.set_mode(argument)
-        except ValueError as exc:
-            print(f"{GLYPH['fail']} {exc}")
-            return True
-        print(f"{GLYPH['ok']} 权限模式：{state.mode}")
-        return True
-
-    if text == "/approval" or text.startswith("/approval "):
-        argument = text[len("/approval"):].strip()
-        if not argument:
-            argument = _menu(
-                state, "交互偏好",
-                [
-                    picker.Item(APPROVAL_HITL, APPROVAL_HITL, "人主导：关键写与命令前均确认"),
-                    picker.Item(APPROVAL_ON_REQUEST, APPROVAL_ON_REQUEST, "默认：边界内静默，越界/危险才问"),
-                    picker.Item(APPROVAL_NEVER, APPROVAL_NEVER, "彻底静默：边界内直跑，越界/危险直接拒"),
-                ],
-                default=getattr(state, "approval", APPROVAL_ON_REQUEST),
-            )
-            if argument in (picker.BACK, picker.ABORT):
-                return True
-        if argument not in APPROVAL_POLICIES:
-            print(f"未知交互偏好：{argument}（可选：{' / '.join(APPROVAL_POLICIES)}）")
-            return True
-        state.set_approval(argument)
-        print(f"{GLYPH['ok']} 交互偏好：{state.approval}")
+    if text == "/permissions" or text.startswith("/permissions "):
+        _permissions_command(state, text[len("/permissions"):].strip())
         return True
 
     if text == "/default":

@@ -10,15 +10,15 @@
 
 系统将执行控制拆成三条彼此独立的正交轴：
 
-1. **权限约束轴（`SandboxPolicy`）**：`read-only` / `workspace-write` / `danger-full-access`，由 `/mode` 与 `--permission` 控制，是物理文件写底线。
-2. **交互偏好轴（`ApprovalPolicy`）**：`hitl` / `on-request` / `never`，由 `/approval` 与 `--approval` 控制，决定何时打断用户确认。
+1. **权限约束轴（`SandboxPolicy`）**：`read-only` / `workspace-write`（默认）/ `danger-full-access`，由 `/permissions` 与 `--permission` 控制，是物理文件写底线。
+2. **交互偏好轴（`ApprovalPolicy`）**：`hitl` / `on-request` / `never`，由 `/permissions` 与 `--approval` 控制，决定何时打断用户确认。
 3. **协作模式（`CollaborationMode`）**：内置 `default` 与 `plan`，并向用户和扩展开放自定义协作模式（如 `/ask`、`/review`），决定当前对话的工作姿态与协作引导。
 
 硬边界：
 
 - 进入、切换或退出任何协作模式**不改变**当前 `SandboxPolicy` 与 `ApprovalPolicy`。
 - 协作模式**不增删、不隐藏、不禁用**任何内置或外部工具；工具装配与权限判定对协作模式零感知。
-- 规划期「不修改仓库」属于提示词层行为引导，物理防写由用户自行通过 `/mode` 与 `/approval` 决定。
+- 规划期「不修改仓库」属于提示词层行为引导，物理防写由用户自行通过 `/permissions` 决定。
 - 协作模式**仅限交互式主会话（REPL）**；非交互模式（`-p` / `--mode json`）与后台委派子代理固定运行在 `default` 模式。
 
 ### 1.2 输入三符号分工
@@ -82,7 +82,7 @@
 顶层 `/` 分派优先级固定为：
 
 ```text
-内置系统命令（/mode、/approval、/help、/default 等）
+内置系统命令（/permissions、/help、/default 等）
   > 内置协作模式（/plan，不可覆盖）
   > 自定义协作模式（/<id>）
   > 一次性提示词命令模板（commands/*.md 与 register_command）
@@ -91,7 +91,7 @@
 ### 3.2 快捷键 `Shift+Tab`
 
 - 空闲时按 `Shift+Tab` 按注册表 `order`（同权按 `id` 字母序）循环切换**全部已注册协作模式**（仅内置时即 `default ↔ plan`；装有自定义模式时按序轮换）。
-- 沙箱权限档改由 `/mode` 菜单或 `/mode <档>` 切换，`Shift+Tab` 不再变更权限档。
+- 沙箱权限与审批偏好统一由 `/permissions` 切换并写盘，`Shift+Tab` 不再变更权限档。
 - 运行、审批或停止期间按 `Shift+Tab` 或执行协作模式切换命令均拒绝，并提示空闲后重试。
 
 ### 3.3 状态栏、提示词注入与 Agent 重建

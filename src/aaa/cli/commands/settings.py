@@ -38,6 +38,8 @@ def set_setting(state: AppState, path: str, raw: str) -> tuple:
         return False, "记忆引擎请通过 /memory（或 /memory engine <引擎>）修改。"
     if path == "knowledge.source":
         return False, "知识库引擎请通过 /knowledge（或 /knowledge engine <引擎>）修改。"
+    if path in ("boundary.default_mode", "boundary.default_approval"):
+        return False, "权限与审批请通过 /permissions 管理。"
     if path == "ui.banner_animation":
         available = set(animations.discover(_animation_dirs(state)))
         if raw not in available:

@@ -271,21 +271,23 @@ class ApprovalCliAndDegradedModeTest(unittest.TestCase):
         from aaa.cli.commands import handle_command
 
         state = SimpleNamespace(
+            mode=MODE_WRITE,
             approval=APPROVAL_ON_REQUEST,
             set_approval=lambda val: setattr(state, "approval", val),
+            set_mode=lambda val: setattr(state, "mode", val),
             report_lines=None,
         )
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.assertTrue(handle_command(state, "/approval hitl"))
+            self.assertTrue(handle_command(state, "/permissions hitl"))
         self.assertEqual(state.approval, APPROVAL_HITL)
         self.assertIn("hitl", buf.getvalue())
 
         buf2 = io.StringIO()
         with contextlib.redirect_stdout(buf2):
-            self.assertTrue(handle_command(state, "/approval nope"))
+            self.assertTrue(handle_command(state, "/permissions nope"))
         self.assertEqual(state.approval, APPROVAL_HITL)
-        self.assertIn("未知交互偏好", buf2.getvalue())
+        self.assertIn("未知权限参数", buf2.getvalue())
 
     def test_degraded_mode_requires_per_command_confirmation_and_keeps_files_guarded(self):
         from agno.agent import Agent

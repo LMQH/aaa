@@ -31,7 +31,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `Ctrl-O` | 展开/收起本轮完整思考段与全部工具调用详情（打开后 `←`/`→` 切条目、`↑`/`↓` 逐行滚动、`Esc` 关闭），不抢草稿焦点 |
 | `PgUp` / `PgDn` | 补全菜单打开时按页移动；详情抽屉展开时按页滚动（静默兼容）；报告面板内滚动内容；都不覆盖草稿 |
 | 报告面板 | `/help`、`/todos`、`/skills`、`/insight`、`/trust`、`/usage` 以带边框和标题的全屏面板显示；`Esc` 关闭返回输入区，内容不写入滚动历史 |
-| `Shift+Tab` | 空闲时循环协作模式（`default → plan → 自定义`，按注册表 `order`）；运行、审批或停止期间拒绝。权限模式改用 `/mode` |
+| `Shift+Tab` | 空闲时循环协作模式（`default → plan → 自定义`，按注册表 `order`）；运行、审批或停止期间拒绝。权限与审批改用 `/permissions` |
 
 审批无需额外聚焦键：出现后 `↑`/`↓` 在「批准 / 拒绝」间移动，`Enter` 确认，`Esc` 拒绝；挂载后 500ms 内不接受确认，避免误放行。
 打断并发出：运行中草稿非空时按 `Esc`，或先按 `Esc` 取消再提交消息，这条消息都会在运行确认取消后立即发出，不需要 `Alt+Up` 取回。发出时会附上打断前的请求与打断前已发生的工具调用，模型据此知道之前要做什么。运行没被取消（正常跑完）时按普通消息发出；取消未确认时消息留在队首，用 `Alt+Up` 取回。审批待决时 `Enter` 仍是「拒绝并排队」。
@@ -44,8 +44,8 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `-p`、`--print` | 单轮执行，只把助手正文写到 stdout 后退出 |
 | `--mode interactive\|print\|json` | 输出形态；`json` 每行一个事件 |
 | `-m`、`--model <引用>` | 本次运行使用的 `chat` 档位表（`fast` / `default` / `deep`）或模型（`<渠道>/<模型>[:思考档]`）；歧义时报候选 |
-| `--permission <模式>` | 本次运行的权限模式，取值同 `/mode` |
-| `--approval <档位>` | 本次运行的交互偏好（`hitl` / `on-request` / `never`），取值同 `/approval`；非交互模式固定按 `never` 处理 |
+| `--permission <模式>` | 本次运行的写权限边界（`read-only` / `workspace-write` / `danger-full-access`，单次覆盖不写盘） |
+| `--approval <档位>` | 本次运行的审批偏好（`hitl` / `on-request` / `never`，单次覆盖不写盘）；非交互模式固定按 `never` 处理 |
 | `-c`、`--continue` | 续接当前目录最近可续聊的 Agent 会话 |
 | `-r`、`--resume <ID>` | 按 id 或前缀续接 Agent 会话 |
 | `--trust-repo` | 始终信任当前仓库的项目级可执行扩展（启动动画、记忆引擎、MCP 扩展），跳过交互确认 |
@@ -70,8 +70,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start <动画名>` 切换启动动画 |
 | `/model` | 模型统一入口：切主对话表（`fast`/`default`/`deep`）或具体模型（选后设思考档，跨会话持久生效）；`/model list [show]` 管第 2 层清单表；`/model roles [show]` 管第 3 层角色绑定；`/model info` / `refresh` 查刷能力字典 |
-| `/mode` | 切换权限模式（`read-only` / `workspace-write` / `danger-full-access`） |
-| `/approval` | 切换交互偏好（`hitl` / `on-request` / `never`）；默认偏好经 `/config boundary.default_approval` 配置 |
+| `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
 | `/default` | 切回默认协作模式 |
 | `/plan` | 进入规划模式（协作模式，见「协作模式」节）；再敲一次切回 `default` |
 | `/<自定义模式>` | 已注册的自定义协作模式（`~/.aaa/modes/`、`.aaa/modes/` 或扩展注册），用法同 `/plan` |
@@ -102,7 +101,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## 协作模式
 
-协作模式是当前对话的工作姿态，与权限模式（`/mode`）、交互偏好（`/approval`）正交：进入或切换不改变权限与审批，也不增删工具，只注入一段协作提示词。内置 `default`（默认态）与 `plan`（规划）；自定义模式放 `~/.aaa/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载），机制见 `docs/extending/collaboration-modes.md`。
+协作模式是当前对话的工作姿态，与权限边界和审批偏好（`/permissions`）正交：进入或切换不改变权限与审批，也不增删工具，只注入一段协作提示词。内置 `default`（默认态）与 `plan`（规划）；自定义模式放 `~/.aaa/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载），机制见 `docs/extending/collaboration-modes.md`。
 
 - `/<id>`：切入；已在该模式时再敲一次切回 `default`（toggle）。`/<id> <正文>`：切入并把正文直发。`/default`：显式回默认。跨模式直切无需先回 `default`；运行中切换被拒绝。
 - `plan` 闭环：模型产出 `<proposed_plan>…</proposed_plan>` 完整计划时，轮末弹出四选一面板——执行当前会话（保留上下文发执行指令）/ 清空上下文并执行（新会话只带计划正文）/ 留在 Plan 继续规划（`Esc`）/ 退出但不执行。面板优先于排队消息；面板挂起时直接输入新消息会关闭面板并按该输入处理。
@@ -166,9 +165,9 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 `chat` 模型可切换。
 
-## `/mode` 与 `/approval`：权限模式与交互偏好
+## `/permissions`：沙箱权限与审批偏好
 
-权限约束轴（`/mode`）决定物理写边界，交互偏好轴（`/approval`）决定是否打断用户；两轴正交，**静默绝不扩权**。三档均暴露统一工具面：
+`/permissions` 是写权限边界与审批偏好的唯一控制面（默认开箱为 `workspace-write` + `on-request`）；切换后立即生效并自动写盘为后续启动默认。三档写边界均暴露统一工具面：
 
 | 模式 | 文件写边界 | 命令与子进程（OS 沙箱） |
 |---|---|---|
@@ -182,7 +181,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `on-request`（交互默认） | 边界内静默直跑；仅在越界写、危险命令、显式提权、未声明只读外部工具或无沙箱降级时询问一次 |
 | `never` | 彻底静默：边界内直跑，任何需审批的动作不弹窗直接拒绝并回填理由（非交互模式与后台委派子代理强制落此档） |
 
-`/mode` 与 `/approval` 不带参数时弹选择菜单，带参数时校验取值。若当前平台无可用 OS 沙箱（如 Linux 未装 `bwrap`、嵌套沙箱或 Windows），启动提示与状态栏显式标示「无沙箱降级」及修复指引：内置文件工具照常受进程内策略保护，受限模式下的命令退回逐条确认（`never`/非交互/子代理直接拒绝）。
+`/permissions` 不带参数时打开一体化面板（顶部展示当前平台沙箱实况、3 档快捷预设与双轴微调），带参数时支持直接传写边界或审批偏好（如 `/permissions workspace-write`、`/permissions hitl`）；切入 `danger-full-access` 前需经一次二次确认。若当前平台无可用 OS 沙箱（如 Linux 未装 `bwrap`、嵌套沙箱或 Windows），面板顶部与启动提示显式标示「无沙箱降级」及修复指引：内置文件工具照常受进程内策略保护，受限模式下的命令退回逐条确认（`never`/非交互/子代理直接拒绝）。
 
 ### 执行确认与显式提权
 

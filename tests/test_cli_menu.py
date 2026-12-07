@@ -335,8 +335,9 @@ class SlashCommandUxTest(unittest.TestCase):
             item.text: item.display_meta_text
             for item in completer.get_completions(Document("/"), None)
         }
-        self.assertIn("当前：workspace-write", top["/mode"])
-        self.assertIn("当前：hitl", top["/approval"])
+        self.assertIn("当前：workspace-write · hitl", top["/permissions"])
+        self.assertNotIn("/mode", top)
+        self.assertNotIn("/approval", top)
         self.assertIn("当前：miniviking", top["/memory"])
         self.assertIn("当前：内置", top["/knowledge"])
         self.assertIn("当前激活", top["/plan"])

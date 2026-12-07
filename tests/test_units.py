@@ -481,10 +481,10 @@ class ApprovalTest(unittest.TestCase):
     def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         emitter = self.FakeEmitter(False)
         dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
-        # 彻底静默档（never）：不问，直接拒绝并回填理由，模型继续。
+        # 交互主会话显式选择全权限 + 永不询问（danger-full-access + never）：直接放行不拦截。
         self.assertIsNone(self._approve([dangerous], emitter, mode=MODE_FULL, approval=APPROVAL_NEVER))
         self.assertEqual(emitter.asked, [])
-        self.assertIn("强制删除", dangerous.outcome)
+        self.assertEqual(dangerous.outcome, "confirmed")
 
         # 越界才问档（on-request）：询问一次，拒绝则中止。
         dangerous_ask = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
@@ -952,10 +952,10 @@ class AgentLoopTest(unittest.TestCase):
     def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         self.enter_workspace()
         dangerous = tool_call("run_shell_command", {"args": [FORCED, "-f", "aaa-full-access-nope"]})
-        # 彻底静默档（never）：不问；理由回填给模型，模型接着把本轮跑完。
+        # 交互主会话显式选择全权限 + 永不询问（danger-full-access + never）：不弹窗且直接放行。
         summary, emitter, model = self.intercept([dangerous], True, MODE_FULL, approval=APPROVAL_NEVER)
         self.assertEqual(emitter.asked, [])
-        self.assertTrue(any("强制删除" in result for result in self.tool_results(model)), self.tool_results(model))
+        self.assertFalse(any("强制删除" in result for result in self.tool_results(model)), self.tool_results(model))
         self.assertEqual(len(model.invocations), 2)
         self.assertFalse(summary.get("aborted"))
         # 越界才问档（on-request）：弹窗询问一次；批准执行、拒绝中止。

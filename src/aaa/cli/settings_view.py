@@ -23,13 +23,16 @@ from prompt_toolkit.styles import DynamicStyle
 from ..config.settings import BY_PATH, KEYS
 from .ui import display_width, editor_status, ellipsize, pad, style_for, wrap
 
-# 6 个语义页签，覆盖全部 config.settings.KEYS（由单测强制校验零遗漏）。
+# 6 个语义页签，覆盖全部 `/config` 管辖的配置项（由单测强制校验零遗漏）；
+# 权限与审批项由 `/permissions` 独占管理，不在 `/config` 重复展示。
+EXCLUDED_KEYS: Set[str] = {"boundary.default_mode", "boundary.default_approval"}
+
 TABS: Tuple[Tuple[str, str, str], ...] = (
     ("ui", "外观", "◈"),
     ("model", "模型与上下文", "◆"),
     ("memory", "记忆与知识", "❖"),
     ("tools", "工具与委派", "⚒"),
-    ("boundary", "权限与会话", "▶"),
+    ("boundary", "会话与确认", "▶"),
     ("extensions", "扩展与日志", "⌗"),
 )
 TAB_LABEL = {name: label for name, label, _icon in TABS}
@@ -39,7 +42,7 @@ GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
     "model": ("model", "context", "images"),
     "memory": ("memory", "knowledge"),
     "tools": ("tools", "delegation"),
-    "boundary": ("boundary", "cli", "sessions"),
+    "boundary": ("cli", "sessions"),
     "extensions": ("project", "extensions", "log"),
 }
 
@@ -82,8 +85,6 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
         "delegation.timeout",
     ),
     "boundary": (
-        "boundary.default_mode",
-        "boundary.default_approval",
         "cli.confirm_detail",
         "sessions.list_limit",
     ),
@@ -128,16 +129,6 @@ OPTION_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
         "full": "低帧率动态旋转与按秒计时",
         "reduced": "静态图标与按秒计时",
         "none": "纯静态提示，无定时器刷新",
-    },
-    "boundary.default_mode": {
-        "read-only": "只读：禁写文件与受限写命令",
-        "workspace-write": "工作区可写：区内放行、越界需确认",
-        "danger-full-access": "全权限：无写隔离，危险命令仍按偏好判定",
-    },
-    "boundary.default_approval": {
-        "hitl": "人主导：关键写与命令前均确认",
-        "on-request": "边界内静默，越界与危险动作询问",
-        "never": "彻底静默：边界内直跑，越界与危险直接拒绝",
     },
     "tools.web_search": {
         "off": "关闭公开网页搜索工具",
@@ -225,8 +216,6 @@ SHORT_LABELS: Dict[str, str] = {
     "delegation.wait_default_ms": "默认等待时长",
     "delegation.wait_max_ms": "等待上限",
     "delegation.summary_max_chars": "委派摘要上限",
-    "boundary.default_mode": "默认权限模式",
-    "boundary.default_approval": "默认交互偏好",
     "cli.confirm_detail": "委派详情确认",
     "sessions.list_limit": "会话列表条数",
     "sessions.id_length": "会话 ID 长度",
@@ -298,9 +287,12 @@ def tab_of_key(path: str) -> str:
 
 
 def _tab_keys(settings, tab_id: str) -> Tuple[List[object], List[object]]:
-    """把指定页签的键分成 (常用列表, 高级列表)，按白名单保序；含只读展示键。"""
+    """把指定页签的键分成 (常用列表, 高级列表)，按白名单保序；不含 `/permissions` 独占键。"""
     groups = set(GROUP_KEYS.get(tab_id, (tab_id,)))
-    all_keys: List[object] = [key for key in KEYS if key.group in groups]
+    all_keys: List[object] = [
+        key for key in KEYS
+        if key.group in groups and key.path not in EXCLUDED_KEYS
+    ]
     by_path = {key.path: key for key in all_keys}
     common_paths = COMMON_KEYS.get(tab_id, ())
     common = [by_path[path] for path in common_paths if path in by_path]

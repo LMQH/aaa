@@ -117,28 +117,34 @@ class SlashCompleter(Completer):
         if text.startswith("/config "):
             prefix = text[len("/config "):]
             for group in self.settings.groups():
+                keys = self.settings.keys_of(group)
+                if not keys:
+                    continue
                 if f"{group}." in prefix and not prefix.endswith("."):
                     continue
                 if _score(group, prefix.lower()) is not None and not prefix.endswith("."):
                     yield _prefix_completion(f"{group}.", prefix, "配置分组")
-                for key in self.settings.keys_of(group):
+                for key in keys:
                     path = key.path
                     if _score(path, prefix.lower()) is not None:
                         yield _prefix_completion(path, prefix, key.label)
             return
 
-        if text.startswith("/mode "):
-            prefix = text[len("/mode "):]
-            for value in MODES:
-                if _score(value, prefix.lower()) is not None:
-                    yield _prefix_completion(value, prefix, "权限模式")
-            return
-
-        if text.startswith("/approval "):
-            prefix = text[len("/approval "):]
-            for value in APPROVAL_POLICIES:
-                if _score(value, prefix.lower()) is not None:
-                    yield _prefix_completion(value, prefix, "交互偏好")
+        if text.startswith("/permissions "):
+            rest = text[len("/permissions "):]
+            parts = rest.split(" ")
+            prefix = parts[-1]
+            used = set(parts[:-1])
+            has_mode = any(tok in MODES for tok in used)
+            has_approval = any(tok in APPROVAL_POLICIES for tok in used)
+            if not has_mode:
+                for value in MODES:
+                    if _score(value, prefix.lower()) is not None:
+                        yield _prefix_completion(value, prefix, "沙箱写边界")
+            if not has_approval:
+                for value in APPROVAL_POLICIES:
+                    if _score(value, prefix.lower()) is not None:
+                        yield _prefix_completion(value, prefix, "审批偏好")
             return
 
         if text.startswith("/model "):
@@ -247,9 +253,13 @@ class SlashCompleter(Completer):
                 except Exception:
                     status = {}
             active_collab = status.get("collaboration_mode", "")
+            perm_live = (
+                f"{status['mode']} · {status['approval']}"
+                if status.get("mode") and status.get("approval")
+                else status.get("mode") or status.get("approval")
+            )
             status_map = {
-                "/mode": status.get("mode"),
-                "/approval": status.get("approval"),
+                "/permissions": perm_live,
                 "/memory": status.get("memory"),
                 "/knowledge": status.get("knowledge"),
             }

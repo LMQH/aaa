@@ -963,6 +963,7 @@ def approve_requirements(
                     policy=sandbox_policy_obj,
                     read_only_tool=read_only_tool,
                     always_ask=always_ask,
+                    interactive=not non_interactive,
                 )
                 if verdict == JUDGE_ALLOW:
                     settle(True)

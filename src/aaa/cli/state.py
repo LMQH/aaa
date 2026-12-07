@@ -11,7 +11,7 @@ from agno.session import AgentSession
 from agno.skills import Skills
 
 from .. import plugins, trust
-from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES
+from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
 from ..config.loader import save_config
 from ..config.paths import (
     CONFIG_FILE,
@@ -530,20 +530,47 @@ class AppState:
         self.set_collaboration_mode(target)
         return target
 
-    def set_approval(self, approval: str) -> None:
+    def set_permissions(
+        self,
+        *,
+        mode: Optional[str] = None,
+        approval: Optional[str] = None,
+        persist: bool = True,
+    ) -> None:
+        """统一更新权限写边界与审批偏好：先重建执行体，通过后再持久化为启动默认。"""
+        if mode is not None and mode not in MODES:
+            raise ValueError(f"未知权限模式：{mode}")
+        if approval is not None and approval not in APPROVAL_POLICIES:
+            raise ValueError(f"未知审批偏好：{approval}")
+        prev_mode, prev_approval = self.mode, self.approval
+        next_mode = mode if mode is not None else prev_mode
+        next_approval = approval if approval is not None else prev_approval
+        changed_mode = next_mode != prev_mode
+        changed_approval = next_approval != prev_approval
+        if changed_mode or changed_approval:
+            self.mode = next_mode
+            self.approval = next_approval
+            try:
+                self.rebuild_runnable()
+            except Exception:
+                self.mode = prev_mode
+                self.approval = prev_approval
+                raise
+            if changed_approval:
+                self.approved.clear()
+                self.tool_allows.clear()
+            if changed_mode and self.background_delegation is not None:
+                self.background_delegation.cancel_owner(self.delegation_owner)
+        if persist and getattr(self, "settings", None) is not None:
+            if mode is not None:
+                self.settings.set("boundary.default_mode", next_mode)
+            if approval is not None:
+                self.settings.set("boundary.default_approval", next_approval)
+            save(self.settings)
+
+    def set_approval(self, approval: str, *, persist: bool = False) -> None:
         """切换交互偏好轴（hitl / on-request / never），清审批缓存并重建执行体同步提示词。"""
-        if approval not in APPROVAL_POLICIES:
-            raise ValueError(f"未知交互偏好：{approval}")
-        previous = self.approval
-        self.approval = approval
-        try:
-            self.rebuild_runnable()
-        except Exception:
-            self.approval = previous
-            raise
-        if approval != previous:
-            self.approved.clear()
-            self.tool_allows.clear()
+        self.set_permissions(approval=approval, persist=persist)
 
     def sandbox_probe(self):
         """返回当前 OS 沙箱探测状态。"""
@@ -560,17 +587,9 @@ class AppState:
         parts.append("受限模式下命令将逐条确认后直接运行；文件工具照常受进程内策略保护。")
         return "；".join(parts)
 
-    def set_mode(self, mode: str) -> None:
+    def set_mode(self, mode: str, *, persist: bool = False) -> None:
         """权限模式与执行体一起生效；构造失败时保留原模式。"""
-        previous = self.mode
-        self.mode = mode
-        try:
-            self.rebuild_runnable()
-        except Exception:
-            self.mode = previous
-            raise
-        if mode != previous and self.background_delegation is not None:
-            self.background_delegation.cancel_owner(self.delegation_owner)
+        self.set_permissions(mode=mode, persist=persist)
 
     def secret_default_ref(self) -> ModelRef:
         default = self.config.get("default")

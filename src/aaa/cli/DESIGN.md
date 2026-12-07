@@ -9,7 +9,7 @@
 - **CLI 交互第一原则**：见名知意、极简单键、零复杂组合键。正式交互面只依赖 8 个习惯性单键（`↑` `↓` `←` `→` `Enter` `Space` `Tab` `Esc`）+ 直接打字筛选 + `Ctrl-C` 放弃；`Home`/`End`/`PgUp`/`PgDn` 仅作外接全尺寸键盘静默兼容、不上底栏提示、不作必需键；不为高频动作设计 `F2`/`Alt+X` 等难按组合键。
 - **四层模型治理控制面**：契约见 [docs/model-governance-design.md](../../../docs/model-governance-design.md)。顶层模型入口收口为 `/provide`（渠道、密钥、`chat`/`embedding` 种类与维度，先试构再写盘）与 `/model` 家族（`/model` 持久更新 `main` 角色跨会话生效且选具体模型后两步选思考档、`/model list` 管第 2 层清单表、`/model roles` 管第 3 层 6 角色、`/model info`/`refresh` 取代原 `/models` 且不留别名）；`--model` 保持单次不写盘并支持表名与冒号安全解析；所有保存前先试构受影响消费端，清空或删渠道致在用 `deep` 全失效时自动安全退回 `default`；清单表与角色绑定不进 `/config`。
 - **计划（择期讨论）**：呈现形态级升级（可选全屏模式、鼠标、组件库）是独立的大工程，不在当前范围；渲染耗时远低于一帧，限制是工作量而不是 Python。
-- **协作模式与 `$` 显式技能调用**：契约见 [docs/collaboration-mode-design.md](../../../docs/collaboration-mode-design.md)。协作模式是与双轴、工具面正交的第三维度：内置 `default`/`plan`，声明式 `~/.aaa/modes/<id>.md` 与项目级 `.aaa/modes/<id>.md`（纳入 `/trust` 一次合并信任）与 `ExtensionContext.register_collaboration_mode` 汇聚同一注册表；`/<id>` 切入/直发、`/default` 回默认、`Shift+Tab` 按 `order` 循环（`/mode` 保持切权限档），运行中拒绝切换；纯内存运行态（`/new`、`/session`、重启回 `default`，`/fork` 保留），切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`plan` 在轮末解析 `<proposed_plan>` 渲染计划卡片并挂四选一审查面板（默认高亮「执行当前会话」，优先于排队消息，面板关闭即清除，不自动写用户仓库）；`$` 前缀仅扫描用户原始输入并展开已发现技能正文且支持补全（`/skills` 保持清单命令不变）。
+- **协作模式与 `$` 显式技能调用**：契约见 [docs/collaboration-mode-design.md](../../../docs/collaboration-mode-design.md)。协作模式是与双轴、工具面正交的第三维度：内置 `default`/`plan`，声明式 `~/.aaa/modes/<id>.md` 与项目级 `.aaa/modes/<id>.md`（纳入 `/trust` 一次合并信任）与 `ExtensionContext.register_collaboration_mode` 汇聚同一注册表；`/<id>` 切入/直发、`/default` 回默认、`Shift+Tab` 按 `order` 循环（权限与审批统一归 `/permissions`），运行中拒绝切换；纯内存运行态（`/new`、`/session`、重启回 `default`，`/fork` 保留），切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`plan` 在轮末解析 `<proposed_plan>` 渲染计划卡片并挂四选一审查面板（默认高亮「执行当前会话」，优先于排队消息，面板关闭即清除，不自动写用户仓库）；`$` 前缀仅扫描用户原始输入并展开已发现技能正文且支持补全（`/skills` 保持清单命令不变）。
 - **遵循 Agno 原生历史语义**：含已取消运行的处理方式。凡需自造上下文回放层才能达成的目标不做，也不提供半成品命令。
 - 交互启动默认播放品牌横幅；总边界见 [总架构](../../../docs/architecture.md)。
 
@@ -90,7 +90,7 @@
 
 - 审批区为纵向选项列表：标题、判定理由按列宽折行、逐行选项（`❯ 批准`…），高度按内容自适应并按终端高度封顶（超出折叠理由行并提示按 Ctrl-O 查看完整详情）；`↑↓` 与排布方向一致。审批挂起期间 `Ctrl-O` 展开/收起本轮详情（展开时 `←→` 切条目、PgUp/PgDn 翻页，`Esc` 优先收起抽屉不误拒审批），不退出、不拒绝当前审批。
 - 审批不需要额外聚焦键：审批区出现即接管 ↑↓/Enter/Esc，草稿仍可输入；新审批挂载 500ms 内不接受确认键，防止误放行。
-- 审批按权限约束轴（`SandboxPolicy`）× 交互偏好轴（`ApprovalPolicy`：`hitl` / `on-request` / `never`，由 `--approval`、`/approval` 与 `boundary.default_approval` 控制）经 `boundary.judge` 判定，面板给出判定理由。越界写、危险命令、显式提权、无沙箱降级命令与 `ALWAYS_ASK_TOOLS` 每次单独询问，只提供批准与拒绝两项、不进「本会话总是允许」缓存；普通 `hitl` 确认可提供「本会话总是允许」（按工具名记在当前会话内存，切权限模式或交互偏好即清空）。交互中用户拒绝即中止本轮：渲染一行「已中止」，随后按取消收尾，不再重复渲染取消。
+- 审批按权限约束轴（`SandboxPolicy`，默认 `workspace-write`）× 交互偏好轴（`ApprovalPolicy`：`hitl` / `on-request` / `never`，默认 `on-request`）经 `boundary.judge` 判定，统一通过 `/permissions` 查看沙箱实况并切换（切换即持久化写盘为启动默认，切入 `danger-full-access` 需二次确认；`--permission`/`--approval` 保留为单次进程覆盖；`/config` 不重复展示权限项）。越界写、危险命令、显式提权、无沙箱降级命令与 `ALWAYS_ASK_TOOLS` 每次单独询问，只提供批准与拒绝两项、不进「本会话总是允许」缓存；普通 `hitl` 确认可提供「本会话总是允许」（按工具名记在当前会话内存，切权限模式或交互偏好即清空）。交互中用户拒绝即中止本轮：渲染一行「已中止」，随后按取消收尾，不再重复渲染取消。
 - 补全菜单打开时 ↑↓ 永远优先于历史；命令名只按输入文本提交，不会因补全刷新而误执行参数。
 - 退出等待期间显示真实状态，不用超时杀工作线程。
 - Ctrl-C 清行/二次退出与 Esc 取消是两件事。
@@ -138,13 +138,13 @@
 ### 命令交互形态
 
 - **三类容器分工与统一键位契约**：全站命令收敛为「即时短回显（单动作命令）/ 轻量内联选择器（`cli/picker.py`）/ 全屏独立工作台（`/config` 与只读报告）」。跨组件严格统一键位：`Enter` 为唯一确认/进入键（`Tab` 仅切焦点/切分组/补全，绝不当作确认）、`Space` 为布尔翻转/多选勾选、`←/→` 无文本光标时切页签、文本编辑中移动光标、`Esc` 严格按最内层优先逐级退回（关闭子编辑器并撤销预览 → 清空筛选词 → 返回上一级 → 关闭面板）、`Ctrl-C` 放弃整个命令。底栏按键提示全站统一易读键名（`↑↓`、`←→`、`Enter`、`Space`、`Tab`、`Esc`），反馈文案全中文。
-- **有界选择集的命令同时提供引导与快捷路径**：裸命令直达最高频引导（`/session` 直接进入可筛选会话列表，`Enter` 一步切换，重命名/删除/后台结果经 `/session rename|delete|results` 子命令引导与补全可见；`/plugin` 进入分组驻留勾选列表，`Space` 连续启停写盘、`Enter`/`Esc` 结束并汇总重启提示；`/config`、`/memory`、`/knowledge`、`/model`、`/mode`、`/approval`、`/fork`、`/mcp`、`/export` 均支持无参引导与带参直达）。
+- **有界选择集的命令同时提供引导与快捷路径**：裸命令直达最高频引导（`/session` 直接进入可筛选会话列表，`Enter` 一步切换，重命名/删除/后台结果经 `/session rename|delete|results` 子命令引导与补全可见；`/plugin` 进入分组驻留勾选列表，`Space` 连续启停写盘、`Enter`/`Esc` 结束并汇总重启提示；`/permissions` 进入含顶部沙箱实况、3 档快捷预设与双轴微调的统一面板并写盘设为默认；`/config`、`/memory`、`/knowledge`、`/model`、`/fork`、`/mcp`、`/export` 均支持无参引导与带参直达）。
 - **空闲选择器统一由 `cli/picker.py` 承载**：提供 `choose`（单选）、`choose_many`（多选/驻留批量开关）、`ask_text`（含 `secret=True` 密钥遮蔽输入）与 `confirm`。`❯` 前缀 + 主题强调色、无背景色块，`↑↓` 移动、输入即筛选、命中字符加粗强调高亮（`picker.match`），支持不可选分组标题 `Item(header=True)`。`Esc` 先清空筛选词再返回上一级，`Ctrl-C` 放弃整个命令。首次启动与 `/provide` 渠道向导全部使用自建 `picker`，不再混用 `questionary`。
 
 - **主题用语义 token 表达（已定）**：`cli/ui.py` 的 `THEME_TOKENS` 为每个主题定义 21 个 token（`fg`/`bright`/`muted`/`meta`/`dim`/`border`/`surface`/`accent`/`prompt`/`activity`/`success`/`warning`/`error`、`c1`–`c6`、`band_bg` 与 `cursor`），五套主题：`default`（深色）、`contrast`（高对比）、`neon`（霓虹）、`light`（浅色终端）、`ansi`（终端原生 16 色，撤除背景填充与硬编码光标）。`CLASS_TEMPLATES` 把界面类名映射到样式模板（`{token}` 占位），个别主题的取舍差异集中在 `THEME_CLASS_OVERRIDES`。改配色只动 token，新增界面元素只加一行模板；最终样式串由 `PT_STYLES` 生成，16 色与更低色深终端经 `style_for(theme, low_color=True)` 撤除通栏底色与补全菜单背景。光标色经 OSC 12 随主题 `cursor` token 设置（写底层 TTY 绕过 `patch_stdout` 转义），`default` 恢复终端默认；`ui.theme` 修改即时生效（重建样式对象与 Markdown 主题、刷新光标色，不重建 Agent）。滚动历史里的语义色经 `token_ansi` 解析。
-- **行内补全菜单自建渲染**（`ui.completion_rows`）：选中行用 `❯` 指针 + 强调色，命令列按最长项对齐，描述列紧随其后（状态类命令 `/mode`、`/approval`、`/memory`、`/knowledge` 与激活协作模式附带当前实时值），最右一列是 `█`/`│` 滚动条；`/session`、`/mcp`、`/usage`、`/model`、`/memory`、`/knowledge`、`/mode`、`/approval`、`/config` 均提供参数/子命令补全。prompt_toolkit 自带浮层被关闭，避免两套菜单叠加。回车仍只在用 `↑↓` 主动选中后才接受补全，直接回车照常提交。
+- **行内补全菜单自建渲染**（`ui.completion_rows`）：选中行用 `❯` 指针 + 强调色，命令列按最长项对齐，描述列紧随其后（状态类命令 `/permissions`、`/memory`、`/knowledge` 与激活协作模式附带当前实时值），最右一列是 `█`/`│` 滚动条；`/session`、`/mcp`、`/usage`、`/model`、`/memory`、`/knowledge`、`/permissions`、`/config` 均提供参数/子命令补全。prompt_toolkit 自带浮层被关闭，避免两套菜单叠加。回车仍只在用 `↑↓` 主动选中后才接受补全，直接回车照常提交。
 - **只读报告进全屏面板**：`/help`、`/todos`、`/skills`、`/insight`、`/trust`、`/usage` 的输出由 `cli/report.py` 渲染成带标题（命令原文）与底部 `↑↓ 滚动 · Esc 关闭` 的边框面板，不写进滚动历史；`Esc` 或 `Ctrl-C` 关闭后回到输入区。实现与选择器同构（独立循环里的全屏 Application）。报告行可携带样式；`/usage` 用对齐表（表头 `table.header`、合计行 `table.total`，数值右对齐，缺价显示 `—`）而不是 `----` 分隔线。其余命令的短结果、错误与动作确认保持行内打印。
-- **`/config` 是 6 页签全覆盖设置工作台**（`cli/settings_view.py`）：收拢为 6 个语义页签（外观 / 模型与上下文 / 记忆与知识 / 工具与委派 / 权限与会话 / 扩展与日志），单测门禁保证覆盖 `KEYS` 100% 零遗漏；窄屏优先将远离当前页的页签缩成纯图标，永不静默丢页。每页按「常用设置」在前、「▸ 高级调优（N 项）」默认折叠（`Enter` 展开/收起，搜索自动穿透）；`memory.source` 与 `knowledge.source` 作为只读引导行。列表行展示「短中文名 + 淡色键名 + 高亮值（非默认值标 `·` 强调）」，底部固定多行完整说明区并标注生效方式。控件严格分化：布尔 `Enter`/`Space` 就地翻转；所有枚举/预设项 `Enter` 展开子菜单（列出全量选项、中文说明与 `(默认)` 标记，`ui.theme` 支持面板与底部状态条真实配色实时预览与 `Esc` 撤销）；文本/数值 `Enter` 进入独立行编辑框（`←/→` 移光标、粘贴、就地校验、留空回车恢复默认）。列表态直接打字触发全局模糊搜索（顶栏标各页签命中数、`←/→` 在命中页签间跳转，`Esc` 退出搜索自动落到当前命中项所在页签并保持选中）；关闭面板时若有修改在主屏补打一行变更汇总。`/config <键> [值]` 与 `/config start` 快捷路径保留。
+- **`/config` 是 6 页签全覆盖设置工作台**（`cli/settings_view.py`）：收拢为 6 个语义页签（外观 / 模型与上下文 / 记忆与知识 / 工具与委派 / 会话与确认 / 扩展与日志），单测门禁保证覆盖全部 `/config` 管辖键 100% 零遗漏（`boundary.default_mode`/`default_approval` 归 `/permissions` 独占，不在 `/config` 重复展示）；窄屏优先将远离当前页的页签缩成纯图标，永不静默丢页。每页按「常用设置」在前、「▸ 高级调优（N 项）」默认折叠（`Enter` 展开/收起，搜索自动穿透）；`memory.source` 与 `knowledge.source` 作为只读引导行。列表行展示「短中文名 + 淡色键名 + 高亮值（非默认值标 `·` 强调）」，底部固定多行完整说明区并标注生效方式。控件严格分化：布尔 `Enter`/`Space` 就地翻转；所有枚举/预设项 `Enter` 展开子菜单（列出全量选项、中文说明与 `(默认)` 标记，`ui.theme` 支持面板与底部状态条真实配色实时预览与 `Esc` 撤销）；文本/数值 `Enter` 进入独立行编辑框（`←/→` 移光标、粘贴、就地校验、留空回车恢复默认）。列表态直接打字触发全局模糊搜索（顶栏标各页签命中数、`←/→` 在命中页签间跳转，`Esc` 退出搜索自动落到当前命中项所在页签并保持选中）；关闭面板时若有修改在主屏补打一行变更汇总。`/config <键> [值]` 与 `/config start` 快捷路径保留。
 - **自由文本与单动作命令不做菜单**：`/edit`、`/image` 的内容是用户输入；`/redo`、`/compact`、`/new`、`/exit` 只有单一动作；`/todos`、`/skills`、`/usage`、`/help` 是只读展示，套菜单是噪音。
 - 命令清单（补全菜单与 `/help`）按使用频次排序：次数降序优先，同次数按字母 A→Z；频次账本是本地 `~/.aaa/command_usage.json`，损坏或缺失回退字母序，用户自定义斜杠命令一并参与。新增命令按本准则选择形态。
 
@@ -180,7 +180,7 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 - Rich 只作 Markdown/Text 格式化器；模型、工具和 diff 文本经 `render.sanitize`。只有格式化器生成的样式交给终端绘制，普通 stdout 不开启 raw。
 - 主布局按实际终端行数与草稿渲染高度分配，活动区自上而下：TODO、工具详情、审批、活动提示、扩展面板、顶细线、状态行、编辑器、补全菜单。高度预算计入顶细线 1 行与审批区动态行数；保留一行滚动余量，长草稿在编辑器内滚动；补全仅在有候选且编辑器有焦点时占用预算。窄窗优先压缩辅助区，打开工具详情时先收缩 TODO。终端在 resize 时自行重排行，不回收其已保留的旧活动行。
 - 运行态活动行：低帧率 spinner（约 8fps）或静态图标 + 当前阶段或正在执行的工具名 + 按秒计时，附排队条数与后台委派单行汇总（`⑂ 后台 运行中/待领取`）；`ui.motion` 三档降级（`reduced` 仅秒级刷新计时，`none` 纯事件驱动静态文案），空闲、审批与退出路径零定时器残留。
-- 空闲菜单（`/model`、`/mode`、`/memory`、`/plugin`、`/session` 等）由 `cli/picker.py` 在独立循环运行，避免嵌套事件循环；`Esc` 逐级返回、根层取消，`Ctrl-C` 放弃整个命令。全屏面板（设置、只读报告）同样在独立循环运行。
+- 空闲菜单（`/model`、`/permissions`、`/memory`、`/plugin`、`/session` 等）由 `cli/picker.py` 在独立循环运行，避免嵌套事件循环；`Esc` 逐级返回、根层取消，`Ctrl-C` 放弃整个命令。全屏面板（设置、只读报告）同样在独立循环运行。
 - 不完整代码围栏留在活动尾部，闭合后提交；无颜色模式移除样式但不丢文本。
 
 ### 持久化与非交互

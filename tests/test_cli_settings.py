@@ -32,14 +32,17 @@ class CoverageAndRowsTest(unittest.TestCase):
         self.settings = Settings()
 
     def test_six_tabs_cover_every_setting_key_without_omission_or_duplicate(self):
-        """门禁：config.settings.KEYS 100% 映射到 6 个页签，无遗漏、无重复。"""
+        """门禁：除 `/permissions` 独占键外，config.settings.KEYS 100% 映射到 6 个页签，无遗漏、无重复。"""
         seen = []
         for tab_id, _label, _icon in sv.TABS:
             common, advanced = sv._tab_keys(self.settings, tab_id)
             seen.extend(k.path for k in (*common, *advanced))
-        all_paths = [k.path for k in KEYS]
+        all_paths = [k.path for k in KEYS if k.path not in sv.EXCLUDED_KEYS]
         self.assertEqual(len(seen), len(set(seen)), "存在重复归属的配置键")
         self.assertEqual(set(seen), set(all_paths), "存在未归属页签的配置键")
+        # 权限与审批键由 /permissions 独占，绝不在 /config 重复出现。
+        for excluded in ("boundary.default_mode", "boundary.default_approval"):
+            self.assertNotIn(excluded, seen)
         # 明确检查此前遗漏的键已全部纳管。
         for path in ("knowledge.source", "knowledge.vector_db", "images.max_per_request", "cli.confirm_detail"):
             self.assertIn(path, seen)
