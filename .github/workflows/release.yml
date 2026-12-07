@@ -38,9 +38,12 @@ jobs:
       - name: Resolve tag
         run: echo "TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_ENV"
       - name: Verify tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git cat-file -t "$TAG")" = "tag" || { echo "$TAG 不是 annotated tag"; exit 1; }
-          git fetch --no-tags origin main
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags origin main
           git merge-base --is-ancestor "$TAG^{commit}" origin/main || { echo "$TAG 不在 main 祖先链上"; exit 1; }
       - name: Preflight
         run: |
@@ -75,7 +78,7 @@ jobs:
       - name: Install smoke (ubuntu)
         run: |
           uv tool install --force dist/*.whl
-          aaa --version
+          PATH="$(uv tool dir --bin):$PATH" aaa --version
 
   smoke:
     needs: build
@@ -98,10 +101,15 @@ jobs:
       - name: Build and install
         run: |
           uv build
-          cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS
+          cd dist
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum *.whl *.tar.gz > SHA256SUMS
+          else
+            shasum -a 256 *.whl *.tar.gz > SHA256SUMS
+          fi
           cd ..
           sh scripts/install.sh --wheel dist/*.whl
-          aaa --version
+          PATH="$(uv tool dir --bin):$PATH" aaa --version
 
   draft-release:
     needs: smoke
