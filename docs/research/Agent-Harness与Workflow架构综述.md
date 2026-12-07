@@ -192,8 +192,8 @@ async def run(args):
 |---|---|---|
 | Claude Code 2.1.311 | `/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/` | `sdk-tools.d.ts`（44 工具 schema，Workflow :2871-2902、Agent :774-815）；官方 docs：code.claude.com/docs/en/{workflows,hooks,sub-agents,skills,headless,how-claude-code-works,permission-modes}.md |
 | Codex 0.164.0 | `~/.local/share/fnm/.../node_modules/@openai/codex/`；运行时 `~/.codex/` | rollout jsonl（工具 schema `:3`、多代理 `:6`）；`/tmp/app-server.txt`（JSON-RPC 全量方法表）；官方 developers.openai.com/codex/{hooks,build-skills,codex-sdk} |
-| DeepSeek Harness | `/Users/lmqhx/deepseek-harness/` | `docs/architecture.zh.md`；`packages/workflow/{workflow,workflow-worker-thread,tool-workflow,tool-ralph}`；`docs/subsystems/subagent.md`；`.agents/notes/implemented/feature/2026-07-05-dynamic-workflows.md` |
-| Pi | `/Users/lmqhx/code_space/pi/` | `packages/agent/src/agent-loop.ts`；`packages/coding-agent/src/core/agent-session.ts`；`packages/{codemode,durable}/README.md`；`README.md` |
-| Hermes | `/Users/lmqhx/.hermes/hermes-agent/` | `agent/{conversation_loop,tool_guardrails,tool_executor,context_compressor}.py`；`tools/{delegate_tool,approval,skills_hub}.py`；`cron/scheduler.py`；`AGENTS.md`；`~/.hermes/config.yaml` |
+| DeepSeek Harness | 本地源码检出（`deepseek-harness/`） | `docs/architecture.zh.md`；`packages/workflow/{workflow,workflow-worker-thread,tool-workflow,tool-ralph}`；`docs/subsystems/subagent.md`；`.agents/notes/implemented/feature/2026-07-05-dynamic-workflows.md` |
+| Pi | 本地源码检出（`pi/`） | `packages/agent/src/agent-loop.ts`；`packages/coding-agent/src/core/agent-session.ts`；`packages/{codemode,durable}/README.md`；`README.md` |
+| Hermes | `~/.hermes/hermes-agent/` | `agent/{conversation_loop,tool_guardrails,tool_executor,context_compressor}.py`；`tools/{delegate_tool,approval,skills_hub}.py`；`cron/scheduler.py`；`AGENTS.md`；`~/.hermes/config.yaml` |
 
 说明：GitHub 直连当日不可用，Codex 源码以本机二进制 + 会话 rollout + 官方文档快照取证替代；Hermes/Codex/Pi/DSH 均为本机源码直接读取。

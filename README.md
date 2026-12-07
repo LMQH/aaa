@@ -221,6 +221,12 @@ scripts/aaa-dev.sh
 - [构建与发布](docs/release.md)：发版门、安装脚本与发布渠道说明。
 - [开发验证](tests/README.md)：离线回归、PTY 交互测试与真实渠道验收指南。
 
+## 声明与致谢
+
+- 本项目为独立社区开源项目，基于 [Agno](https://github.com/agno-agi/agno) SDK 构建，与 Agno 官方无隶属、赞助或背书关系。
+- 内置模型能力目录数据源自 [models.dev](https://models.dev) 公开目录。
+- 感谢开源社区在终端 Agent 交互、沙箱边界、多任务委派与上下文治理方向上公开的工程实践与启发。
+
 ## 许可证
 
 本项目基于 [Apache-2.0](LICENSE) 许可证开源。

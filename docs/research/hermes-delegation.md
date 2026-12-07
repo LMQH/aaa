@@ -2,7 +2,7 @@
 
 **结论(置信度:高,全部为本机源码直读证据,无推断)**:Hermes(NousResearch/hermes-agent)的委派是一个**单工具多模式**的成熟设计——`delegate_task` 一个工具承载 spawn/list/steer/stop 四种模式,单任务与批量共用一条代码路径,批内 ThreadPoolExecutor 并行,批外可选整批后台化(异步委派)。它的核心竞争力不在「能不能派」,而在派出去之后的**全生命周期治理**:子代理可转向(steer)、可中断、可实时观察(live transcript)、输出有契约(output_schema + 一次重试)、摘要进父上下文前有预算控制(summary budget + spill)、递归有深度与角色模型(leaf/orchestrator)、并发有上限与批量质量门、写冲突有可选 worktree 隔离。aaa 已吸收其中的批量质量门、live transcript 与摘要预算(机制见 `docs/delegation-design.md`「批次治理」),其余缺口在该文档「演进方向」维护;本文保留为委派演进的参考依据。三家横向对比另见 `harness-subagent-delegation.md`(2026-11-23);本文是该篇 Hermes 侧的专题深读,证据为本机 HEAD 最新快照。
 
-取证版本:本机 `/Users/lmqhx/.hermes/hermes-agent/`(HEAD 快照,2026-11-26 读取)。
+取证版本:本机 `~/.hermes/hermes-agent/`(HEAD 快照,2026-11-26 读取)。
 
 ## 1. 工具签名:一个工具,四种模式
 

@@ -25,3 +25,6 @@ secret.yaml
 .DS_Store
 .idea/
 .vscode/
+
+# 本地私有参考与内部构思笔记，不入库
+docs/local/
