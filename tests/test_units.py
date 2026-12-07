@@ -1044,15 +1044,14 @@ class ExportCommandTest(unittest.TestCase):
         for agent in self._agents:
             agent.db.db_engine.dispose()
 
-    def test_session_bare_menu_rename_via_delegation(self) -> None:
+    def test_session_rename_subcommand_prompts_and_updates(self) -> None:
         agent = self._agent([text("回答")])
         agent.run("问题", session_id="s-m")
         state = self._state(agent, "s-m")
         buf = io.StringIO()
-        with mock.patch.object(session_mod, "_menu", return_value="rename"), \
-                mock.patch.object(session_mod, "_ask_value", return_value="改过的标题"), \
+        with mock.patch.object(session_mod, "_ask_value", return_value="改过的标题"), \
                 contextlib.redirect_stdout(buf):
-            self.assertTrue(handle_command(state, "/session"))
+            self.assertTrue(handle_command(state, "/session rename"))
         self.assertIn("已改名", buf.getvalue())
         sessions = {s.session_id: s for s in list_sessions(agent, 10)}
         self.assertEqual((sessions["s-m"].session_data or {}).get("session_name"), "改过的标题")

@@ -31,7 +31,7 @@ COMMANDS = [
     ("/todos", "查看当前会话的任务清单"),
     ("/export", "导出当前会话为 markdown（可跟路径）"),
     ("/image", "发送本地图片给模型并尝试在终端内预览：/image <路径>"),
-    ("/plugin", "查看或启停 MCP 插件与技能包（重启生效）：/plugin <名称>"),
+    ("/plugin", "批量启停 MCP 插件、技能包与协作模式（重启生效）：/plugin [名称]"),
     ("/mcp", "管理 MCP 插件：/mcp 列表；add <名> <命令|--url <地址>> / remove <名> / test [名]"),
     ("/skills", "列出发现的技能（模型可用 get_skill_instructions 读取）"),
     ("/panel", "查看/切换扩展面板：/panel <名>，off 关闭"),
@@ -44,7 +44,7 @@ COMMANDS = [
     ("/trust", "查看或撤销项目代码扩展的信任记录"),
     ("/memory", "查看当前记忆引擎并切换（空闲时弹菜单，重启生效）"),
     ("/knowledge", "查看知识库引擎并切换（空闲时弹菜单，重启生效）"),
-    ("/session", "列出或切换历史会话"),
+    ("/session", "切换历史会话；子命令 rename / delete / results"),
     ("/new", "新建会话"),
     ("/exit", "退出"),
 ]
@@ -679,7 +679,7 @@ def report_lines(title, lines, scroll, columns, rows):
         ("class:picker.title", head),
         ("class:status.sep", "─" * max(0, width - 3 - display_width(head)) + "╮"),
     ]
-    footer = "↑/↓ 滚动 · Esc 关闭"
+    footer = "↑↓ 滚动 · Esc 关闭"
     if total > body_rows:
         footer += f" · {scroll + 1}–{min(total, scroll + body_rows)}/{total}"
     out = [top]

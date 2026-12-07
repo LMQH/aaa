@@ -151,10 +151,8 @@ class WizardPresetTest(unittest.TestCase):
 
     def _run_edit(self, preset):
         with mock.patch.object(channel_mod, "probe_models", return_value=([], {})), \
-                mock.patch.object(channel_mod, "_ask_menu", side_effect=[
-                    "sk-test",           # API Key（遮蔽输入）
-                ]), \
                 mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
+                    "sk-test",           # API Key（遮蔽输入）
                     "moonshot-v1-8k",    # 探查失败，手动输入模型
                     "8192",              # 上下文窗口
                 ]) as ask_mock:
@@ -171,18 +169,17 @@ class WizardPresetTest(unittest.TestCase):
             "api_key": "sk-test",
             "models": [{"id": "moonshot-v1-8k", "context_window": 8192}],
         })
-        # 预置路径不再询问协议与地址；两问为手动模型与上下文窗口。
-        self.assertEqual(len(ask_mock.call_args_list), 2)
+        # 预置路径不再询问协议与地址；三问为 API Key（遮蔽）、手动模型与上下文窗口。
+        self.assertEqual(len(ask_mock.call_args_list), 3)
+        self.assertTrue(ask_mock.call_args_list[0].kwargs.get("secret"))
 
     def test_local_preset_prefills_url_and_key(self):
         preset = preset_for("ollama")
         with mock.patch.object(channel_mod, "probe_models", return_value=(["qwen3:8b"], {"qwen3:8b": 40960})), \
-                mock.patch.object(channel_mod, "_ask_menu", side_effect=[
-                    "",                           # 密码留空采用 local
-                    ["qwen3:8b"],                 # 模型勾选
-                ]), \
+                mock.patch.object(channel_mod.picker, "choose_many", return_value=["qwen3:8b"]) as many_mock, \
                 mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
                     "http://localhost:11434/v1",  # Base URL 默认预填
+                    "",                           # 密码留空采用 local
                     "40960",                      # 上下文窗口
                 ]) as ask_mock:
             result = channel_mod._edit_channel("ollama", {}, _Settings(), preset=preset)
@@ -193,8 +190,10 @@ class WizardPresetTest(unittest.TestCase):
             "api_key": "local",
             "models": [{"id": "qwen3:8b", "context_window": 40960}],
         })
+        many_mock.assert_called_once()
         defaults = [call.kwargs.get("default") for call in ask_mock.call_args_list]
-        self.assertEqual(defaults, [preset.base_url, "40960"])
+        self.assertEqual(defaults, [preset.base_url, None, "40960"])
+        self.assertTrue(ask_mock.call_args_list[1].kwargs.get("secret"))
 
     def test_empty_url_does_not_probe_or_save(self):
         for preset in (None, preset_for("ollama")):
@@ -207,12 +206,10 @@ class WizardPresetTest(unittest.TestCase):
 
     def test_custom_path_still_asks_protocol_and_url(self):
         with mock.patch.object(channel_mod, "probe_models", return_value=([], {})), \
-                mock.patch.object(channel_mod, "_ask_menu", side_effect=[
-                    "sk-x",               # API Key
-                ]), \
                 mock.patch.object(channel_mod.picker, "choose", return_value="deepseek") as choose_mock, \
                 mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
                     "https://api.deepseek.com",  # Base URL
+                    "sk-x",                      # API Key
                     "manual-model",              # 手动模型
                     "4096",                      # 上下文窗口
                 ]):

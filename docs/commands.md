@@ -68,7 +68,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 |---|---|
 | `/help` | 打印命令表 |
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
-| `/config` | 配置：无参打开设置面板（页签 / 分组 / 键值，`←→` 切页、`⏎` 改值、`⇥` 跳分组、输入即搜索、`Esc` 关闭）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start <动画名>` 切换启动动画 |
+| `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start <动画名>` 切换启动动画 |
 | `/model` | 模型统一入口：切主对话表（`fast`/`default`/`deep`）或具体模型（选后设思考档，跨会话持久生效）；`/model list [show]` 管第 2 层清单表；`/model roles [show]` 管第 3 层角色绑定；`/model info` / `refresh` 查刷能力字典 |
 | `/mode` | 切换权限模式（`read-only` / `workspace-write` / `danger-full-access`） |
 | `/approval` | 切换交互偏好（`hitl` / `on-request` / `never`）；默认偏好经 `/config boundary.default_approval` 配置 |
@@ -85,14 +85,14 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/knowledge` | 查看知识库引擎并切换（空闲时弹菜单，重启生效） |
 | `/knowledge engine [引擎]` | 直达切换：关闭、内置或一个外置知识引擎，重启生效 |
 | `/knowledge add <路径>` | 入库文件或目录：确认一次，交给当前引擎处理（内置走 Agno，外置交插件） |
-| `/session` | 会话操作菜单；`/session <id>` 直接切换，`/session results [批次 ID]` 查看后台委派结果 |
+| `/session` | 直接打开可筛选会话列表，`Enter` 切换；`/session <id>` 直达，`/session rename [标题]`、`/session delete [id]`、`/session results [批次 ID]` |
 | `/todos` | 按阶段展示完整任务清单（全局编号） |
 | `/export [路径]` | 导出当前会话为 Markdown（无参时确认预填路径） |
 | `/redo` | 重新生成最后一轮已完成的回复 |
 | `/edit <新消息>` | 从上一条用户消息分叉重发，原轮保留 |
 | `/fork [轮次] [新消息]` | 回到某一轮之前：当前会话分叉成新会话并切过去，原句预填进草稿；带新消息则直接发送 |
 | `/image <路径>` | 发送本地图片；支持的终端（iTerm2/WezTerm/kitty/Ghostty）里同时内联预览，其余终端打一行占位 |
-| `/plugin [名称]` | 查看或启停 MCP 插件与技能包（重启生效）；名称同时是插件名和包名时先匹配插件 |
+| `/plugin [名称]` | 无参打开分组勾选列表，`Space` 连续启停技能包、MCP 插件与协作模式，`Enter`/`Esc` 完成（重启生效）；带名称直接切换，同名时先匹配插件 |
 | `/mcp` | 管理 MCP 插件：裸命令或 `list` 列表；`add <名> <命令>`（或 `add <名> --url <地址>`）写用户级声明、`remove <名>` 删除（仅用户级，需确认）、`test [名]` 当场测连通性；add/remove/test 裸命令走菜单或输入。add/remove 重启生效 |
 | `/skills` | 列出发现的技能，带来源与所属技能包 |
 | `/new` | 新建会话（旧会话仍可从 `/session` 找回） |
@@ -224,7 +224,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## `/session` 与 `/new`
 
-- `/session` 空闲时弹会话操作菜单（切换/搜索/重命名/删除）；切换按更新时间倒序列出 Agent 会话，选中续聊。直达路径：`/session <id 或前缀>` 续聊，`rename`/`delete`/`search` 子命令直达（运行中不可用）。
+- `/session` 空闲时直接打开按更新时间倒序的 Agent 会话列表，输入即筛选，`Enter` 切换。直达路径：`/session <id 或前缀>` 续聊；`/session rename` 无参弹输入框（预填当前标题），`/session delete` 无参弹可删会话列表并二次确认；子命令在补全菜单中可见（运行中不可用）。
 - `/session results [批次 ID]` 查看当前会话的后台委派结果，运行中也可查看。已由 `wait_agent` 交回本轮的结果不再自动开启后续轮；未领取的结果在正常空闲时开启新一轮，主动打断后不自动唤醒。切换会话会请求取消旧任务，已完成结果重启后仍可查看。
 - `/new` 新建 Agent 会话，不修改已有记录。
 - `-c` 续聊当前目录最近的会话；`-r <id 或前缀>` 续聊指定会话。

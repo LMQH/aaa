@@ -1,12 +1,13 @@
-"""自建选择器：交互与视觉自行实现，不使用 questionary 的列表。
+"""自建选择器：单选、多选（含驻留批量开关）、单行与遮蔽输入。
 
-选定项的呈现是 `❯` 前缀 + 主题强调色，不使用背景色块；`↑/↓` 移动、
-输入即筛选、`Enter` 确认、`Esc` 返回上一级、`Ctrl-C` 放弃整个命令。
-菜单在独立循环运行，与 questionary 一样不嵌套主 REPL 的事件循环。
+选定项的呈现是 `❯` 前缀 + 主题强调色，不使用背景色块；统一键位契约：
+`↑↓` 移动、输入即筛选、`Enter` 确认、`Space` 多选勾选、`Esc` 先清筛选再返回、
+`Ctrl-C` 放弃整个命令。`Tab` 不作确认提交。
+菜单在独立循环运行，不嵌套主 REPL 的事件循环。
 """
 
 from dataclasses import dataclass
-from typing import Any, Iterable, List, Optional
+from typing import Any, Callable, Iterable, List, Optional
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application
@@ -93,20 +94,37 @@ def _label_segments(label: str, base: str, matched: set) -> list:
     return out
 
 
-def row_fragments(item: Item, selected: bool, width: int, label_width: int, matched: Optional[set] = None) -> list:
+def row_fragments(
+    item: Item,
+    selected: bool,
+    width: int,
+    label_width: int,
+    matched: Optional[set] = None,
+    *,
+    checked: Optional[bool] = None,
+) -> list:
     """一行菜单的片段；在可用宽度内渲染，描述只在不挤爆时出现。"""
     pointer = GLYPH["pointer"] + " "
     pointer_width = display_width(pointer)
-    label_width = max(1, min(label_width, width - pointer_width - 4))
+    mark = ""
+    mark_style = ""
+    if checked is not None:
+        mark = "● " if checked else "○ "
+        mark_style = "class:transcript.success" if checked else "class:picker.description"
+    mark_width = display_width(mark)
+    prefix_width = pointer_width + mark_width
+    label_width = max(1, min(label_width, width - prefix_width - 4))
     marker = pointer if selected else " " * pointer_width
     label = ellipsize(item.label, label_width)
     padding = " " * max(2, label_width - display_width(label) + 2)
-    room = width - pointer_width - label_width - 2
+    room = width - prefix_width - label_width - 2
     fragments = [
         ("class:picker.pointer" if selected else "", marker),
-        *_label_segments(label, "class:picker.selected" if selected else "", matched or set()),
-        ("class:picker.description", padding),
     ]
+    if mark:
+        fragments.append((mark_style, mark))
+    fragments.extend(_label_segments(label, "class:picker.selected" if selected else "", matched or set()))
+    fragments.append(("class:picker.description", padding))
     if item.description and room > 4:
         fragments.append(("class:picker.description", ellipsize(item.description, room)))
     return fragments
@@ -128,10 +146,30 @@ def _match(item: Item, query: str) -> Optional[tuple]:
 
 
 class _Chooser:
-    def __init__(self, title: str, items: List[Item], default: Any, subtitle: str) -> None:
+    def __init__(
+        self,
+        title: str,
+        items: List[Item],
+        default: Any,
+        subtitle: str,
+        *,
+        multi: bool = False,
+        checked: Iterable[Any] = (),
+        resident: bool = False,
+        hint: Optional[str] = None,
+    ) -> None:
         self.title = title
         self.subtitle = subtitle
         self.items = items
+        self.multi = multi
+        self.resident = resident
+        self.hint = hint
+        self.checked_ids: set[int] = set()
+        if multi:
+            initial = list(checked)
+            for item in items:
+                if not item.header and any(_same(item.value, candidate) for candidate in initial):
+                    self.checked_ids.add(id(item))
         self.query = ""
         self.filtered: List[Item] = list(items)
         self.index = 0
@@ -224,6 +262,30 @@ class _Chooser:
             self.query = self.query[:-1]
             self.refilter()
 
+    def clear_query(self) -> None:
+        if self.query:
+            self.query = ""
+            self.refilter()
+
+    def toggle_current(self, on_toggle: Optional[Callable[[Any], Optional[bool]]] = None) -> None:
+        item = self.current()
+        if item is None or item.header:
+            return
+        if on_toggle is not None:
+            result = on_toggle(item.value)
+            if result is True:
+                self.checked_ids.add(id(item))
+            elif result is False:
+                self.checked_ids.discard(id(item))
+            return
+        if id(item) in self.checked_ids:
+            self.checked_ids.discard(id(item))
+        else:
+            self.checked_ids.add(id(item))
+
+    def checked_values(self) -> List[Any]:
+        return [item.value for item in self.items if not item.header and id(item) in self.checked_ids]
+
     # -- 渲染 -----------------------------------------------------------
     def rows(self) -> FormattedText:
         width = max(1, get_app().output.get_size().columns)
@@ -247,7 +309,14 @@ class _Chooser:
             if fragments:
                 fragments.append(("", "\n"))
             fragments.extend(
-                row_fragments(item, selected, width, label_width, self._indices.get(id(item)))
+                row_fragments(
+                    item,
+                    selected,
+                    width,
+                    label_width,
+                    self._indices.get(id(item)),
+                    checked=(id(item) in self.checked_ids) if self.multi else None,
+                )
             )
         return FormattedText(fragments)
 
@@ -260,25 +329,35 @@ class _Chooser:
         if self.query:
             parts.append(("class:picker.query", f"筛选：{self.query}"))
             parts.append(("class:picker.description", "   "))
-        parts.append(("class:picker.hint", "↑↓ 选择 · Enter 确认 · Esc 返回 · 输入即筛选"))
-        count = f"{self.index + 1}/{len(self.filtered)}" if self.filtered else "0/0"
-        parts.append(("class:picker.description", f"  {count}"))
+        if self.hint:
+            hint_text = self.hint
+        elif self.multi and self.resident:
+            esc_label = "Esc 清空筛选" if self.query else "Enter/Esc 完成"
+            hint_text = f"↑↓ 选择 · Space 切换启停 · {esc_label} · 输入即筛选"
+        elif self.multi:
+            esc_label = "Esc 清空筛选" if self.query else "Esc 返回"
+            hint_text = f"↑↓ 选择 · Space 勾选 · Enter 确认 · {esc_label} · 输入即筛选"
+        else:
+            esc_label = "Esc 清空筛选" if self.query else "Esc 返回"
+            hint_text = f"↑↓ 选择 · Enter 确认 · {esc_label} · 输入即筛选"
+        parts.append(("class:picker.hint", hint_text))
+        if self.multi:
+            parts.append(("class:picker.description", f"  已选 {len(self.checked_ids)}"))
+        else:
+            selectable = [item for item in self.filtered if not item.header]
+            current = self.current()
+            pos = selectable.index(current) + 1 if current in selectable else 0
+            count = f"{pos}/{len(selectable)}" if selectable else "0/0"
+            parts.append(("class:picker.description", f"  {count}"))
         return FormattedText(parts)
 
 
-def choose(
-    title: str,
-    items: Iterable[Item],
+def _run_chooser(
+    chooser: _Chooser,
     *,
-    default: Any = None,
-    subtitle: str = "",
-    theme: str = "default",
+    theme: str,
+    on_toggle: Optional[Callable[[Any], Optional[bool]]] = None,
 ) -> Any:
-    """弹出一个选择器；返回选中值、`BACK`（Esc）或 `ABORT`（Ctrl-C）。"""
-    entries = list(items)
-    if not entries:
-        return BACK
-    chooser = _Chooser(title, entries, default, subtitle)
     session = get_app_session()
     kb = KeyBindings()
 
@@ -293,6 +372,7 @@ def choose(
     def _(event) -> None:
         chooser.move(1)
 
+    # 外接全尺寸键盘静默兼容，不作为底栏必需键。
     @kb.add("pageup")
     def _(event) -> None:
         chooser.move(-chooser.visible_rows())
@@ -309,15 +389,29 @@ def choose(
     def _(event) -> None:
         chooser.jump(len(chooser.filtered) - 1)
 
-    @kb.add("enter")
-    @kb.add("tab")
-    def _(event) -> None:
-        item = chooser.current()
-        if item is not None and not item.header:
-            done(event, item.value)
+    if chooser.multi:
+        @kb.add(" ")
+        def _(event) -> None:
+            chooser.toggle_current(on_toggle)
+
+        @kb.add("enter")
+        def _(event) -> None:
+            done(event, chooser.checked_values())
+    else:
+        @kb.add("enter")
+        def _(event) -> None:
+            item = chooser.current()
+            if item is not None and not item.header:
+                done(event, item.value)
 
     @kb.add("escape", eager=True)
     def _(event) -> None:
+        if chooser.query:
+            chooser.clear_query()
+            return
+        if chooser.multi and chooser.resident:
+            done(event, chooser.checked_values())
+            return
         done(event, BACK)
 
     @kb.add("c-c", eager=True)
@@ -331,8 +425,11 @@ def choose(
     @kb.add(Keys.Any)
     def _(event) -> None:
         data = event.data or ""
-        if data and data.isprintable():
-            chooser.type_text(data)
+        if not data or not data.isprintable():
+            return
+        if chooser.multi and data == " ":
+            return
+        chooser.type_text(data)
 
     def title_height() -> int:
         return 2 if chooser.subtitle else 1
@@ -367,14 +464,63 @@ def choose(
     return app.run(in_thread=True)
 
 
+def choose(
+    title: str,
+    items: Iterable[Item],
+    *,
+    default: Any = None,
+    subtitle: str = "",
+    theme: str = "default",
+) -> Any:
+    """弹出单选选择器；返回选中值、`BACK`（Esc）或 `ABORT`（Ctrl-C）。"""
+    entries = list(items)
+    if not entries:
+        return BACK
+    chooser = _Chooser(title, entries, default, subtitle)
+    return _run_chooser(chooser, theme=theme)
+
+
+def choose_many(
+    title: str,
+    items: Iterable[Item],
+    *,
+    checked: Iterable[Any] = (),
+    subtitle: str = "",
+    theme: str = "default",
+    on_toggle: Optional[Callable[[Any], Optional[bool]]] = None,
+    hint: Optional[str] = None,
+) -> Any:
+    """弹出多选选择器。
+
+    - 未传 `on_toggle`：`Space` 勾选、`Enter` 返回勾选值列表、`Esc` 先清筛选再返回 `BACK`。
+    - 传入 `on_toggle`（驻留批量开关模式）：`Space` 即时回调并留在列表内，`Enter`/`Esc` 完成返回。
+    - `Ctrl-C` 均返回 `ABORT`。
+    """
+    entries = list(items)
+    if not entries:
+        return BACK
+    chooser = _Chooser(
+        title,
+        entries,
+        None,
+        subtitle,
+        multi=True,
+        checked=checked,
+        resident=on_toggle is not None,
+        hint=hint,
+    )
+    return _run_chooser(chooser, theme=theme, on_toggle=on_toggle)
+
+
 def ask_text(
     title: str,
     *,
     default: str = "",
     hint: str = "Enter 确认 · Esc 返回",
     theme: str = "default",
+    secret: bool = False,
 ) -> Any:
-    """单行文本输入；返回值、`BACK`（Esc）或 `ABORT`（Ctrl-C）。"""
+    """单行文本输入（`secret=True` 遮蔽明文）；返回值、`BACK`（Esc）或 `ABORT`（Ctrl-C）。"""
     app_session = get_app_session()
     prompt = PromptSession(
         message=FormattedText(
@@ -390,6 +536,7 @@ def ask_text(
         complete_while_typing=False,
         enable_history_search=False,
         multiline=False,
+        is_password=secret,
     )
     prompt.default_buffer.reset(Document(default))
     extra = KeyBindings()

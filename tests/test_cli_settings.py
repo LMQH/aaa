@@ -1,11 +1,15 @@
-"""设置面板：页签、分组、搜索、导航与渲染。"""
+"""设置面板：6 页签全覆盖门禁、常用/高级折叠、子菜单与实时预览、独立行编辑、搜索落地与渲染。"""
 
 import unittest
 from types import SimpleNamespace
 
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
 from aaa.cli import settings_view as sv
 from aaa.cli.ui import display_width
-from aaa.config.settings import Settings
+from aaa.config.settings import KEYS, Settings
 
 
 def _state(settings):
@@ -23,37 +27,42 @@ def _plain(rows):
     return ["".join(text for _style, text in row) for row in rows]
 
 
-class RowsTest(unittest.TestCase):
+class CoverageAndRowsTest(unittest.TestCase):
     def setUp(self):
         self.settings = Settings()
 
-    def test_ui_tab_uses_left_sections_and_dividers(self):
+    def test_six_tabs_cover_every_setting_key_without_omission_or_duplicate(self):
+        """门禁：config.settings.KEYS 100% 映射到 6 个页签，无遗漏、无重复。"""
+        seen = []
+        for tab_id, _label, _icon in sv.TABS:
+            common, advanced = sv._tab_keys(self.settings, tab_id)
+            seen.extend(k.path for k in (*common, *advanced))
+        all_paths = [k.path for k in KEYS]
+        self.assertEqual(len(seen), len(set(seen)), "存在重复归属的配置键")
+        self.assertEqual(set(seen), set(all_paths), "存在未归属页签的配置键")
+        # 明确检查此前遗漏的键已全部纳管。
+        for path in ("knowledge.source", "knowledge.vector_db", "images.max_per_request", "cli.confirm_detail"):
+            self.assertIn(path, seen)
+
+    def test_advanced_section_collapsed_by_default_and_penetrated_by_search(self):
         view = sv.View(tab="ui")
         rows = sv.build_rows(self.settings, view)
-        self.assertEqual([name for name, _keys in sv.left_sections(self.settings, view)],
-                         ["主题与标识", "横幅", "状态条", "输入"])
-        self.assertFalse(any(row.kind == "header" for row in rows))
-        self.assertEqual(sum(1 for row in rows if row.kind == "divider"), 3)
-        paths = [row.path for row in rows if row.kind == "item"]
+        paths = [r.path for r in rows if r.kind == "item"]
+        toggles = [r for r in rows if r.kind == "toggle"]
+        self.assertEqual(len(toggles), 1)
+        self.assertIn("▸ 高级调优", toggles[0].label)
         self.assertIn("ui.theme", paths)
-        self.assertIn("ui.banner_duration", paths)
+        self.assertNotIn("ui.toolbar_width", paths)
 
-    def test_memory_tab_sections_follow_key_order(self):
-        names = [name for name, _keys in sv.sections(self.settings, "memory")]
-        self.assertEqual(names, ["数据", "召回", "清理", "超时"])
+        # 展开后高级项出现。
+        view.expanded_tabs.add("ui")
+        expanded_paths = [r.path for r in sv.build_rows(self.settings, view) if r.kind == "item"]
+        self.assertIn("ui.toolbar_width", expanded_paths)
 
-    def test_extensions_tab_merges_project_keys(self):
-        rows = sv.build_rows(self.settings, sv.View(tab="extensions"))
-        paths = [row.path for row in rows if row.kind == "item"]
-        self.assertIn("extensions.mcp_timeout", paths)
-        self.assertIn("project.enabled", paths)
-
-    def test_search_spans_tabs_and_groups_by_tab_label(self):
-        rows = sv.build_rows(self.settings, sv.View(query="banner"))
-        headers = [row.label for row in rows if row.kind == "header"]
-        self.assertEqual(headers, ["外观"])
-        self.assertTrue(all("banner" in row.path for row in rows if row.kind == "item"))
-        self.assertFalse(any(row.kind == "divider" for row in rows))
+        # 未展开时全局搜索仍可穿透命中高级项。
+        search_view = sv.View(query="toolbar_width")
+        search_paths = [r.path for r in sv.build_rows(self.settings, search_view) if r.kind == "item"]
+        self.assertEqual(search_paths, ["ui.toolbar_width"])
 
     def test_move_skips_headers_and_wraps(self):
         view = sv.View(tab="ui")
@@ -67,18 +76,22 @@ class RowsTest(unittest.TestCase):
         sv.move(rows, view, -1)
         self.assertNotEqual(view.selected, first)
 
-    def test_jump_section_moves_to_next_group(self):
+    def test_adaptive_tab_bar_never_drops_tabs_on_narrow_terminal(self):
         view = sv.View(tab="ui")
         rows = sv.build_rows(self.settings, view)
-        sv.ensure_selection(rows, view)
-        sv.jump_section(rows, view)
-        self.assertEqual(view.selected, "ui.banner_enabled")
+        line = "".join(text for _style, text in sv._tab_line(self.settings, view, rows, 50))
+        self.assertIn("外观", line)
+        for _tab_id, _label, icon in sv.TABS:
+            self.assertIn(icon, line)
 
-    def test_tab_line_groups_segments(self):
-        view = sv.View(tab="ui")
-        line = "".join(text for _style, text in sv._tab_line(view, 100))
-        self.assertIn("·", line)
-        self.assertIn("│", line)
+    def test_choices_for_enums_and_readonly_keys(self):
+        self.assertTrue(len(sv.choices_for(self.settings.keys_of("ui")[0])) >= 5)
+        mem_source = next(k for k in KEYS if k.path == "memory.source")
+        kb_source = next(k for k in KEYS if k.path == "knowledge.source")
+        self.assertEqual(sv.choices_for(mem_source), [])
+        self.assertEqual(sv.choices_for(kb_source), [])
+        log_level = next(k for k in KEYS if k.path == "log.level")
+        self.assertEqual(sv.choices_for(log_level), ["DEBUG", "INFO", "WARNING", "ERROR"])
 
 
 class RenderTest(unittest.TestCase):
@@ -88,50 +101,95 @@ class RenderTest(unittest.TestCase):
     def _lines(self, view, columns=100, rows=30):
         return _plain(sv.render(self.settings, _state(self.settings), view, columns, rows))
 
-    def test_panel_is_exactly_terminal_width_and_has_footer(self):
+    def test_panel_is_exactly_terminal_width_and_uses_readable_key_names(self):
         lines = self._lines(sv.View(tab="ui"))
         self.assertEqual(len(lines), 30)
         for line in lines:
             self.assertEqual(display_width(line), 100)
         self.assertIn("设置", lines[0])
-        self.assertIn("修改", lines[-2])
+        self.assertIn("Enter 修改", lines[-2])
+        self.assertNotIn("⏎", lines[-2])
 
-    def test_selection_marker_and_value_column(self):
+    def test_row_displays_chinese_title_key_path_and_value(self):
         lines = self._lines(sv.View(tab="ui"))
-        self.assertTrue(any("❯ theme" in line for line in lines))
-        self.assertTrue(any("default" in line for line in lines))
+        self.assertTrue(any("配色主题" in line and "ui.theme" in line and "default" in line for line in lines))
 
-    def test_active_section_bar_is_accent_for_every_row(self):
-        rows = sv.render(self.settings, _state(self.settings), sv.View(tab="ui"), 100, 30)
-        bars = [
-            (row[1][0], "".join(text for _style, text in row))
-            for row in rows if "▍" in "".join(text for _style, text in row)
-        ]
-        self.assertGreaterEqual(len(bars), 4)
-        self.assertEqual([style for style, _line in bars[:2]],
-                         ["class:picker.title", "class:picker.title"])
-        self.assertEqual(bars[2][0], "class:status.sep")
-
-    def test_section_range_bars_mark_each_group(self):
-        lines = self._lines(sv.View(tab="ui"))
-        body = lines[3:-6]
-        self.assertTrue(any("▍ 主题与标识" in line for line in body))
-        self.assertTrue(any("▍ 横幅" in line for line in body))
-        self.assertGreaterEqual(sum(line.count("▍") for line in body), 10)
-        self.assertFalse(any("───" in line for line in body))
-
-    def test_search_line_shows_query_and_matches(self):
-        lines = self._lines(sv.View(query="banner"))
-        self.assertIn("搜索", lines[1])
-        self.assertIn("banner", lines[1])
-        self.assertIn("项", lines[1])
+    def test_appearance_preview_preserves_theme_styles(self):
+        rendered = sv.render(self.settings, _state(self.settings), sv.View(tab="ui"), 100, 30)
+        preview_row = next(row for row in rendered if any("预览" in text for _s, text in row))
+        styles = {style for style, text in preview_row if text.strip()}
+        self.assertTrue(any(s.startswith("class:status.") for s in styles), f"预览行丢失状态条着色：{styles}")
 
     def test_preview_only_on_appearance_tab(self):
         ui = self._lines(sv.View(tab="ui"))
         model = self._lines(sv.View(tab="model"))
-        self.assertTrue(any(line.startswith("│ 预览") for line in ui))
-        self.assertFalse(any(line.startswith("│ 预览") for line in model))
+        self.assertTrue(any("预览" in line for line in ui))
+        self.assertFalse(any("预览" in line for line in model))
 
-    def test_description_mentions_path_and_apply(self):
+    def test_search_bar_shows_query_and_tab_counts(self):
+        lines = self._lines(sv.View(query="banner"))
+        self.assertIn("搜索：", lines[3])
+        self.assertIn("banner", lines[3])
+        self.assertIn("外观(", lines[1])
+
+    def test_description_mentions_path_default_and_apply(self):
         lines = self._lines(sv.View(tab="ui"))
-        self.assertTrue(any("ui.theme" in line and "生效" in line for line in lines))
+        self.assertTrue(any("ui.theme" in line and "默认" in line and "生效" in line for line in lines))
+
+
+class InteractiveRunTest(unittest.TestCase):
+    def _run(self, keys: str, settings: Settings | None = None, runtime_choices=None):
+        s = settings or Settings()
+        st = _state(s)
+        applied = []
+
+        def fake_apply(_state_arg, path, raw):
+            try:
+                s.set(path, raw)
+            except ValueError as exc:
+                return False, str(exc)
+            applied.append((path, raw))
+            return True, f"{path} = {raw}"
+
+        with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
+            source.send_text(keys)
+            changed = sv.run(st, fake_apply, theme="default", runtime_choices=runtime_choices)
+        return s, applied, changed
+
+    def test_enum_opens_submenu_and_escape_reverts_without_saving(self):
+        # 第一项是 ui.theme：Enter 打开子菜单，↓ 移到 contrast，Esc 撤销取消，再 Esc 关闭。
+        s, applied, changed = self._run("\r\x1b[B\x1b\x1b")
+        self.assertEqual(s.get("ui.theme"), "default")
+        self.assertEqual(applied, [])
+        self.assertEqual(changed, {})
+
+    def test_enum_submenu_enter_saves_selected_option(self):
+        # ui.theme：Enter 打开子菜单，↓ 移到 contrast，Enter 确认，Esc 关闭。
+        s, applied, changed = self._run("\r\x1b[B\r\x1b")
+        self.assertEqual(s.get("ui.theme"), "contrast")
+        self.assertEqual(applied, [("ui.theme", "contrast")])
+        self.assertIn("ui.theme", changed)
+
+    def test_bool_toggles_in_place_with_space(self):
+        # 外观页第 4 项是 ui.images（bool，默认 True）：↓↓↓ Space 翻转，Esc 关闭。
+        s, applied, _changed = self._run("\x1b[B\x1b[B\x1b[B \x1b")
+        self.assertFalse(s.get("ui.images"))
+        self.assertEqual(applied, [("ui.images", "false")])
+
+    def test_text_editor_supports_cursor_movement_and_empty_resets_default(self):
+        # 搜索 ui.logo → Enter 打开编辑框 → Ctrl-U 清空 → 输入 "Ω" → Enter 保存 →
+        # 再 Enter 打开 → Ctrl-U 清空 → 直接 Enter 恢复默认 "α" → Esc 退出搜索 → Esc 关闭。
+        s, applied, _changed = self._run("ui.logo\r\x15Ω\r\r\x15\r\x1b\x1b")
+        self.assertEqual(s.get("ui.logo"), "α")
+        self.assertEqual(applied, [("ui.logo", "Ω"), ("ui.logo", "α")])
+
+    def test_search_escape_lands_on_matched_tab_and_expands_advanced(self):
+        # 搜索高级键 ui.toolbar_width → Esc 退出搜索（应落在外观页且展开高级区、保持选中）→
+        # Enter 打开其文本编辑框 → Ctrl-U 清空 → 输入 64 → Enter 保存 → Esc 关闭。
+        s, applied, _changed = self._run("toolbar_width\x1b\r\x1564\r\x1b")
+        self.assertEqual(s.get("ui.toolbar_width"), 64)
+        self.assertEqual(applied, [("ui.toolbar_width", "64")])
+
+
+if __name__ == "__main__":
+    unittest.main()

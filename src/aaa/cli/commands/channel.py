@@ -1,14 +1,11 @@
 """`/provide` 渠道编辑器：选择平台或自定义，探查模型，写回 secret.yaml。
 
-列表单选统一走内置选择器（`cli.picker`，主题配色与输入筛选），文本输入用
-内置单行输入；密码保持遮蔽输入不回显明文，模型多选保留勾选表单。
+全部列表单选、模型多选、文本与遮蔽密钥输入均统一走内置选择器（`cli.picker`）。
 """
 
 import copy
 import re
 from typing import Dict, List, Optional
-
-import questionary
 
 from ...config.loader import CONFIG_VERSION, SECRET_FILE, probe_models, save_config
 from ...model.provider import (
@@ -20,8 +17,6 @@ from ...model.provider import (
     ProviderPreset,
 )
 from .. import picker
-from ..ui import UI_STYLE
-from .shared import _ask_menu
 
 # 渠道 id：用作 `/model <id>/<model>` 的前缀，只允许小写字母、数字与连字符。
 CHANNEL_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -267,16 +262,24 @@ def _edit_channel(
 
     old_key = raw.get("api_key") or ""
     if preset is not None and preset.local:
-        api_key = _ask_menu(questionary.password(
-            "API Key（留空使用 local；Unsloth 填其生成的密钥）", style=UI_STYLE,
-        ))
-        if api_key is None:
+        api_key = picker.ask_text(
+            "API Key（留空使用 local；Unsloth 填其生成的密钥）",
+            theme=theme,
+            secret=True,
+            hint="Enter 确认 · Esc 取消",
+        )
+        if api_key is None or api_key in (picker.BACK, picker.ABORT):
             return None
         api_key = api_key.strip() or "local"
     else:
         hint = "API Key（已保存，留空沿用）" if old_key else "API Key"
-        api_key = _ask_menu(questionary.password(hint, style=UI_STYLE))
-        if api_key is None:
+        api_key = picker.ask_text(
+            hint,
+            theme=theme,
+            secret=True,
+            hint="Enter 确认 · Esc 取消",
+        )
+        if api_key is None or api_key in (picker.BACK, picker.ABORT):
             return None
         api_key = api_key.strip() or old_key
         if not api_key:
@@ -293,14 +296,14 @@ def _edit_channel(
         print(f"探查失败：{exc}")
 
     if discovered:
-        chosen = _ask_menu(questionary.checkbox(
-            "启用哪些模型（空格选择，回车确认）",
-            choices=[
-                questionary.Choice(model, value=model, checked=model in previous)
-                for model in discovered
-            ],
-            style=UI_STYLE,
-        ))
+        chosen = picker.choose_many(
+            "启用哪些模型",
+            [picker.Item(model, model) for model in discovered],
+            checked=[model for model in discovered if model in previous],
+            theme=theme,
+        )
+        if chosen in (picker.BACK, picker.ABORT):
+            return None
     else:
         manual = picker.ask_text("未探查到模型，请手动输入（逗号分隔）", theme=theme)
         if _picked(manual):

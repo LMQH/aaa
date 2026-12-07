@@ -440,6 +440,7 @@ class AppState:
             collaboration_modes=tuple(modes),
             active_main_target=main_target,
         )
+        state.completer.status_provider = state.command_status
         return state
 
     def close_memory(self) -> None:
@@ -655,6 +656,28 @@ class AppState:
             secret_default_ref=secret_default,
         )
 
+    def command_status(self) -> Dict[str, str]:
+        """给 `/` 补全菜单提供状态类命令的当前实时值。"""
+        if self.memory == "builtin":
+            mem_label = "内置"
+        elif isinstance(self.memory, MemoryHost):
+            mem_label = getattr(self.memory, "engine_id", "") or "外置"
+        else:
+            mem_label = "关闭"
+        if isinstance(self.knowledge, KnowledgeHost):
+            kb_label = getattr(self.knowledge, "engine_id", "") or "外置"
+        elif self.knowledge is not None:
+            kb_label = "内置"
+        else:
+            kb_label = "关闭"
+        return {
+            "mode": self.mode,
+            "approval": self.approval,
+            "memory": mem_label,
+            "knowledge": kb_label,
+            "collaboration_mode": self.collaboration_mode,
+        }
+
     def _refresh_completer(self) -> None:
         self.completer = SlashCompleter(
             [ref.display for ref in self.scope()], self.settings,
@@ -666,6 +689,7 @@ class AppState:
                 for c in self.plugin_commands.values()
             ],
             skills=self.plugin_skills,
+            status_provider=self.command_status,
         )
 
     def rebuild_runnable(self) -> None:

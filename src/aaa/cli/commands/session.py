@@ -1,4 +1,4 @@
-"""`/session`：会话切换、搜索、改名与删除。"""
+"""`/session`：直达可筛选会话切换，子命令支持重命名、删除与查看后台委派结果。"""
 
 from pathlib import Path
 
@@ -17,99 +17,53 @@ from .shared import _ask_value, _confirm, _menu
 
 def _open_session(state: AppState, session: AgentSession) -> None:
     state.select_session(session)
-    print(f"{GLYPH['ok']} Switched to session {state.session_id}")
+    print(f"{GLYPH['ok']} 已切换会话：{state.session_id}")
+
+
+def _list_limit(state: AppState) -> int:
+    settings = getattr(state, "settings", None)
+    return int(settings.get("sessions.list_limit")) if settings is not None else 20
+
+
+def _current_session_name(state: AppState) -> str:
+    try:
+        sessions = list_sessions(state.runnable, limit=_list_limit(state))
+    except Exception:
+        return ""
+    for session in sessions:
+        if session.session_id == state.session_id:
+            return str((session.session_data or {}).get("session_name") or "").strip()
+    return ""
 
 
 def _session_menu(state: AppState) -> None:
-    """会话操作入口：Esc 逐级返回，Ctrl-C 放弃整个命令。"""
-    actions = [
-        picker.Item("switch", "切换会话…"),
-        picker.Item("search", "搜索会话…"),
-        picker.Item("rename", "重命名当前会话…"),
-        picker.Item("delete", "删除会话…"),
-        picker.Item("results", "查看后台委派结果"),
+    """直接进入可筛选会话列表，Enter 一步切换。"""
+    sessions = list_sessions(state.runnable, limit=_list_limit(state))
+    if not sessions:
+        print("暂无历史会话。")
+        return
+    items = [
+        picker.Item(
+            s,
+            session_label(s),
+            "当前会话" if s.session_id == state.session_id else "",
+        )
+        for s in sessions
     ]
-    while True:
-        action = _menu(state, "会话操作", actions, subtitle="Esc 返回输入")
-        if action in (picker.BACK, picker.ABORT):
-            return
-        if action == "results":
-            _show_delegation_results(state, "")
-            return
-        if action == "switch":
-            sessions = list_sessions(state.runnable, limit=int(state.settings.get("sessions.list_limit")))
-            if not sessions:
-                print("暂无会话。")
-                return
-            picked = _menu(
-                state, "选择会话",
-                [picker.Item(s, session_label(s)) for s in sessions],
-                subtitle="Esc 返回会话操作",
-            )
-            if picked is picker.BACK:
-                continue
-            if picked is picker.ABORT:
-                return
-            _open_session(state, picked)
-            return
-        if action == "search":
-            keyword = _ask_value(state, "搜索关键字", hint="Enter 搜索 · Esc 返回会话操作")
-            if keyword is picker.BACK:
-                continue
-            if keyword is picker.ABORT or not keyword.strip():
-                return
-            matches = [
-                s for s in list_sessions(
-                    state.runnable, limit=int(state.settings.get("sessions.search_limit"))
-                )
-                if keyword.strip().lower() in (s.session_data or {}).get("session_name", "").lower()
-                or keyword.strip().lower() in s.session_id.lower()
-            ]
-            if not matches:
-                print("没有匹配的会话。")
-                continue
-            picked = _menu(
-                state, "选择会话",
-                [picker.Item(s, session_label(s)) for s in matches],
-                subtitle="Esc 返回会话操作",
-            )
-            if picked is picker.BACK:
-                continue
-            if picked is picker.ABORT:
-                return
-            _open_session(state, picked)
-            return
-        if action == "rename":
-            title = _ask_value(state, "新标题", hint="Enter 确认 · Esc 返回会话操作")
-            if title is picker.BACK:
-                continue
-            if title is picker.ABORT or not title.strip():
-                return
-            state.runnable.db.rename_session(state.session_id, SessionType.AGENT, title.strip())
-            print(f"{GLYPH['ok']} 已改名：{title.strip()}")
-            return
-        if action == "delete":
-            sessions = list_sessions(state.runnable, limit=int(state.settings.get("sessions.list_limit")))
-            targets = [s for s in sessions if s.session_id != state.session_id]
-            if not targets:
-                print("没有可删除的会话（当前会话不能删除；先 /session 切走或 /new）。")
-                return
-            picked = _menu(
-                state, "选择要删除的会话",
-                [picker.Item(s, session_label(s)) for s in targets],
-                subtitle="Esc 返回会话操作",
-            )
-            if picked is picker.BACK:
-                continue
-            if picked is picker.ABORT:
-                return
-            answer = _confirm(state, f"删除会话 {session_label(picked)}？此操作不可恢复。")
-            if answer is not True:
-                continue
-            state.runnable.db.delete_session(session_id=picked.session_id)
-            index.forget(DB_FILE, str(Path.cwd()), picked.session_id)
-            print(f"{GLYPH['ok']} 已删除 {picked.session_id}")
-            return
+    current = next((s for s in sessions if s.session_id == state.session_id), None)
+    picked = _menu(
+        state,
+        "切换会话",
+        items,
+        default=current,
+        subtitle="子命令：/session rename · /session delete · /session results",
+    )
+    if picked in (picker.BACK, picker.ABORT):
+        return
+    if picked.session_id == state.session_id:
+        print(f"{GLYPH['dot']} 已在当前会话：{state.session_id}")
+        return
+    _open_session(state, picked)
 
 
 def _show_delegation_results(state: AppState, batch_id: str) -> None:
@@ -127,8 +81,43 @@ def _show_delegation_results(state: AppState, batch_id: str) -> None:
             print(sanitize(str(run.content)))
 
 
+def _rename_interactive(state: AppState) -> None:
+    title = _ask_value(
+        state,
+        "重命名当前会话",
+        default=_current_session_name(state),
+        hint="Enter 保存 · Esc 取消",
+    )
+    if title in (picker.BACK, picker.ABORT) or not str(title or "").strip():
+        return
+    cleaned = str(title).strip()
+    state.runnable.db.rename_session(state.session_id, SessionType.AGENT, cleaned)
+    print(f"{GLYPH['ok']} 已改名：{cleaned}")
+
+
+def _delete_interactive(state: AppState) -> None:
+    sessions = list_sessions(state.runnable, limit=_list_limit(state))
+    targets = [s for s in sessions if s.session_id != state.session_id]
+    if not targets:
+        print("没有可删除的会话（当前会话不能删除；先 /session 切走或 /new）。")
+        return
+    picked = _menu(
+        state,
+        "选择要删除的会话",
+        [picker.Item(s, session_label(s)) for s in targets],
+        subtitle="Enter 选择删除目标 · Esc 取消",
+    )
+    if picked in (picker.BACK, picker.ABORT):
+        return
+    if _confirm(state, f"删除会话 {session_label(picked)}？此操作不可恢复。") is not True:
+        return
+    state.runnable.db.delete_session(session_id=picked.session_id)
+    index.forget(DB_FILE, str(Path.cwd()), picked.session_id)
+    print(f"{GLYPH['ok']} 已删除会话：{picked.session_id}")
+
+
 def _session_command(state: AppState, argument: str) -> None:
-    """/session <子命令|id>：切换会话或查看后台结果。"""
+    """/session <子命令|id>：切换会话、重命名、删除或查看后台结果。"""
     parts = argument.split(None, 1)
     sub = parts[0] if parts else ""
     rest = parts[1].strip() if len(parts) > 1 else ""
@@ -138,13 +127,16 @@ def _session_command(state: AppState, argument: str) -> None:
 
     if sub == "rename":
         if not rest:
-            print("用法：/session rename <新标题>")
+            _rename_interactive(state)
             return
         state.runnable.db.rename_session(state.session_id, SessionType.AGENT, rest)
         print(f"{GLYPH['ok']} 已改名：{rest}")
         return
 
     if sub == "delete":
+        if not rest:
+            _delete_interactive(state)
+            return
         target = find_session(state.runnable, rest, state.settings)
         if target is None:
             print(f"会话不存在：{rest}")
@@ -156,12 +148,12 @@ def _session_command(state: AppState, argument: str) -> None:
             return
         state.runnable.db.delete_session(session_id=target.session_id)
         index.forget(DB_FILE, str(Path.cwd()), target.session_id)
-        print(f"{GLYPH['ok']} 已删除 {target.session_id}")
+        print(f"{GLYPH['ok']} 已删除会话：{target.session_id}")
         return
 
     if sub == "search":
         if not rest:
-            print("用法：/session search <关键字>")
+            _session_menu(state)
             return
         keyword = rest.lower()
         matches = [
@@ -173,9 +165,10 @@ def _session_command(state: AppState, argument: str) -> None:
             print("没有匹配的会话。")
             return
         picked = _menu(
-            state, "选择会话",
+            state,
+            "切换会话",
             [picker.Item(s, session_label(s)) for s in matches],
-            subtitle="Esc 取消",
+            subtitle="Enter 切换 · Esc 取消",
         )
         if picked not in (picker.BACK, picker.ABORT):
             _open_session(state, picked)

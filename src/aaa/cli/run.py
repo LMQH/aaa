@@ -13,7 +13,6 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
-import questionary
 from agno.agent import Agent
 from agno.run import agent as agent_events
 
@@ -45,11 +44,11 @@ from ..runtime.delegation import (
     parent_run_id,
     save_approvals,
 )
+from . import picker
 from .errors import display_message, identify_event, identify_exc
 from .render import MarkdownStream, render_diff, sanitize
 from .ui import (
     GLYPH,
-    UI_STYLE,
     StatusLine,
     code_theme_for,
     ellipsize,
@@ -317,7 +316,7 @@ class HumanEmitter:
                      allow_always: bool = True, mandatory: bool = False) -> bool:
         self.preview_approval(name, args, description)
         try:
-            return bool(questionary.confirm("允许执行？", default=False, style=UI_STYLE).ask())
+            return picker.confirm("允许执行？", default=False, theme=str(self._theme_name())) is True
         except (EOFError, KeyboardInterrupt):
             return False
 

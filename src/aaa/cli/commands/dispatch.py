@@ -5,6 +5,9 @@ from ...boundary.policy import (
     APPROVAL_NEVER,
     APPROVAL_ON_REQUEST,
     APPROVAL_POLICIES,
+    MODE_FULL,
+    MODE_READ,
+    MODE_WRITE,
     MODES,
 )
 from ...config.loader import SECRET_FILE
@@ -48,7 +51,7 @@ def handle_command(state: AppState, text: str) -> bool:
 
     if text == "/new":
         state.select_session(None)
-        print(f"{GLYPH['ok']} New session started")
+        print(f"{GLYPH['ok']} 已新建会话：{state.session_id}")
         return True
 
     if text == "/provide":
@@ -115,9 +118,14 @@ def handle_command(state: AppState, text: str) -> bool:
     if text == "/mode" or text.startswith("/mode "):
         argument = text[len("/mode"):].strip()
         if not argument:
+            mode_labels = {
+                MODE_READ: "只读：禁写文件与受限写命令",
+                MODE_WRITE: "工作区可写：区内放行、越界需确认",
+                MODE_FULL: "全权限：无写隔离，危险命令仍按偏好判定",
+            }
             argument = _menu(
                 state, "权限模式",
-                [picker.Item(mode, mode) for mode in MODES],
+                [picker.Item(mode, mode, mode_labels.get(mode, "")) for mode in MODES],
                 default=state.mode,
             )
             if argument in (picker.BACK, picker.ABORT):
@@ -130,7 +138,7 @@ def handle_command(state: AppState, text: str) -> bool:
         except ValueError as exc:
             print(f"{GLYPH['fail']} {exc}")
             return True
-        print(f"{GLYPH['ok']} Mode: {state.mode}")
+        print(f"{GLYPH['ok']} 权限模式：{state.mode}")
         return True
 
     if text == "/approval" or text.startswith("/approval "):
@@ -139,9 +147,9 @@ def handle_command(state: AppState, text: str) -> bool:
             argument = _menu(
                 state, "交互偏好",
                 [
-                    picker.Item(APPROVAL_HITL, f"{APPROVAL_HITL}（人主导：关键写与命令前均确认）"),
-                    picker.Item(APPROVAL_ON_REQUEST, f"{APPROVAL_ON_REQUEST}（默认：边界内静默，越界/危险才问）"),
-                    picker.Item(APPROVAL_NEVER, f"{APPROVAL_NEVER}（彻底静默：边界内直跑，越界/危险直接拒）"),
+                    picker.Item(APPROVAL_HITL, APPROVAL_HITL, "人主导：关键写与命令前均确认"),
+                    picker.Item(APPROVAL_ON_REQUEST, APPROVAL_ON_REQUEST, "默认：边界内静默，越界/危险才问"),
+                    picker.Item(APPROVAL_NEVER, APPROVAL_NEVER, "彻底静默：边界内直跑，越界/危险直接拒"),
                 ],
                 default=getattr(state, "approval", APPROVAL_ON_REQUEST),
             )
@@ -151,7 +159,7 @@ def handle_command(state: AppState, text: str) -> bool:
             print(f"未知交互偏好：{argument}（可选：{' / '.join(APPROVAL_POLICIES)}）")
             return True
         state.set_approval(argument)
-        print(f"{GLYPH['ok']} Approval: {state.approval}")
+        print(f"{GLYPH['ok']} 交互偏好：{state.approval}")
         return True
 
     if text == "/default":

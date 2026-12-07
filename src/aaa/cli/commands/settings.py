@@ -36,10 +36,16 @@ def set_setting(state: AppState, path: str, raw: str) -> tuple:
     """校验并写入一项设置；返回 (成功, 提示)。"""
     if path == "memory.source":
         return False, "记忆引擎请通过 /memory（或 /memory engine <引擎>）修改。"
+    if path == "knowledge.source":
+        return False, "知识库引擎请通过 /knowledge（或 /knowledge engine <引擎>）修改。"
     if path == "ui.banner_animation":
         available = set(animations.discover(_animation_dirs(state)))
         if raw not in available:
             return False, f"未知动画：{raw}（可用：{'、'.join(sorted(available))}）"
+    if path == "log.level":
+        raw = raw.strip().upper()
+        if raw not in ("DEBUG", "INFO", "WARNING", "ERROR"):
+            return False, "log.level 只能是：DEBUG、INFO、WARNING、ERROR"
     background = getattr(state, "background_delegation", None) if path == "memory.user_id" else None
     old_owner = state.delegation_owner if background is not None else None
     try:
@@ -87,8 +93,20 @@ def _choose_animation(state: AppState, *, subtitle: str = "Esc 返回"):
 
 
 def _config_menu(state: AppState) -> None:
-    """打开设置面板：页签 / 分组 / 键值三级，就地改值。"""
-    settings_view.run(state, set_setting, theme=state.settings.get("ui.theme"))
+    """打开设置面板：6 页签、常用/高级分层、子菜单与独立行编辑；退出后打印改动汇总。"""
+    runtime_choices = {
+        "ui.banner_animation": sorted(animations.discover(_animation_dirs(state))),
+    }
+    changed = settings_view.run(
+        state,
+        set_setting,
+        theme=state.settings.get("ui.theme"),
+        runtime_choices=runtime_choices,
+    )
+    if changed:
+        restart_n = sum(1 for mode in changed.values() if mode == APPLY_RESTART)
+        suffix = f"（其中 {restart_n} 项重启后生效）" if restart_n else ""
+        print(f"{GLYPH['ok']} 已保存 {len(changed)} 项设置{suffix}")
 
 
 def _config_command(state: AppState, argument: str) -> None:

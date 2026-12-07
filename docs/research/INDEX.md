@@ -26,5 +26,6 @@
 | [`codex-workspace-write.md`](codex-workspace-write.md) | Codex workspace-write 的拦截语义（源码级）：可读可写范围、文件写审批、命令审批、危险命令清单、无内置默认规则 | GitHub `openai/codex` 提交 `f229915` 直读（2026-11-27） |
 | [`Codex与OMP设计哲学对比调研.md`](Codex与OMP设计哲学对比调研.md) | 计划模式的回合结算、讨论入口与退出路径对照；协作模式与工作流门的机制差异、各自代价 | `openai/codex` @ `092fc09`、`can1357/oh-my-pi` @ `aa144e7` 源码直读（2026-12-01） |
 | [`Harness模型机制四层构思.md`](Harness模型机制四层构思.md) | 模型机制四层设计构思：模型源/模型清单（按种类分表，管默认候选与fallback）/模型角色（显式Agent与AI服务分型、绑档位或具体模型二选一）/任务消费（零配置）；含 OMP 槽位平铺缺陷对照 | OMP 机制文档核对 + 产品构思（2026-12-06） |
+| [`omp-settings-and-cli-ux.md`](omp-settings-and-cli-ux.md) | OMP `/settings` 控件分化、声明式显隐、自适应页签/双栏/搜索闭环与 CLI 斜杠命令交互体系源码级拆解，附主流 Harness 共性对照、`aaa` 现状逐项诊断与 CLI 设计准则待决清单 | `can1357/oh-my-pi` @ `5499cf3` 源码直读 + `aaa` CLI 源码审计（2026-12-07） |
 
 新增调研：按主题建文件，开头一段写结论与置信度，并把条目补进本表。

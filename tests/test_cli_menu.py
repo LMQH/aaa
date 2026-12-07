@@ -41,18 +41,54 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(self.choose("\x1b[B\r"), "beta")
         self.assertEqual(self.choose("\x1b[B\x1b[A\x1b[A\r"), "gamma")
 
-    def test_typing_filters_and_escape_returns_back(self):
+    def test_typing_filters_and_escape_clears_query_before_back(self):
         self.assertEqual(self.choose("ga\r"), "gamma")
+        # 有筛选词时首次 Esc 清空筛选词，不退出选择器；再按回车选中恢复后的首项。
+        self.assertEqual(self.choose("ga\x1b\r"), "gamma")
+        # 筛选词为空时 Esc 返回 BACK。
         self.assertEqual(self.choose("\x1b"), picker.BACK)
         self.assertEqual(self.choose("\x03"), picker.ABORT)
 
-    def test_text_prompt_returns_default_edit_and_back(self):
-        def ask(keys: str, default: str = ""):
+    def test_tab_does_not_confirm_selection(self):
+        # 统一按键契约：Tab 不再等价于 Enter 确认，必须按 Enter 才提交。
+        self.assertEqual(self.choose("\t\x1b[B\r"), "beta")
+
+    def test_choose_many_toggles_with_space_and_confirms_with_enter(self):
+        items = [
+            picker.Item("a", "alpha"),
+            picker.Item("b", "beta"),
+            picker.Item("c", "gamma"),
+        ]
+        with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
+            # 初始勾选 a；Space 取消 a，↓ 到 b 按 Space 勾选，↓ 到 c 按 Space 勾选，Enter 确认。
+            source.send_text(" \x1b[B \x1b[B \r")
+            result = picker.choose_many("多选", items, checked=["a"])
+        self.assertEqual(result, ["b", "c"])
+
+    def test_choose_many_resident_mode_toggles_live_and_exits_on_escape(self):
+        items = [picker.Item("a", "alpha"), picker.Item("b", "beta")]
+        calls = []
+        state = {"a": True, "b": False}
+
+        def toggle(value):
+            state[value] = not state[value]
+            calls.append((value, state[value]))
+            return state[value]
+
+        with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
+            source.send_text(" \x1b[B \x1b")
+            result = picker.choose_many("驻留开关", items, checked=["a"], on_toggle=toggle)
+        self.assertEqual(calls, [("a", False), ("b", True)])
+        self.assertEqual(result, ["b"])
+
+    def test_text_prompt_returns_default_edit_secret_and_back(self):
+        def ask(keys: str, default: str = "", secret: bool = False):
             with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
                 source.send_text(keys)
-                return picker.ask_text("值", default=default)
+                return picker.ask_text("值", default=default, secret=secret)
 
         self.assertEqual(ask("hello\r"), "hello")
+        self.assertEqual(ask("secret123\r", secret=True), "secret123")
         self.assertEqual(ask("\r", "d"), "d")
         self.assertEqual(ask("\x1b"), picker.BACK)
         self.assertEqual(ask("\x03"), picker.ABORT)
@@ -264,3 +300,139 @@ class PickerHeaderAndHighlightTest(unittest.TestCase):
         self.assertEqual(picker._score("alpha", "lp"), ((0, 1), {1, 2}))
         self.assertEqual(picker._score("alpha", "ap"), ((1, 2), {0, 2}))
         self.assertIsNone(picker._score("alpha", "zq"))
+
+
+class SlashCommandUxTest(unittest.TestCase):
+    """补全动态状态、子命令补全、/session 直达与 /plugin 驻留批量开关。"""
+
+    def test_completer_subcommands_and_live_status_descriptions(self):
+        from prompt_toolkit.document import Document
+
+        from aaa.cli.completer import SlashCompleter
+        from aaa.config.settings import Settings
+
+        completer = SlashCompleter(
+            [],
+            Settings(),
+            extra_commands=[("/plan", "[协作模式] 先规划后执行")],
+            status_provider=lambda: {
+                "mode": "workspace-write",
+                "approval": "hitl",
+                "memory": "miniviking",
+                "knowledge": "内置",
+                "collaboration_mode": "plan",
+            },
+        )
+        for prefix, expected in (
+            ("/session ", {"rename", "delete", "results"}),
+            ("/mcp ", {"add", "remove", "test"}),
+            ("/usage ", {"day", "week", "month"}),
+        ):
+            got = {item.text for item in completer.get_completions(Document(prefix), None)}
+            self.assertEqual(got, expected, prefix)
+
+        top = {
+            item.text: item.display_meta_text
+            for item in completer.get_completions(Document("/"), None)
+        }
+        self.assertIn("当前：workspace-write", top["/mode"])
+        self.assertIn("当前：hitl", top["/approval"])
+        self.assertIn("当前：miniviking", top["/memory"])
+        self.assertIn("当前：内置", top["/knowledge"])
+        self.assertIn("当前激活", top["/plan"])
+
+    def test_session_direct_switch_and_no_arg_rename_delete(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from aaa.cli.commands import handle_command
+        from aaa.cli.commands import session as session_cmd
+        from aaa.config.settings import Settings
+
+        s1 = SimpleNamespace(session_id="s1", session_data={"session_name": "当前标题"}, updated_at=2)
+        s2 = SimpleNamespace(session_id="s2", session_data={"session_name": "旧会话"}, updated_at=1)
+        renamed = []
+        deleted = []
+        selected = []
+        db = SimpleNamespace(
+            rename_session=lambda sid, stype, title: renamed.append((sid, title)),
+            delete_session=lambda session_id: deleted.append(session_id),
+        )
+        state = SimpleNamespace(
+            settings=Settings(),
+            session_id="s1",
+            runnable=SimpleNamespace(db=db),
+            select_session=lambda sess: (selected.append(sess.session_id), setattr(state, "session_id", sess.session_id)),
+        )
+
+        # /session 裸命令直接打开会话列表并切换（不经过五选一中转）。
+        buf = io.StringIO()
+        with mock.patch.object(session_cmd, "list_sessions", return_value=[s1, s2]), \
+                mock.patch.object(session_cmd, "_menu", return_value=s2) as menu_mock, \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(handle_command(state, "/session"))
+        self.assertEqual(menu_mock.call_args.args[1], "切换会话")
+        self.assertEqual(selected, ["s2"])
+        self.assertIn("已切换会话：s2", buf.getvalue())
+
+        # /session rename 无参弹输入框并预填当前标题。
+        state.session_id = "s1"
+        buf = io.StringIO()
+        with mock.patch.object(session_cmd, "list_sessions", return_value=[s1, s2]), \
+                mock.patch.object(session_cmd, "_ask_value", return_value="改后标题") as ask_mock, \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(handle_command(state, "/session rename"))
+        self.assertEqual(ask_mock.call_args.kwargs.get("default"), "当前标题")
+        self.assertEqual(renamed, [("s1", "改后标题")])
+
+        # /session delete 无参直接弹可删会话列表并确认删除。
+        buf = io.StringIO()
+        with mock.patch.object(session_cmd, "list_sessions", return_value=[s1, s2]), \
+                mock.patch.object(session_cmd, "_menu", return_value=s2), \
+                mock.patch.object(session_cmd, "_confirm", return_value=True), \
+                mock.patch.object(session_cmd.index, "forget"), \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(handle_command(state, "/session delete"))
+        self.assertEqual(deleted, ["s2"])
+        self.assertIn("已删除会话：s2", buf.getvalue())
+
+    def test_plugin_resident_batch_toggle_reports_net_changes(self):
+        import contextlib
+        import io
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from aaa.cli.commands import extensions as ext_cmd
+        from aaa.cli.commands import handle_command
+        from aaa.config.settings import Settings
+        from aaa.plugins import SkillPack
+
+        pack = SkillPack(name="p1", description="技能包", path=Path("/tmp/p1"), members=("s1",), enabled=True)
+        ext = SimpleNamespace(name="mcp1", path=Path("/tmp/mcp1"), enabled=False, source="user")
+        state = SimpleNamespace(
+            settings=Settings(),
+            plugin_extensions=[ext],
+            skill_pack_info=[pack],
+        )
+
+        def fake_choose_many(title, items, *, checked=(), on_toggle=None, **_kwargs):
+            selectable = [it for it in items if not it.header]
+            # 停用 p1、启用 mcp1。
+            on_toggle(selectable[0].value)
+            on_toggle(selectable[1].value)
+            return []
+
+        buf = io.StringIO()
+        with mock.patch.object(ext_cmd, "_file_modes", return_value=[]), \
+                mock.patch.object(ext_cmd, "toggle_extension", side_effect=[False, True]), \
+                mock.patch.object(ext_cmd.picker, "choose_many", side_effect=fake_choose_many), \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(handle_command(state, "/plugin"))
+        out = buf.getvalue()
+        self.assertIn("已调整 2 项", out)
+        self.assertIn("启用：mcp1", out)
+        self.assertIn("停用：p1", out)
+        self.assertIn("重启后生效", out)

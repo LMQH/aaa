@@ -79,36 +79,73 @@ def _plugin_command(state: AppState, argument: str) -> None:
               "技能根下建分组目录（内放技能，附 PACK.md 描述）即成包；"
               "协作模式放在 ~/.aaa/modes/<id>.md。")
         return
-    picked = _menu(
-        state,
-        "选择插件、技能包或协作模式（回车切换启停，重启生效）",
-        [
-            picker.Item(
-                p,
-                f"{'●' if p.enabled else '○'} {p.name} · {len(p.members)} 个技能"
-                + (f" · {p.description[:40]}" if p.description else "")
-                + " [技能包]",
-            )
-            for p in packs
-        ] + [
-            picker.Item(e, f"{'●' if e.enabled else '○'} {e.name} {_source_tag(e)}", "mcp")
-            for e in exts
-        ] + [
-            picker.Item(p, f"{'●' if enabled else '○'} {p.stem} [{_SOURCE_LABELS.get(source, source)}] 协作模式", "mode")
-            for p, source, enabled in modes
-        ],
-        subtitle="Esc 取消",
+    items = []
+    checked = []
+    initial_state = {}
+    if packs:
+        items.append(picker.Item(None, "技能包", header=True))
+        for pack in packs:
+            token = ("pack", pack.name, pack)
+            desc = f"{len(pack.members)} 个技能" + (f" · {pack.description[:40]}" if pack.description else "")
+            items.append(picker.Item(token, pack.name, desc))
+            initial_state[token[:2]] = bool(pack.enabled)
+            if pack.enabled:
+                checked.append(token)
+    if exts:
+        items.append(picker.Item(None, "MCP 插件", header=True))
+        for ext in exts:
+            token = ("mcp", ext.name, ext)
+            items.append(picker.Item(token, f"{ext.name} {_source_tag(ext)}", "mcp"))
+            initial_state[token[:2]] = bool(ext.enabled)
+            if ext.enabled:
+                checked.append(token)
+    if modes:
+        items.append(picker.Item(None, "协作模式", header=True))
+        for path, source, enabled in modes:
+            token = ("mode", path.stem, path)
+            items.append(picker.Item(token, f"{path.stem} [{_SOURCE_LABELS.get(source, source)}]", "协作模式"))
+            initial_state[token[:2]] = bool(enabled)
+            if enabled:
+                checked.append(token)
+
+    current_state = dict(initial_state)
+
+    def _toggle_item(token):
+        kind, name, target = token
+        try:
+            if kind == "mode":
+                now_enabled = plugin_mod.toggle_mode(target)
+            else:
+                now_enabled = toggle_extension(target.path)
+        except OSError:
+            return None
+        current_state[(kind, name)] = now_enabled
+        return now_enabled
+
+    theme = str(state.settings.get("ui.theme")) if getattr(state, "settings", None) is not None else "default"
+    picker.choose_many(
+        "插件、技能包与协作模式（修改后重启生效）",
+        items,
+        checked=checked,
+        theme=theme,
+        on_toggle=_toggle_item,
     )
-    if picked in (picker.BACK, picker.ABORT):
-        return
-    if isinstance(picked, SkillPack):
-        _set_pack_enabled(picked)
-        return
-    if isinstance(picked, Path):
-        _set_mode_enabled(picked)
-        return
-    enabled = toggle_extension(picked.path)
-    print(f"{GLYPH['ok']} 插件 {picked.name} 已{'启用' if enabled else '停用'}（重启生效）")
+    enabled_names = [
+        name for (kind, name), now in current_state.items()
+        if now and now != initial_state[(kind, name)]
+    ]
+    disabled_names = [
+        name for (kind, name), now in current_state.items()
+        if not now and now != initial_state[(kind, name)]
+    ]
+    total = len(enabled_names) + len(disabled_names)
+    if total:
+        parts = []
+        if enabled_names:
+            parts.append(f"启用：{'、'.join(enabled_names)}")
+        if disabled_names:
+            parts.append(f"停用：{'、'.join(disabled_names)}")
+        print(f"{GLYPH['ok']} 已调整 {total} 项（{'；'.join(parts)}），重启后生效")
 
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}

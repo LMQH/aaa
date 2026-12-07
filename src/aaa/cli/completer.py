@@ -1,6 +1,6 @@
 """斜杠命令、模型名与配置键的补全。"""
 
-from typing import Any, List, Optional, Protocol
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
@@ -48,6 +48,23 @@ def memory_choices(extra_dir=None) -> dict[str, str]:
 # /knowledge 之后的子命令与引擎 id 补全。
 KNOWLEDGE_ARGUMENTS = [("engine", "切换知识库引擎"), ("add", "入库文件或目录")]
 
+# /session、/mcp、/usage 之后的子命令补全。
+SESSION_ARGUMENTS = [
+    ("rename", "重命名当前会话"),
+    ("delete", "删除历史会话"),
+    ("results", "查看后台委派结果"),
+]
+MCP_ARGUMENTS = [
+    ("add", "新增 MCP 插件"),
+    ("remove", "移除 MCP 插件"),
+    ("test", "测试 MCP 连接"),
+]
+USAGE_ARGUMENTS = [
+    ("day", "今天用量与花费"),
+    ("week", "本周用量与花费"),
+    ("month", "本月用量与花费"),
+]
+
 
 def knowledge_choices(extra_dir=None) -> dict[str, str]:
     return {"off": "关闭", "builtin": "内置"} | {
@@ -64,12 +81,19 @@ class SettingsLike(Protocol):
 class SlashCompleter(Completer):
     """补全：/ 开头的命令、/model 后的模型引用、$ 技能调用，以及 /config 的键。"""
 
-    def __init__(self, models: List[str], settings: SettingsLike, extra_commands: Optional[list] = None,
-                 skills=None) -> None:
+    def __init__(
+        self,
+        models: List[str],
+        settings: SettingsLike,
+        extra_commands: Optional[list] = None,
+        skills=None,
+        status_provider: Optional[Callable[[], Dict[str, str]]] = None,
+    ) -> None:
         self.models = models
         self.settings = settings
         self.extra_commands = extra_commands or []
         self.skills = skills
+        self.status_provider = status_provider
 
     def _skill_entries(self) -> List[tuple]:
         """已发现技能的 (名, 首行描述)；无技能束时为空。"""
@@ -159,6 +183,30 @@ class SlashCompleter(Completer):
                         yield _prefix_completion(value, prefix, label)
             return
 
+        if text.startswith("/session "):
+            prefix = text[len("/session "):]
+            if " " not in prefix:
+                for value, description in SESSION_ARGUMENTS:
+                    if _score(value, prefix.lower()) is not None:
+                        yield _prefix_completion(value, prefix, description, command=True)
+            return
+
+        if text.startswith("/mcp "):
+            prefix = text[len("/mcp "):]
+            if " " not in prefix:
+                for value, description in MCP_ARGUMENTS:
+                    if _score(value, prefix.lower()) is not None:
+                        yield _prefix_completion(value, prefix, description, command=True)
+            return
+
+        if text.startswith("/usage "):
+            prefix = text[len("/usage "):]
+            if " " not in prefix:
+                for value, description in USAGE_ARGUMENTS:
+                    if _score(value, prefix.lower()) is not None:
+                        yield _prefix_completion(value, prefix, description, command=True)
+            return
+
         # $引用：补全已发现的技能名（显式技能调用，与 @文件 同层）。
         dollar = text.rfind("$")
         if dollar >= 0:
@@ -192,11 +240,31 @@ class SlashCompleter(Completer):
                 return
 
         if text.startswith("/"):
+            status: Dict[str, str] = {}
+            if callable(self.status_provider):
+                try:
+                    status = dict(self.status_provider() or {})
+                except Exception:
+                    status = {}
+            active_collab = status.get("collaboration_mode", "")
+            status_map = {
+                "/mode": status.get("mode"),
+                "/approval": status.get("approval"),
+                "/memory": status.get("memory"),
+                "/knowledge": status.get("knowledge"),
+            }
             entries = [*COMMANDS, *self.extra_commands]
             rank = {name: i for i, name in enumerate(usage_stats.ordered([c for c, _ in entries]))}
             for command, description in sorted(entries, key=lambda e: rank.get(e[0], len(rank))):
                 if _score(command, text.lower()) is not None:
-                    item = _prefix_completion(command, text, description, command=True)
+                    live = status_map.get(command)
+                    if live:
+                        shown_desc = f"{description}（当前：{live}）"
+                    elif active_collab and active_collab != "default" and command == f"/{active_collab}":
+                        shown_desc = f"{description}（当前激活）"
+                    else:
+                        shown_desc = description
+                    item = _prefix_completion(command, text, shown_desc, command=True)
                     item.display = FormattedText([
                         *([("class:completion-icon", ICONS[command] + " ")] if command in ICONS else []),
                         *item.display,
