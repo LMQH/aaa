@@ -16,5 +16,6 @@
 | `Agno与Pi-Core对比调研.md` | Agno 与 Pi 的两条起点：配置 vs 接缝，工作量与可介入性对比 | 本机源码 |
 | `PersonalAgent与BusinessAgent架构差异调研.md` | 两种形态的四条结构性差异与十维对照；Agno、Pi Core、Hermes 三条技术线的租户化距离与选型含义 | agno 3.1.12 源码复核 + Pi/omp/Hermes 资料（2026-11-19） |
 | [`hermes-delegation.md`](hermes-delegation.md) | Hermes `delegate_task` 全景深读：spawn/list/steer/stop 四模式、子代理构造、批量并行、live transcript、摘要预算、worktree 写隔离与心跳；与 aaa 现状逐维对照 | 本地源码快照（2026-11-26） |
+| [`Harness控制面与沙箱执行边界源码调研.md`](Harness控制面与沙箱执行边界源码调研.md) | 主流 Harness（Codex CLI、Claude Code/`srt`、Gemini CLI 一/二代、OpenHands、SWE-agent/SWE-ReX、DSH/Pi/Hermes）控制面与沙箱执行边界源码取证、工程哲学及 `aaa` 现状对照 | 公开仓库源码/官方文档 + 本仓库源码核验（2026-12-09） |
 
 新增调研：按主题建文件，开头一段写结论与置信度，并把条目补进本表。
