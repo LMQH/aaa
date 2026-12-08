@@ -145,6 +145,21 @@
 
 ## 当前验证证据
 
+### CLI 体验修复与会话控制（#3 面板残留、#4 列表截断、#6 切会话清屏、#7 命令排序、双补全浮层去重、`/plan` 图标、`/q`/`/q!`/`/exit!`/`/restart`，2026-12-09）
+
+- 日期与环境：2026-12-09，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线单测、真实 PTY 与实体终端自测。
+- 命令或人工步骤：
+  1. 真实 PTY 启动 `report.show("/usage", ...)` 并发送 `Esc`，校验终端字节流在 `\x1b[?1049l` 之前发出回到顶行 + `\x1b[J` 擦除序列
+  2. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest test_cli_render test_cli_menu test_cli_settings test_collaboration_modes test_units.UsageStatsTest test_units.TerminalCleanupAndReportEraseTest`
+  3. `uvx --offline ruff check src tests scripts`
+  4. `./tests/run.sh`
+- 预期依据：`src/aaa/cli/DESIGN.md` 与 `docs/commands.md`。
+- 结果：
+  - PTY 验证通过：`report.show` 退出输出 `\r\x1b[23A...\x1b[J...\x1b[?1049l`；
+  - `build_restart_argv`、`force_exit` 顺序清理（退出码 `0`）、`shutdown_all_managed_jobs` 真实后台子进程强杀、`_disable_builtin_completion_menus` 彻底关闭 `PromptSession` 单/多列自带浮层与 `/plan` 图标单测全部通过；`ruff` 0 告警；全量 `./tests/run.sh` **831 项通过（skip 1，0 失败）**；owner 已在实体终端走查验证其余项正常。
+- 证据位置：`src/aaa/cli/{report,settings_view,render,ui,completer,key_input,app}.py`、`src/aaa/cli/commands/{dispatch,session}.py`、`src/aaa/plugins.py`、`src/aaa/tools/builtin/processes.py`、`tests/test_cli_render.py`、`tests/test_cli_menu.py`、`tests/test_units.py`。
+- 未覆盖风险：Windows 真机下的 `/restart` 子进程回退路径未在 Windows 实测。
+
 ### Workflow 确定性命令与随包脚本步骤 + Condition 增强 & 用户级技能路径可控（2026-12-09）
 
 - 日期与环境：2026-12-09，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型、隔离临时目录与真实 macOS Seatbelt 沙箱，不联网。

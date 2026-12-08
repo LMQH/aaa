@@ -7,6 +7,7 @@
 import difflib
 import io
 import re
+import shutil
 from typing import Callable, List, Optional
 
 from rich.console import Console
@@ -25,10 +26,16 @@ def sanitize(text: str) -> str:
     return _CONTROL.sub("", text)
 
 
-def _console(width: Optional[int] = None, color: bool = True, theme=None) -> Console:
+def _console(
+    width: Optional[int] = None,
+    color: bool = True,
+    theme=None,
+    *,
+    soft_wrap: bool = True,
+) -> Console:
     return Console(
         file=io.StringIO(), force_terminal=True, color_system="truecolor",
-        width=width, soft_wrap=True, no_color=not color, theme=theme,
+        width=width, soft_wrap=soft_wrap, no_color=not color, theme=theme,
     )
 
 
@@ -85,14 +92,18 @@ def render_markdown(
     """整段 Markdown → ANSI；保留可读文本，样式交由 Rich 并跟随主题。
 
     `theme` 是 ui.markdown_theme() 生成的 Rich Theme；`code_theme` 选语法高亮
-    主题（monokai / default / ansi-dark）。输出一律剥离背景填充。
+    主题（monokai / default / ansi-dark）。输出一律剥离背景填充；关闭 `soft_wrap`
+    以保证 Rich 列表项与引用块按终端列宽完整折行而不被表格单元格硬裁断。
     """
     if not color:
         return text.rstrip("\n") + "\n"
-    console = _console(width, color, theme)
+    effective_width = width if width is not None else max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
+    console = _console(effective_width, color, theme, soft_wrap=False)
     # The terminal compositor reads SGR styles, not OSC hyperlinks.
     console.print(Markdown(text, hyperlinks=False, code_theme=code_theme), end="")
-    return strip_background_ansi(console.file.getvalue()).rstrip("\n") + "\n"
+    raw = strip_background_ansi(console.file.getvalue()).rstrip("\n")
+    cleaned = "\n".join(line.rstrip(" ") for line in raw.splitlines())
+    return cleaned + "\n"
 
 
 # 超长单行熔断阈值：压缩代码、大 JSON 与 base64 一类的行不再做词法解析。

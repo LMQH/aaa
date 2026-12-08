@@ -100,6 +100,19 @@ def tmux_extended_keys_hint(env=None) -> Optional[str]:
     return None
 
 
+def restore_terminal_keys(stream=None) -> None:
+    """写回关闭 modifyOtherKeys 的转义序列；强退绕过上下文管理器时调用，防止污染父 shell。"""
+    stream = sys.stdout if stream is None else stream
+    stream = getattr(stream, "original_stdout", stream)
+    if not (supports_modified_keys() and getattr(stream, "isatty", lambda: False)()):
+        return
+    try:
+        stream.write(_MODIFY_OTHER_KEYS_OFF)
+        stream.flush()
+    except OSError:
+        pass
+
+
 @contextmanager
 def extended_keys(stream=None):
     """会话期间开启 modifyOtherKeys，退出（含异常）恢复，避免污染父 shell。"""

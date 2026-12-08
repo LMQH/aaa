@@ -132,7 +132,7 @@ BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
     "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
-    "session", "new", "exit",
+    "session", "new", "restart", "exit", "q",
 })
 RESERVED_MODE_IDS = frozenset({"default", "plan"})
 PLAN_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "plan-mode.md"
@@ -798,6 +798,11 @@ def close_mcp_sessions(timeout: float = 10.0) -> None:
             ).result(timeout=timeout)
         except Exception:
             pass
+
+
+def force_close_mcp_sessions(timeout: float = 0.5) -> None:
+    """强退路径的有界 MCP 关停：短超时内尽力关闭，绝不因卡死服务阻塞退出。"""
+    close_mcp_sessions(timeout=timeout)
 
 
 COMMANDS_DIR_DEFAULT = Path.home() / ".aaa" / "commands"

@@ -211,6 +211,7 @@ class CommandIconTest(unittest.TestCase):
             self.skipTest("ASCII 模式不显示图标")
         missing = [name for name, _ in COMMANDS if name not in ICONS]
         self.assertEqual(missing, [])
+        self.assertIn("/plan", ICONS)
         self.assertTrue(all(len(icon.strip()) > 0 for icon in ICONS.values()))
 
 class ReportLinesTest(unittest.TestCase):

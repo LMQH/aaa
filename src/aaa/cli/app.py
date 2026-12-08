@@ -63,6 +63,7 @@ from ..sessions.query import (
     remember_session,
 )
 from ..todo_contract import normalize
+from ..tools.builtin.processes import shutdown_all_managed_jobs
 from ..usage.cost import cost_of
 from . import banner as banner_view
 from . import images as images_mod
@@ -83,6 +84,7 @@ from .key_input import (
     create_cli_input,
     extended_keys,
     is_shift_enter,
+    restore_terminal_keys,
     tmux_extended_keys_hint,
 )
 from .plan import parse_plan
@@ -104,6 +106,7 @@ from .ui import (
     EDITOR_PROMPT,
     GLYPH,
     THEME_TOKENS,
+    clear_terminal,
     completion_rows,
     editor_status,
     ellipsize,
@@ -510,6 +513,56 @@ def clear_credentials(runnable) -> None:
         runnable.model.api_key = None
 
 
+def force_exit(state: Optional[AppState] = None, *, exit_fn=os._exit) -> None:
+    """强制退出当前 aaa 实例：跳过卡死等待，强杀本实例全部受管子进程并还原终端状态。"""
+    shutdown_all_managed_jobs()
+    plugins.force_close_mcp_sessions(timeout=0.5)
+    if state is not None and getattr(state, "runnable", None) is not None:
+        clear_credentials(state.runnable)
+    restore_terminal_keys()
+    reset_cursor_color()
+    raw = getattr(sys.stdout, "original_stdout", sys.stdout)
+    if getattr(raw, "isatty", lambda: False)():
+        try:
+            raw.write("\x1b[?25h\x1b[0m\n")
+            raw.flush()
+        except OSError:
+            pass
+    exit_fn(EXIT_OK)
+
+
+def build_restart_argv(
+    orig_argv: Optional[List[str]] = None,
+    cli_argv: Optional[List[str]] = None,
+    *,
+    resume_session_id: Optional[str] = None,
+) -> List[str]:
+    """构造原地重启参数：保留启动器前缀（含 `python -m aaa`）与 `--trust-repo`，按需附加 `-r <id>`。"""
+    orig = list(sys.orig_argv if orig_argv is None else orig_argv)
+    argv = list(sys.argv if cli_argv is None else cli_argv)
+    app_args = argv[1:] if len(argv) > 1 else []
+    if orig and len(orig) >= len(app_args) and (not app_args or orig[len(orig) - len(app_args):] == app_args):
+        launcher = orig[: len(orig) - len(app_args)]
+    else:
+        launcher = [sys.executable, *argv[:1]]
+    if not launcher:
+        launcher = [sys.executable, "-m", "aaa"]
+    preserved: List[str] = []
+    if "--trust-repo" in app_args:
+        preserved.append("--trust-repo")
+    if resume_session_id:
+        preserved.extend(["-r", resume_session_id])
+    return [*launcher, *preserved]
+
+
+def exec_restart(resume_session_id: Optional[str] = None) -> None:
+    """在当前资源清理完成后原地重启进程（POSIX 走 execv，Windows 走子进程透传退出码）。"""
+    new_argv = build_restart_argv(resume_session_id=resume_session_id)
+    if os.name == "nt":
+        raise SystemExit(subprocess.call(new_argv))
+    os.execv(new_argv[0], new_argv)
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     if os.name == "nt":
         # Windows 按控制台代码页（cp1252/gbk 等）编码重定向输出，中文界面会直接抛错；
@@ -573,39 +626,64 @@ def main(argv: Optional[List[str]] = None) -> None:
               file=sys.stderr)
         print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
+    restart_request: Optional[Dict[str, Optional[str]]] = None
     try:
-        _run_application(state, options, project=project, trusted=trusted)
+        restart_request = _run_application(state, options, project=project, trusted=trusted)
     finally:
         state.close_memory()
         state.close_knowledge()
         if state.background_delegation is not None:
             state.background_delegation.dispose()
         plugins.close_mcp_sessions()
+        shutdown_all_managed_jobs()
         clear_credentials(state.runnable)
+    if restart_request is not None:
+        exec_restart(restart_request.get("resume_id"))
 
 
-def _completion_float(container):
-    """找到 PromptSession 自带的补全浮层，换成自建渲染前先把它关掉。"""
+def _disable_builtin_completion_menus(container) -> int:
+    """关闭 PromptSession 自带的全部补全浮层（CompletionsMenu / MultiColumnCompletionsMenu）。
+
+    注意：`CompletionsMenu` 本身继承自 `ConditionalContainer`，必须先判断菜单类型再剥壳，
+    否则会剥到内层 `Window` 而漏关自带单列浮层，导致双补全菜单重叠。
+    """
     from prompt_toolkit.layout import FloatContainer
     from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 
-    if isinstance(container, FloatContainer):
-        for item in container.floats:
-            content = item.content
-            while isinstance(content, ConditionalContainer):
-                content = content.content
-            if isinstance(content, (CompletionsMenu, MultiColumnCompletionsMenu)):
-                return item
-    for child in container.get_children():
-        found = _completion_float(child)
-        if found is not None:
-            return found
-    return None
+    def is_menu(node) -> bool:
+        current = node
+        while True:
+            if isinstance(current, (CompletionsMenu, MultiColumnCompletionsMenu)):
+                return True
+            if isinstance(current, ConditionalContainer):
+                current = current.content
+                continue
+            return False
+
+    disabled = 0
+    visited: set = set()
+
+    def walk(node) -> None:
+        nonlocal disabled
+        if node is None or id(node) in visited:
+            return
+        visited.add(id(node))
+        if isinstance(node, FloatContainer):
+            for item in node.floats:
+                if is_menu(item.content):
+                    item.content = Window(FormattedTextControl(lambda: FormattedText([])), height=0)
+                    disabled += 1
+        if hasattr(node, "get_children"):
+            for child in node.get_children():
+                walk(child)
+
+    walk(container)
+    return disabled
 
 
 def _run_application(
     state: AppState, options: Options, *, project=None, trusted=frozenset()
-) -> None:
+) -> Optional[Dict[str, Optional[str]]]:
     settings = state.settings
     apply_options(state, options)
 
@@ -710,6 +788,7 @@ def _run_application(
             set_cursor_color(color)
 
     named: set = set()
+    restart_state: Dict[str, Optional[str]] = {"requested": "", "resume_id": None}
 
     async def interactive(terminal_input) -> None:
         kb = KeyBindings()
@@ -1140,10 +1219,8 @@ def _run_application(
         # 通栏淡底色带：只铺输入区窗口背景，无左右边框字符，复制零污染。
         editor.style = "class:composer.band"
         completion_open = Condition(lambda: session.default_buffer.complete_state is not None)
-        builtin_menu = _completion_float(session.layout.container)
-        if builtin_menu is not None:
-            # 自建菜单替换自带浮层：需要指针、对齐列与滚动条。
-            builtin_menu.content = Window(FormattedTextControl(lambda: FormattedText([])), height=0)
+        # 自建菜单替换自带全部补全浮层（单列与多列）：需要指针、对齐列与滚动条。
+        _disable_builtin_completion_menus(session.layout.container)
 
         def menu_rows():
             complete_state = session.default_buffer.complete_state
@@ -1484,10 +1561,12 @@ def _run_application(
                     return
             if turn.number == 1:
                 state.select_session(None, keep_collaboration=True)
+                clear_terminal()
                 print(f"{GLYPH['ok']} 已新建会话 {state.session_id}，回到第 1 轮之前。")
             else:
                 new_id = fork_before(state.runnable, state.session_id, turn.run_id, user_id=_user_id(state))
                 state.select_session(find_session(state.runnable, new_id, state.settings), keep_collaboration=True)
+                clear_terminal()
                 print(f"{GLYPH['ok']} 已分叉到会话 {state.session_id}，回到第 {turn.number} 轮之前；原会话保持不变。")
             if message:
                 start_turn(message)
@@ -1514,6 +1593,7 @@ def _run_application(
             elif index == 1:
                 state.select_session(None)
                 session.completer = state.completer
+                clear_terminal()
                 print(f"{GLYPH['ok']} 已新建会话 {state.session_id} 并切回 default，仅携带计划正文。")
                 start_turn(proposal.content)
             elif index == 2:
@@ -1566,25 +1646,34 @@ def _run_application(
             if controller.plan_proposal is not None and not from_queue:
                 # 面板挂起期间提交普通消息或斜杠命令：面板立即失效，按当前输入处理。
                 close_plan_panel()
-            # 用户主动敲下的命令记一次使用；排队重放与菜单内部转派不重复计。
-            if name and not from_queue and (name in builtin or name in mode_ids
-                                            or name in state.plugin_commands):
-                note_used(name)
-            if text == "/exit":
+            if text in ("/exit!", "/q!"):
+                force_exit(state)
+                return
+            if text in ("/exit", "/q"):
                 controller.request_exit()
                 return
             if controller.busy:
                 if is_report(text):
+                    if name and not from_queue:
+                        note_used(name)
                     run_report(text)
                 elif text == "/memory":
+                    if not from_queue:
+                        note_used("memory")
                     show_memory_status(state)
                 elif text == "/knowledge":
+                    if not from_queue:
+                        note_used("knowledge")
                     show_knowledge_status(state)
                 elif name == "session" and text.split()[1:2] == ["results"]:
+                    if not from_queue:
+                        note_used("session")
                     handle_command(state, text)
                 elif name == "default" or name in mode_ids:
                     print(f"{GLYPH['dot']} 运行中不能切换协作模式，请空闲后重试。")
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
+                    if name and not from_queue and name in state.plugin_commands:
+                        note_used(name)
                     if queue_only:
                         controller.enqueue(text)
                     else:
@@ -1592,6 +1681,20 @@ def _run_application(
                         controller.stop_and_send(text)
                 else:
                     print(f"{GLYPH['dot']} 运行中不能执行 {text}，请空闲后重试。")
+                return
+
+            # 用户主动敲下且实际执行的命令记一次使用（/exit、/q 不计入排序偏好，排队重放不重复计）。
+            if name and not from_queue and (name in builtin or name in mode_ids
+                                            or name in state.plugin_commands):
+                note_used(name)
+            if text == "/restart":
+                existing = find_session(state.runnable, state.session_id, state.settings)
+                resume_id = existing.session_id if existing is not None else None
+                restart_state["requested"] = "1"
+                restart_state["resume_id"] = resume_id
+                note = f"（续接会话 {resume_id}）" if resume_id else "（新会话）"
+                print(f"{GLYPH['dot']} 正在重启 aaa{note}…")
+                controller.request_exit()
                 return
 
 
@@ -1889,3 +1992,6 @@ def _run_application(
             asyncio.run(interactive(terminal_input))
     finally:
         reset_cursor_color()
+    if restart_state["requested"]:
+        return {"resume_id": restart_state["resume_id"]}
+    return None

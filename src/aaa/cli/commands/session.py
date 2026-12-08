@@ -11,12 +11,13 @@ from ...sessions.query import find_session, list_sessions, session_label
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
-from ..ui import GLYPH
+from ..ui import GLYPH, clear_terminal
 from .shared import _ask_value, _confirm, _menu
 
 
 def _open_session(state: AppState, session: AgentSession) -> None:
     state.select_session(session)
+    clear_terminal()
     print(f"{GLYPH['ok']} 已切换会话：{state.session_id}")
 
 

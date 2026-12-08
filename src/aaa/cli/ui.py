@@ -45,7 +45,8 @@ COMMANDS = [
     ("/knowledge", "查看知识库引擎并切换（空闲时弹菜单，重启生效）"),
     ("/session", "切换历史会话；子命令 rename / delete / results"),
     ("/new", "新建会话"),
-    ("/exit", "退出"),
+    ("/restart", "重启 aaa 并续接当前会话（使配置/插件/记忆变更生效）"),
+    ("/exit", "退出（别名 /q；加 ! 强制退出：/exit! / /q!）"),
 ]
 
 # 符号表：全平台共用同一套最简线条符号，不依赖 Nerd Font。
@@ -74,6 +75,7 @@ ICONS = {
     "/model": "◆",
     "/permissions": "▣",
     "/default": "◇",
+    "/plan": "◈",
     "/redo": "↻",
     "/edit": "✎",
     "/fork": "⑂",
@@ -92,6 +94,7 @@ ICONS = {
     "/knowledge": "◫",
     "/session": "▤",
     "/new": "+",
+    "/restart": "↺",
     "/exit": "x",
 }
 
@@ -283,6 +286,18 @@ def pad(text: str, width: int, right: bool = False) -> str:
     """按显示宽度补齐；`right` 为真时右对齐。"""
     gap = max(0, width - display_width(text))
     return " " * gap + text if right else text + " " * gap
+
+
+def clear_terminal() -> None:
+    """清空当前终端可视区并把光标归位到左上角（保留终端滚动历史）；非 TTY 静默跳过。"""
+    if not sys.stdout.isatty():
+        return
+    stream = getattr(sys.stdout, "original_stdout", sys.stdout)
+    try:
+        stream.write("\x1b[2J\x1b[H")
+        stream.flush()
+    except OSError:
+        pass
 
 
 def emit(state, text: str = "", style: str = "") -> None:

@@ -1538,6 +1538,26 @@ class UsageStatsTest(unittest.TestCase):
         self.assertEqual(texts[0], "/session")
         self.assertEqual(texts[1:], sorted(texts[1:]))
 
+    def test_completer_prefers_prefix_over_fuzzy_and_ignores_exit_boost_on_bare_slash(self) -> None:
+        for _ in range(10):
+            usage_stats.note_used("exit")
+        for _ in range(5):
+            usage_stats.note_used("help")
+        usage_stats.note_used("provide")
+        usage_stats.note_used("provide")
+        usage_stats.note_used("permissions")
+        completer = SlashCompleter([], Settings())
+
+        # 裸 `/` 下高频 `/exit` 不霸占首位，工作命令按使用次数降序在前。
+        bare = [c.text for c in completer.get_completions(Document("/", len("/")), None)]
+        self.assertEqual(bare[:3], ["/help", "/provide", "/permissions"])
+
+        # 输入 `/p` 时前缀命中（`/provide`、`/permissions` 等）必须排在模糊命中（`/help`）之前，
+        # 且前缀命中内部按使用频次降序排列。
+        prefixed = [c.text for c in completer.get_completions(Document("/p", len("/p")), None)]
+        self.assertEqual(prefixed[:2], ["/provide", "/permissions"])
+        self.assertGreater(prefixed.index("/help"), prefixed.index("/plugin"))
+
     def test_note_used_ignores_write_failures(self) -> None:
         readonly = self.root / "ro.json"
         readonly.write_text("{}", encoding="utf-8")
@@ -1545,6 +1565,148 @@ class UsageStatsTest(unittest.TestCase):
         with mock.patch.object(usage_stats, "COMMAND_USAGE_FILE", readonly):
             usage_stats.note_used("memory")  # 不抛异常
         readonly.chmod(0o644)
+
+
+class TerminalCleanupAndReportEraseTest(unittest.TestCase):
+    def test_clear_terminal_writes_csi_only_on_tty(self) -> None:
+        from aaa.cli.ui import clear_terminal
+
+        non_tty = io.StringIO()
+        with mock.patch("sys.stdout", non_tty):
+            clear_terminal()
+        self.assertEqual(non_tty.getvalue(), "")
+
+        class FakeTty(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        tty = FakeTty()
+        with mock.patch("sys.stdout", tty):
+            clear_terminal()
+        self.assertEqual(tty.getvalue(), "\x1b[2J\x1b[H")
+
+    def test_new_command_clears_terminal_before_confirmation(self) -> None:
+        from aaa.cli.commands import handle_command
+
+        state = SimpleNamespace(
+            session_id="new-sid",
+            select_session=mock.Mock(),
+        )
+        buf = io.StringIO()
+        with mock.patch("aaa.cli.commands.dispatch.clear_terminal") as clear_mock, \
+             contextlib.redirect_stdout(buf):
+            self.assertTrue(handle_command(state, "/new"))
+        state.select_session.assert_called_once_with(None)
+        clear_mock.assert_called_once()
+        self.assertIn("已新建会话", buf.getvalue())
+
+    def test_report_and_settings_apps_enable_erase_when_done(self) -> None:
+        from aaa.cli import report as report_mod
+        from aaa.cli import settings_view as sv
+
+        captured = []
+
+        class FakeApp:
+            def __init__(self, **kwargs):
+                captured.append(kwargs)
+
+            def run(self, **kwargs):
+                return None
+
+        with mock.patch.object(report_mod, "Application", FakeApp):
+            report_mod.show("/usage", [("合计 10", "")])
+        self.assertTrue(captured[-1]["full_screen"])
+        self.assertTrue(captured[-1]["erase_when_done"])
+
+        state = SimpleNamespace(settings=Settings())
+        with mock.patch.object(sv, "Application", FakeApp):
+            sv.run(state, lambda *_: (True, "ok"))
+        self.assertTrue(captured[-1]["full_screen"])
+        self.assertTrue(captured[-1]["erase_when_done"])
+
+    def test_build_restart_argv_preserves_launcher_and_trust_repo_and_resumes(self) -> None:
+        from aaa.cli.app import build_restart_argv
+
+        # python -m aaa（开发入口）保留 -m aaa，剥离旧的 -c / -m <model> / 首条消息，追加 -r。
+        dev_argv = build_restart_argv(
+            orig_argv=["/venv/bin/python", "-m", "aaa", "-c", "-m", "deep", "--trust-repo", "hi"],
+            cli_argv=["/repo/src/aaa/__main__.py", "-c", "-m", "deep", "--trust-repo", "hi"],
+            resume_session_id="abc12345",
+        )
+        self.assertEqual(dev_argv, ["/venv/bin/python", "-m", "aaa", "--trust-repo", "-r", "abc12345"])
+
+        # 安装入口 aaa，且当前为空会话时，不带 -r，也不保留旧的 -r。
+        bin_argv = build_restart_argv(
+            orig_argv=["/py/python", "/bin/aaa", "-r", "old-id"],
+            cli_argv=["/bin/aaa", "-r", "old-id"],
+            resume_session_id=None,
+        )
+        self.assertEqual(bin_argv, ["/py/python", "/bin/aaa"])
+
+    def test_force_exit_kills_managed_jobs_closes_mcp_restores_tty_and_exits_130(self) -> None:
+        from aaa.cli import app as app_mod
+
+        order = []
+        model = SimpleNamespace(api_key="secret-token")
+        state = SimpleNamespace(runnable=SimpleNamespace(model=model))
+
+        with (
+            mock.patch.object(app_mod, "shutdown_all_managed_jobs", side_effect=lambda: order.append("jobs")),
+            mock.patch.object(app_mod.plugins, "force_close_mcp_sessions", side_effect=lambda timeout=0.5: order.append("mcp")),
+            mock.patch.object(app_mod, "restore_terminal_keys", side_effect=lambda: order.append("keys")),
+            mock.patch.object(app_mod, "reset_cursor_color", side_effect=lambda: order.append("cursor")),
+        ):
+            app_mod.force_exit(state, exit_fn=lambda code: order.append(f"exit:{code}"))
+
+        self.assertIsNone(model.api_key)
+        self.assertEqual(order, ["jobs", "mcp", "keys", "cursor", "exit:0"])
+
+    def test_disable_builtin_completion_menus_removes_single_and_multi_column(self) -> None:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.layout import FloatContainer
+        from prompt_toolkit.layout.menus import (
+            CompletionsMenu,
+            MultiColumnCompletionsMenu,
+        )
+        from prompt_toolkit.output import DummyOutput
+
+        from aaa.cli.app import _disable_builtin_completion_menus
+
+        with create_pipe_input() as inp:
+            session = PromptSession(input=inp, output=DummyOutput())
+            count = _disable_builtin_completion_menus(session.layout.container)
+        self.assertGreaterEqual(count, 2)
+
+        def collect_menus(node, seen=None):
+            seen = seen if seen is not None else set()
+            if node is None or id(node) in seen:
+                return []
+            seen.add(id(node))
+            found = []
+            if isinstance(node, FloatContainer):
+                for item in node.floats:
+                    if isinstance(item.content, (CompletionsMenu, MultiColumnCompletionsMenu)):
+                        found.append(item.content)
+            if hasattr(node, "get_children"):
+                for child in node.get_children():
+                    found.extend(collect_menus(child, seen))
+            return found
+
+        self.assertEqual(collect_menus(session.layout.container), [])
+
+    def test_shutdown_all_managed_jobs_terminates_live_background_process(self) -> None:
+        import sys
+
+        from aaa.tools.builtin.processes import ProcessTools, shutdown_all_managed_jobs
+
+        tools = ProcessTools(base_dir=Path.cwd())
+        res = tools.run_shell_command([sys.executable, "-c", "import time; time.sleep(30)"], background=True)
+        self.assertIn("job_id=", res)
+        job = next(iter(tools._jobs.values()))
+        self.assertIsNone(job.process.poll())
+        shutdown_all_managed_jobs()
+        self.assertIsNotNone(job.process.wait(timeout=3))
 
 
 if __name__ == "__main__":

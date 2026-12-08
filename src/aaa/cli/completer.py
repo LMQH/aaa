@@ -264,19 +264,29 @@ class SlashCompleter(Completer):
                 "/knowledge": status.get("knowledge"),
             }
             entries = [*COMMANDS, *self.extra_commands]
-            rank = {name: i for i, name in enumerate(usage_stats.ordered([c for c, _ in entries]))}
-            for command, description in sorted(entries, key=lambda e: rank.get(e[0], len(rank))):
-                if _score(command, text.lower()) is not None:
-                    live = status_map.get(command)
-                    if live:
-                        shown_desc = f"{description}（当前：{live}）"
-                    elif active_collab and active_collab != "default" and command == f"/{active_collab}":
-                        shown_desc = f"{description}（当前激活）"
-                    else:
-                        shown_desc = description
-                    item = _prefix_completion(command, text, shown_desc, command=True)
-                    item.display = FormattedText([
-                        *([("class:completion-icon", ICONS[command] + " ")] if command in ICONS else []),
-                        *item.display,
-                    ])
-                    yield item
+            counts = usage_stats.read_counts()
+            query = text.lower()
+            matched = []
+            for command, description in entries:
+                if _score(command, query) is None:
+                    continue
+                is_prefix = command.lower().startswith(query)
+                # 退出命令 `/exit` 不参与裸 `/` 的频次加权，避免每次退出累加后永久霸占首位。
+                freq = 0 if (query == "/" and command == "/exit") else counts.get(command.lstrip("/"), 0)
+                matched.append((0 if is_prefix else 1, -freq, command, description))
+            matched.sort(key=lambda item: (item[0], item[1], item[2]))
+            for _prefix, _neg_freq, command, description in matched:
+                live = status_map.get(command)
+                if live:
+                    shown_desc = f"{description}（当前：{live}）"
+                elif active_collab and active_collab != "default" and command == f"/{active_collab}":
+                    shown_desc = f"{description}（当前激活）"
+                else:
+                    shown_desc = description
+                item = _prefix_completion(command, text, shown_desc, command=True)
+                icon = ICONS.get(command) or ("▸" if description.startswith("[协作模式]") else "›")
+                item.display = FormattedText([
+                    ("class:completion-icon", icon + " "),
+                    *item.display,
+                ])
+                yield item

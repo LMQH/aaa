@@ -2,7 +2,7 @@
 
 from ...config.loader import SECRET_FILE
 from ..state import AppState, PartialConfigSaveError
-from ..ui import GLYPH, print_help
+from ..ui import GLYPH, clear_terminal, print_help
 from .channel import configure
 from .export import _export_command
 from .extensions import _mcp_command, _panel_command, _plugin_command, _skills_command
@@ -40,6 +40,7 @@ def handle_command(state: AppState, text: str) -> bool:
 
     if text == "/new":
         state.select_session(None)
+        clear_terminal()
         print(f"{GLYPH['ok']} 已新建会话：{state.session_id}")
         return True
 

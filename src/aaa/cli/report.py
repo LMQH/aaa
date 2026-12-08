@@ -66,5 +66,6 @@ def show(title: str, lines, theme: str = "default") -> None:
         key_bindings=kb,
         style=style_for(theme),
         full_screen=True,
+        erase_when_done=True,
         mouse_support=False,
     ).run(in_thread=True)

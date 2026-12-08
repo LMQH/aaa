@@ -1106,6 +1106,7 @@ def run(
         key_bindings=kb,
         style=DynamicStyle(active_style),
         full_screen=True,
+        erase_when_done=True,
         mouse_support=False,
     ).run(in_thread=True)
     return changed

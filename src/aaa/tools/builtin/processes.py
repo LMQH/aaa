@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -182,6 +183,21 @@ class _Job:
         self.lock = threading.Lock()
 
 
+_ACTIVE_SHELLS: "weakref.WeakSet[ProcessTools]" = weakref.WeakSet()
+_ACTIVE_SHELLS_LOCK = threading.Lock()
+
+
+def shutdown_all_managed_jobs() -> None:
+    """强制清理当前进程内所有受管 shell 的后台子进程组（供强退与 /restart 在绕过 atexit 前调用）。"""
+    with _ACTIVE_SHELLS_LOCK:
+        shells = list(_ACTIVE_SHELLS)
+    for shell in shells:
+        try:
+            shell._shutdown()
+        except Exception:
+            pass
+
+
 class ProcessTools(ShellTools):
     """受管进程：前台带超时与进程组回收；后台任务记在进程内，由模型轮询。"""
 
@@ -208,6 +224,8 @@ class ProcessTools(ShellTools):
         # run_shell_command 由父类注册；后台轮询的入口在这里补上。
         self.register(self.job_output)
         self.register(self.job_kill)
+        with _ACTIVE_SHELLS_LOCK:
+            _ACTIVE_SHELLS.add(self)
         atexit.register(self._shutdown)
 
     def _resolve_execution_mode(self, args: List[str], escalate: bool) -> tuple[bool, Optional[str]]:
