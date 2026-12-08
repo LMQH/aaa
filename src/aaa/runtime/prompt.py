@@ -68,7 +68,7 @@ def instructions_for(
     collaboration_mode: str = "default",
     collaboration_prompt: str = "",
 ) -> str:
-    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 协作模式 → 工具指引。"""
+    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引 → 协作模式。"""
     parts = [_optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM.md")]
     append = _optional(APPEND_SYSTEM_PROMPT_FILE)
     if append:
@@ -83,12 +83,6 @@ def instructions_for(
         f"<approval_policy>{approval}</approval_policy>\n"
         f"<sandbox_status>{sandbox_status}</sandbox_status>"
     )
-    if collaboration_mode != "default" and collaboration_prompt.strip():
-        parts.append(
-            f'<collaboration_mode name="{collaboration_mode}">\n'
-            f"{collaboration_prompt.strip()}\n"
-            "</collaboration_mode>"
-        )
     if "run_shell_command" in tools:
         parts.append(_builtin("shell-windows.md" if os.name == "nt" else "shell-posix.md"))
     if "run_powershell" in tools:
@@ -96,4 +90,11 @@ def instructions_for(
     for name, triggers in SECTIONS:
         if any(tool in tools for tool in triggers):
             parts.append(_prune(_builtin(f"{name}.md"), tools))
+    # 协作模式放在系统指令最末尾（所有工具说明之后），避免被前文写工具指引稀释。
+    if collaboration_mode != "default" and collaboration_prompt.strip():
+        parts.append(
+            f'<collaboration_mode name="{collaboration_mode}">\n'
+            f"{collaboration_prompt.strip()}\n"
+            "</collaboration_mode>"
+        )
     return "\n\n".join(parts)

@@ -301,6 +301,16 @@ class PromptInjectionTest(unittest.TestCase):
             "<sandbox_status>active</sandbox_status>\n\n"
             '<collaboration_mode name="plan">\n先规划后动手\n</collaboration_mode>', result)
 
+    def test_plan_block_placed_at_tail_after_tool_guides(self) -> None:
+        result = prompt_mod.instructions_for(
+            "workspace-write",
+            {"read_file", "write_file", "edit_file", "run_shell_command"},
+            collaboration_mode="plan",
+            collaboration_prompt="严禁写文件",
+        )
+        self.assertTrue(result.endswith('<collaboration_mode name="plan">\n严禁写文件\n</collaboration_mode>'))
+        self.assertGreater(result.index('<collaboration_mode name="plan">'), result.index("edit_file"))
+
     def test_default_injects_nothing(self) -> None:
         base = prompt_mod.instructions_for("read-only", set())
         same = prompt_mod.instructions_for("read-only", set(), collaboration_mode="default",
