@@ -1,5 +1,6 @@
 """知识库：引擎发现、检索适配与预算、降级、内置构造与 Agent 装配。"""
 
+import io
 import tempfile
 import time
 import unittest
@@ -319,7 +320,7 @@ class StateOpenTest(unittest.TestCase):
 
     def test_builtin_without_endpoint_degrades_to_none(self) -> None:
         settings = _settings(self.tmp, **{"knowledge.source": "builtin"})
-        with mock.patch("sys.stderr", new_callable=lambda: open("/dev/null", "w")):
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
             self.assertIsNone(state_mod._open_knowledge(settings))
         self.assertEqual(settings.get("knowledge.source"), "builtin")
 
@@ -350,7 +351,7 @@ class StateOpenTest(unittest.TestCase):
         engines = self._engine("noadd", insert=False)
         settings = _settings(self.tmp, **{"knowledge.source": "external:noadd"})
         with mock.patch.object(registry_mod, "KNOWLEDGE_ENGINES_DIR", engines):
-            with mock.patch("sys.stderr", new_callable=lambda: open("/dev/null", "w")):
+            with mock.patch("sys.stderr", new_callable=io.StringIO):
                 self.assertIsNone(state_mod._open_knowledge(settings))
 
 

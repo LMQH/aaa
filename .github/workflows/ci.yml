@@ -129,8 +129,9 @@ jobs:
           import traceback
           from pathlib import Path
 
+          from aaa.boundary.policy import sandbox_policy
           from aaa.config.settings import Settings
-          from aaa.runtime.agent import tools_for_mode
+          from aaa.runtime.agent import tools_for_policy
           from aaa.tools.builtin.powershell import PowerShellTools, find_powershell
           from aaa.tools.builtin.processes import ProcessTools
 
@@ -141,7 +142,7 @@ jobs:
 
           def tools(mode):
               found = {}
-              for tool in tools_for_mode(mode, Settings()):
+              for tool in tools_for_policy(sandbox_policy(mode, work), Settings(), cwd=work):
                   for name in getattr(tool, "functions", None) or {}:
                       found[name] = getattr(tool, name)
               return found

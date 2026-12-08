@@ -275,13 +275,22 @@ class WorkspaceTools(Workspace):
             max_depth: Depth limit when `recursive=True` (default 3).
         """
         _, target = self._resolve(directory)
-        output = super().list_files(str(target), pattern, recursive, max_depth)
+        anchor = _fs_anchor(target)
+        if anchor != self.root:
+            # Windows 跨盘符（如工作区在 D:\、目标在 C:\）：按目标盘根临时列举，避免 relative_to 抛 ValueError。
+            scoped = Workspace(root=anchor, exclude_patterns=[], allowed=list(FILE_TOOLS))
+            rel = target.relative_to(anchor).as_posix()
+            output = scoped._list_files(rel, pattern, recursive, max_depth)
+        else:
+            output = super().list_files(str(target), pattern, recursive, max_depth)
         try:
             listing = json.loads(output)
         except ValueError:
             return output
+        if anchor != self.root:
+            listing["directory"] = str(target)
         for entry in listing.get("files", []):
-            entry["path"] = self._display(self.root / entry["path"])
+            entry["path"] = self._display(anchor / entry["path"])
         return json.dumps(listing, indent=2)
 
     def find(self, pattern: str, path: Optional[str] = None, limit: int = 500) -> str:

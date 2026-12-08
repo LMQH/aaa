@@ -46,6 +46,10 @@ class ToolScopeTests(unittest.TestCase):
         for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
             with self.subTest(mode=mode):
                 out = self.tools(mode)["run_shell_command"](command).strip()
+                if os.name == "nt" and mode != MODE_FULL:
+                    # Windows OS 沙箱为后置专项，受限模式无逐条批准时显式拒绝。
+                    self.assertIn("沙箱不可用", out)
+                    continue
                 self.assertTrue(Path(out).samefile(self.root), out)
 
     def test_relative_paths_resolve_against_launch_directory_in_full_access(self):

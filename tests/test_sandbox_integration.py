@@ -1,5 +1,6 @@
 """切片 03 主接缝测试：统一工具面、进程内文件写校验、沙箱化命令与双轴核心切换。"""
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -361,7 +362,10 @@ class CommandEscalationFlowTest(unittest.TestCase):
             sb = _StubSandbox(available=True, deny=True)
             tools = tools_for_policy(policy, settings, cwd=ws, sandbox=sb)
             db = SqliteDb(db_file=str(base / "esc.db"))
-            write_git_cmd = ["/bin/sh", "-c", f"echo updated > {ws / '.git' / 'mark'}"]
+            write_git_cmd = [
+                sys.executable, "-c",
+                f"from pathlib import Path; Path({str(ws / '.git' / 'mark')!r}).write_text('updated\\n', encoding='utf-8')",
+            ]
 
             try:
                 # 1) 两步流：首次在沙箱内被拒并收到 escalate 指引 → 二次带 escalate + 理由 → 批准后仅本次沙箱外执行

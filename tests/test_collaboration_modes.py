@@ -345,10 +345,13 @@ class OrthogonalityTest(unittest.TestCase):
         self.catalog = catalog
 
     def _build(self, *, collaboration_mode="default", collaboration_prompt=""):
-        return agent_mod.build_agent(
+        agent = agent_mod.build_agent(
             self.catalog, "ch", "m1", "read-only", Settings(),
             collaboration_mode=collaboration_mode, collaboration_prompt=collaboration_prompt,
         )
+        if getattr(agent, "db", None) is not None:
+            self.addCleanup(agent.db.db_engine.dispose)
+        return agent
 
     def test_tool_surface_unchanged_across_modes(self) -> None:
         def names(agent):

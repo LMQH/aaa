@@ -385,7 +385,7 @@ class ApprovalTest(unittest.TestCase):
             ("write_file", {"path": "a.txt"}),
             ("edit_file", {"path": "a.txt", "old_str": "a", "new_str": "b"}),
             ("move_file", {"src": "a", "dst": "b"}),
-            ("write_file", {"path": str(Path("/tmp") / "aaa-judge.txt")}),
+            ("write_file", {"path": str(Path(tempfile.gettempdir()) / "aaa-judge.txt")}),
         )
         for name, args in allowed:
             self.assertEqual(judge(name, args, self.root)[0], JUDGE_ALLOW, (name, args))
@@ -846,8 +846,12 @@ class AgentLoopTest(unittest.TestCase):
         # 「可写范围之外」要放在系统临时目录之外：工作区、/tmp 与系统临时目录本来就可写。
         self.outside = Path.home() / ".aaa-loop-outside.txt"
         self.addCleanup(lambda: self.outside.unlink(missing_ok=True))
-        self.tmp = Path("/tmp") / "aaa-loop-tmp.txt"
+        self.tmp = Path(tempfile.gettempdir()) / "aaa-loop-tmp.txt"
         self.addCleanup(lambda: self.tmp.unlink(missing_ok=True))
+        ext_read_dir = Path(tempfile.mkdtemp(prefix="aaa-loop-read-"))
+        self.addCleanup(shutil.rmtree, ext_read_dir, ignore_errors=True)
+        self.ext_hosts = ext_read_dir / "hosts.txt"
+        self.ext_hosts.write_text("127.0.0.1 localhost\n", encoding="utf-8")
         sandbox = Path(tempfile.mkdtemp(prefix="aaa-loop-"))
         self.addCleanup(shutil.rmtree, sandbox, ignore_errors=True)
         self.workspace = sandbox / "ws"
@@ -861,7 +865,32 @@ class AgentLoopTest(unittest.TestCase):
     def intercept(self, calls, answer, mode=MODE_WRITE, approval=APPROVAL_ON_REQUEST):
         """在工作区内经真实循环跑一轮：返回 (摘要, 发射器, 模型)。"""
         policy = sandbox_policy(mode, self.workspace)
-        agent = self.make([*calls, text("done")], tools_for_policy(policy, Settings(), cwd=self.workspace))
+        sandbox = None
+        if os.name == "nt":
+            from aaa.sandbox import SandboxProbe, SandboxResult
+
+            class _WinStub:
+                def probe(self):
+                    return SandboxProbe(available=True, backend="test-stub")
+
+                def wrap_argv(self, argv, *, cwd, policy):
+                    return list(argv)
+
+                def run(self, argv, *, cwd, policy, env=None, stdin=None, timeout=None):
+                    completed = subprocess.run(
+                        list(argv), cwd=str(cwd), env=env, input=stdin,
+                        capture_output=True, timeout=timeout,
+                    )
+                    return SandboxResult(
+                        status="ok", exit_code=completed.returncode,
+                        stdout=completed.stdout, stderr=completed.stderr,
+                    )
+
+            sandbox = _WinStub()
+        agent = self.make(
+            [*calls, text("done")],
+            tools_for_policy(policy, Settings(), cwd=self.workspace, sandbox=sandbox),
+        )
         emitter = self.InterceptionEmitter(answer)
         summary = stream_run(agent, "go", f"s-{len(self._agents)}", emitter=emitter,
                              judge_base=self.workspace, judge_mode=mode,
@@ -886,7 +915,11 @@ class AgentLoopTest(unittest.TestCase):
         victim.mkdir()
         (victim / "f.txt").write_text("f", encoding="utf-8")
         # 参数含空格的命令、不带 force 的删除都不问；删除真的执行了。
-        for argv in (["git", "commit", "-m", "fix bug"], [FORCED, "-r", "dir"]):
+        delete_argv = (
+            [sys.executable, "-c", "import shutil; shutil.rmtree('dir')"]
+            if os.name == "nt" else [FORCED, "-r", "dir"]
+        )
+        for argv in (["git", "commit", "-m", "fix bug"], delete_argv):
             _, emitter, _ = self.intercept([tool_call("run_shell_command", {"args": argv})], True)
             self.assertEqual(emitter.asked, [], argv)
         self.assertFalse(victim.exists())
@@ -899,7 +932,7 @@ class AgentLoopTest(unittest.TestCase):
             self.assertEqual(emitter.asked, [], mode)
             self.assertIn("x", emitter.results["read_file"])
         # 工作区外、工作区内的只读子目录，读都不问。
-        for path, expected in (("/etc/hosts", "localhost"), (".git/config", "[core]")):
+        for path, expected in ((str(self.ext_hosts), "localhost"), (".git/config", "[core]")):
             _, emitter, _ = self.intercept([tool_call("read_file", {"path": path})], True)
             self.assertEqual(emitter.asked, [], path)
             self.assertIn(expected, emitter.results["read_file"])

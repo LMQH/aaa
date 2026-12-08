@@ -81,3 +81,7 @@ class AgentSessionCommandTest(TestCase):
                     self.assertEqual(state.session_id, original)
                 finally:
                     db.db_engine.dispose()
+                    if getattr(state.runnable, 'db', None) is not None and state.runnable.db is not db:
+                        state.runnable.db.db_engine.dispose()
+                    import gc
+                    gc.collect()

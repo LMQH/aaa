@@ -116,6 +116,32 @@ class BackgroundLimitTest(unittest.IsolatedAsyncioTestCase):
                 db.db_engine.dispose()
 
 
+def _windows_passthrough_sandbox():
+    """Windows 无真实 OS 沙箱时供编排/审批单测注入的透传替身（POSIX 仍用真实 OS 沙箱）。"""
+    import subprocess
+
+    from aaa.sandbox import SandboxProbe, SandboxResult
+
+    class _PassthroughSandbox:
+        def probe(self):
+            return SandboxProbe(available=True, backend="test-stub")
+
+        def wrap_argv(self, argv, *, cwd, policy):
+            return list(argv)
+
+        def run(self, argv, *, cwd, policy, env=None, stdin=None, timeout=None):
+            completed = subprocess.run(
+                list(argv), cwd=str(cwd), env=env, input=stdin,
+                capture_output=True, timeout=timeout,
+            )
+            return SandboxResult(
+                status="ok", exit_code=completed.returncode,
+                stdout=completed.stdout, stderr=completed.stderr,
+            )
+
+    return _PassthroughSandbox()
+
+
 class DelegationTest(unittest.TestCase):
     def setUp(self):
         root = TemporaryDirectory()
@@ -134,17 +160,21 @@ class DelegationTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def main(self, script, models, mode="read-only", registry=None):
+        import os
         refs = [ModelRef("offline", name) for name in models]
         catalog = SimpleNamespace(build=lambda _, name: models[name](), resolve=lambda name, pool: next(
             (Resolved(ref) for ref in pool if name in (ref.model_id, ref.display)), None))
+        sandbox = _windows_passthrough_sandbox() if os.name == "nt" else None
         return Agent(model=FakeModel([*script, text("parent done")]), db=self.db, telemetry=False,
                      tools=make_delegation_tools(registry or self.registry, catalog, refs, refs[0],
                                                  lambda changed=None, vision=None, child_policy=None: tools_for_policy(
                                                      child_policy or sandbox_policy(mode, self.root),
                                                      self.settings, cwd=self.root,
+                                                     sandbox=sandbox,
                                                      changed=changed, vision=vision),
                                                  self.settings,
-                                                 mode=mode, base=self.root, background_runner=self.background))
+                                                 mode=mode, base=self.root, background_runner=self.background,
+                                                 sandbox=sandbox))
 
     def run_main(self, main, session="first", emitter=None, **kwargs):
         async def execute():
@@ -536,7 +566,11 @@ class DelegationTest(unittest.TestCase):
 
         # 读：workspace-write 下不限位置，且真的读到了内容。
         # （read-only 档的文件工具根仍是启动目录，读工作区外由工具层拒绝，不在本规格内。）
-        refusals, _, results = script("workspace-write", [tool_call("read_file", {"path": "/etc/hosts"})], READER)
+        ext_dir = TemporaryDirectory()
+        self.addCleanup(ext_dir.cleanup)
+        ext_hosts = Path(ext_dir.name) / "hosts.txt"
+        ext_hosts.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+        refusals, _, results = script("workspace-write", [tool_call("read_file", {"path": str(ext_hosts)})], READER)
         self.assertEqual(refusals, [])
         self.assertIn("localhost", results[0])
 
@@ -687,20 +721,24 @@ class WorkflowCommandStepTest(unittest.TestCase):
         return DelegationTest.run_main(self, main, session=session, emitter=emitter, **kwargs)
 
     def main(self, script, models, mode="workspace-write", registry=None, *, sandbox_available=True, sandbox=None):
+        import os
         refs = [ModelRef("offline", name) for name in models]
         catalog = SimpleNamespace(build=lambda _, name: models[name](), resolve=lambda name, pool: next(
             (Resolved(ref) for ref in pool if name in (ref.model_id, ref.display)), None))
+        effective_sandbox = sandbox
+        if effective_sandbox is None and sandbox_available and os.name == "nt":
+            effective_sandbox = _windows_passthrough_sandbox()
         return Agent(
             model=FakeModel([*script, text("parent done")]), db=self.db, telemetry=False,
             tools=make_delegation_tools(
                 registry or self.registry, catalog, refs, refs[0],
                 lambda changed=None, vision=None, child_policy=None: tools_for_policy(
                     child_policy or sandbox_policy(mode, self.root),
-                    self.settings, cwd=self.root, changed=changed, vision=vision,
+                    self.settings, cwd=self.root, sandbox=effective_sandbox, changed=changed, vision=vision,
                 ),
                 self.settings,
                 mode=mode, base=self.root, background_runner=self.background,
-                sandbox=sandbox, sandbox_available=sandbox_available,
+                sandbox=effective_sandbox, sandbox_available=sandbox_available,
             ),
         )
 
@@ -751,14 +789,15 @@ class WorkflowCommandStepTest(unittest.TestCase):
         counter_file = self.root / "count.txt"
         marker_file = self.root / "fixed.txt"
         py = sys.executable
+        py_cmd = f'"{py}"' if " " in py else py
         check_cmd = (
-            f'"{py}" -c "from pathlib import Path; import sys; '
+            f'{py_cmd} -c "from pathlib import Path; import sys; '
             f'c = Path({str(counter_file)!r}); '
             f'c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1)); '
             f'print(\'FAILED test_login: expected 200\'); sys.exit(1)"'
         )
         fix_cmd = (
-            f'"{py}" -c "import sys; from pathlib import Path; '
+            f'{py_cmd} -c "import sys; from pathlib import Path; '
             f'data = sys.stdin.read(); '
             f'Path({str(marker_file)!r}).write_text(data); '
             f'print(\'FIXED_OK\')"'
@@ -873,10 +912,12 @@ class WorkflowCommandStepTest(unittest.TestCase):
         self.assertIn("校验失败", out4[0]["tasks"][0]["reason"])
 
     def test_dangerous_command_and_no_sandbox_degradation_are_hard_denied(self):
+        import os
         # 危险命令被 boundary.judge 在执行前拦截并记录 refusals。
+        danger_cmd = "rd /s /q nonexistent_aaa_test" if os.name == "nt" else "rm -rf /tmp/nonexistent_aaa_test"
         danger_spec = bundle("danger_wf", {
             "kind": "workflow",
-            "steps": [{"kind": "command", "name": "bad", "command": "rm -rf /tmp/nonexistent_aaa_test"}],
+            "steps": [{"kind": "command", "name": "bad", "command": danger_cmd}],
         })
         models = {"worker": lambda: FakeModel([text("unused")])}
         out = self.run_main(self.main([register(danger_spec), delegate("danger_wf")], models, mode="workspace-write"))

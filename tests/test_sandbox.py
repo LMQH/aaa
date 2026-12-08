@@ -356,6 +356,7 @@ class BwrapSandboxTest(unittest.TestCase):
             self.assertIn("user namespace", (probe_blocked.hint or "").lower())
             self.assertEqual(blocked.run(["echo", "x"], cwd=ws, policy=policy).status, "unavailable")
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell shim")
     def test_bwrap_classifies_write_denial_and_normal_nonzero_exit(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve()
