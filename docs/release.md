@@ -123,7 +123,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 | 2 | `uv build` + 隔离 HOME 安装冒烟 | wheel 含 `aaa`/`miniviking` 双包与入口点；`aaa --version` 等于 tag |
 | 3 | `scripts/install.sh`（POSIX） | 临时 `HOME` 下从 Release wheel 装出可运行命令；重复执行幂等 |
 | 4 | GitHub Release 草稿 + `SHA256SUMS` | 资产齐全且校验一致 |
-| 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 待首次发版验证；dependabot 已生效（`agno` 基线已 ignore） |
+| 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 待首次发版验证；dependabot 仅保留 `github-actions` 常规更新，Python 依赖仅由 GitHub 原生 Dependabot security updates 响应安全漏洞 |
 | 6 | testPyPI 彩排 + PyPI 首版正式发布 | 下载草稿 Release 产物，本机 `uv publish` 经 testPyPI 彩排通过后直接发正式 PyPI，验证 `uv tool install amaterasu-agno-agent` 可用；CI OIDC 自动发布留待后续批次 |
 
 ## 十、风险与取舍
