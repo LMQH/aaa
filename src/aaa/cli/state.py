@@ -310,7 +310,8 @@ class AppState:
         scope = scope_of(catalog, config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
 
         project = plugins.project_dirs() if bool(settings.get("project.enabled")) else None
-        discovery = plugins.discover_extensions(project, trusted=trusted, skills_user_dirs=SKILLS_DIRS)
+        user_skill_dirs = plugins.resolve_user_skill_dirs(settings, default_dirs=SKILLS_DIRS)
+        discovery = plugins.discover_extensions(project, trusted=trusted, skills_user_dirs=user_skill_dirs)
         commands = discovery.commands
         skills, skill_sources = discovery.skills, discovery.skill_sources
         skill_packs = discovery.skill_packs
@@ -364,7 +365,7 @@ class AppState:
                 + ("…" if len(mode_warnings) > 1 else "")
             )
         extra_tools = [*mcp_functions]
-        extra_tools.extend(plugins.make_create_tools())
+        extra_tools.extend(plugins.make_create_tools(settings))
         mcp_status = {
             ext.name: ("已停用" if not ext.enabled else "连接失败" if ext.name in mcp_failed else "已加载")
             for ext in extensions

@@ -41,8 +41,8 @@ from agno.skills.loaders.local import LocalSkills
 from agno.tools.function import Function
 
 from .boundary.policy import set_tool_meta
-from .config.paths import MODES_DIR
-from .config.settings import _toml_value
+from .config.paths import MODES_DIR, USER_SKILLS_DEFAULT
+from .config.settings import _toml_value, parse_skill_dirs
 from .extensions.loader import PythonExtension, discover_python_extensions
 from .extensions.protocol import CollaborationModeSpec
 
@@ -839,11 +839,34 @@ BUILTIN_SKILLS_DIR = Path(__file__).parent / "builtin_skills"
 COMMAND_NAME_RE = COMMAND_NAME
 
 
-def make_create_tools():
+def resolve_user_skill_dirs(
+    settings: Optional["SettingsLike"] = None,
+    *,
+    default_dirs: Optional[Sequence[Path]] = None,
+) -> Tuple[Path, ...]:
+    """按配置解析用户级技能扫描目录；关闭时返回空元组。
+
+    配置仍为默认值且调用方提供 `default_dirs` 时沿用 `default_dirs`
+    （与 `paths.SKILLS_DIRS` 及测试桩保持一致）；自定义值按分隔符解析并展开 `~`。
+    """
+    fallback = tuple(default_dirs) if default_dirs is not None else (SKILLS_ROOT_DEFAULT,)
+    if settings is None:
+        return fallback
+    if not bool(settings.get("skills.user_enabled")):
+        return ()
+    raw = str(settings.get("skills.user_dirs") or "").strip()
+    if not raw:
+        return ()
+    if default_dirs is not None and raw == USER_SKILLS_DEFAULT:
+        return tuple(default_dirs)
+    return parse_skill_dirs(raw)
+
+
+def make_create_tools(settings: Optional["SettingsLike"] = None):
     """agent 创建插件的写入口：`create_plugin`（命令/MCP/协作模式）与 `create_skill`（技能）。
 
-    路径各自锁死（~/.aaa 与 ~/.agents/skills），逐次确认由
-    `requires_confirmation` 保证；写入后提示重启生效。
+    `create_plugin` 写 `~/.aaa`；`create_skill` 写当前生效的首个用户级技能目录
+    （用户级技能关闭时拒绝创建）。逐次确认由 `requires_confirmation` 保证；写入后提示重启生效。
     """
     def create_plugin(kind: str, name: str, content: str) -> str:
         """安装一个 aaa 插件：自定义命令、MCP 插件或协作模式。
@@ -895,7 +918,7 @@ def make_create_tools():
         return f"已创建 {kind}:{name} → {target}。{hint}。"
 
     def create_skill(name: str, content: str, force: bool = False) -> str:
-        """安装一个技能到 ~/.agents/skills/<name>/SKILL.md。
+        """安装一个技能到当前配置的用户级技能目录（默认 `~/.agents/skills/<name>/SKILL.md`）。
 
         Args:
             name: 技能名，[a-z0-9][a-z0-9_-]*；与目录名一致。
@@ -903,6 +926,16 @@ def make_create_tools():
                 description（description 说明什么场景该读它）。
             force: 同名技能已存在时是否覆盖（默认拒绝，避免静默改写已有技能）。
         """
+        if settings is not None:
+            dirs = resolve_user_skill_dirs(settings, default_dirs=(SKILLS_ROOT_DEFAULT,))
+            if not dirs:
+                return (
+                    "用户级技能发现已关闭（skills.user_enabled=false），无法创建用户级技能。"
+                    "请先在 /config 中启用 skills.user_enabled 并确认 skills.user_dirs。"
+                )
+            skills_root = dirs[0]
+        else:
+            skills_root = SKILLS_ROOT_DEFAULT
         if not COMMAND_NAME_RE.fullmatch(name or ""):
             return f"名称不合法：{name}（须为 [a-z0-9][a-z0-9_-]*）"
         if not content or not content.strip():
@@ -914,7 +947,7 @@ def make_create_tools():
             return f"frontmatter 的 name（{meta.get('name')!r}）须与技能名一致：{name}"
         if not meta.get("description"):
             return "frontmatter 缺少 description（说明什么场景该读这个技能）。"
-        target = SKILLS_ROOT_DEFAULT / name / "SKILL.md"
+        target = skills_root / name / "SKILL.md"
         if target.exists() and not force:
             return f"技能 {name} 已存在（{target}）。要覆盖请带 force=true，并先向用户确认。"
         try:
@@ -939,7 +972,8 @@ def make_create_tools():
         name="create_skill",
         description=(
             "安装 aaa 技能：把 SKILL.md 全文（frontmatter 含 name/description）写到"
-            " ~/.agents/skills/<名>/。同名已存在时默认拒绝（force=true 覆盖，需先向用户确认）。"
+            "当前配置的用户级技能目录（默认 ~/.agents/skills/<名>/；用户级技能关闭时拒绝创建）。"
+            "同名已存在时默认拒绝（force=true 覆盖，需先向用户确认）。"
             "安装需用户确认，重启 aaa 生效。"
         ),
         entrypoint=create_skill,

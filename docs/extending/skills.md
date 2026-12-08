@@ -4,10 +4,10 @@
 
 ## 位置与命名
 
-- 用户目录：`~/.agents/skills/<技能名>/SKILL.md`
-- 随包目录：`aaa/builtin_skills/<技能名>/SKILL.md`
+- 用户目录：默认 `~/.agents/skills/<技能名>/SKILL.md`；可通过 `/config` 的 `skills.user_enabled`（默认 `true`，一键启停用户级技能发现）与 `skills.user_dirs`（支持逗号或分号分隔多路径及 `~`，先写者同名优先）调整，均在重启后生效
+- 随包目录：`aaa/builtin_skills/<技能名>/SKILL.md`（内置技能保持常开）
 - 项目目录：仓库 `.aaa/skills/<技能名>/SKILL.md`
-- 技能名取 frontmatter 的 `name`，缺省用目录名；发现任意深度，含 `SKILL.md` 的目录即技能且不再下钻（点目录与 `references/` 等支持目录不进）。同名时后装配的覆盖先装配的：装配时每个技能目录一个 loader，按 builtin → user → project 传入，因此优先级为 project > user > builtin（用户目录排在随包目录之前，可以覆盖内置技能）。
+- 技能名取 frontmatter 的 `name`，缺省用目录名；发现任意深度，含 `SKILL.md` 的目录即技能且不再下钻（点目录与 `references/` 等支持目录不进）。同名时后装配的覆盖先装配的：装配时每个技能目录一个 loader，按 builtin → user → project 传入，因此优先级为 project > user（按 `skills.user_dirs` 顺序先写优先）> builtin。
 
 启动时扫描一次，改完要重启 aaa。
 
@@ -58,7 +58,7 @@ description: 发布前检查版本、锁文件与变更记录。用户说“发�
 
 ## 创建方式
 
-- 让 agent 调用 `create_skill(name=..., content=...)`，每次写入需要确认；同名已存在时默认拒绝，要覆盖须显式确认。
+- 让 agent 调用 `create_skill(name=..., content=...)`，写入当前生效的首个用户级技能目录（`skills.user_dirs` 首项，默认 `~/.agents/skills`）；若 `skills.user_enabled=false` 则拒绝创建并提示先在 `/config` 开启。每次写入需要确认；同名已存在时默认拒绝，要覆盖须显式确认。
 - 或直接建目录写文件。
 
 ## 生效

@@ -157,9 +157,16 @@ def _source_tag(item) -> str:
 
 def _skills_command(state: AppState) -> None:
     """列出发现的技能；模型可用 get_skill_instructions 工具读取正文。"""
+    settings = getattr(state, "settings", None)
+    user_enabled = True if settings is None else bool(settings.get("skills.user_enabled"))
+    user_dirs = "" if settings is None else str(settings.get("skills.user_dirs") or "").strip()
     bundle = getattr(state, "plugin_skills", None)
     if bundle is None:
-        emit(state, "没有发现技能。技能放在 ~/.agents/skills/<name>/SKILL.md 或仓库 .aaa/skills/<name>/SKILL.md。")
+        if not user_enabled:
+            emit(state, "没有发现技能。用户级技能发现已关闭（/config skills.user_enabled），可开启或在仓库 .aaa/skills/<name>/SKILL.md 放置项目技能。")
+        else:
+            target = user_dirs or "~/.agents/skills"
+            emit(state, f"没有发现技能。技能放在 {target}/<name>/SKILL.md 或仓库 .aaa/skills/<name>/SKILL.md。")
         return
     sources = getattr(state, "skill_sources", {}) or {}
     packs = getattr(state, "skill_packs", {}) or {}
@@ -169,6 +176,11 @@ def _skills_command(state: AppState) -> None:
         key=lambda s: (rank.get(sources.get(s.name, "builtin"), 3), packs.get(s.name, ""), s.name),
     )
     emit(state, f"发现 {len(skills)} 个技能", "bold")
+    if settings is not None:
+        if not user_enabled:
+            emit(state, "用户级技能发现已关闭（/config skills.user_enabled）", "class:picker.hint")
+        elif user_dirs:
+            emit(state, f"用户级目录：{user_dirs}", "class:picker.hint")
     emit(state)
     for skill in skills:
         source = sources.get(str(skill.name), "builtin")

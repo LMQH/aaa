@@ -43,7 +43,7 @@ GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
     "memory": ("memory", "knowledge"),
     "tools": ("tools", "delegation"),
     "boundary": ("cli", "sessions"),
-    "extensions": ("project", "extensions", "log"),
+    "extensions": ("project", "skills", "extensions", "log"),
 }
 
 # 每页默认展示的「常用设置」有序白名单；其余键自动归入同页「高级调优」折叠段。
@@ -91,6 +91,8 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
     "extensions": (
         "project.enabled",
         "project.instructions_max_chars",
+        "skills.user_enabled",
+        "skills.user_dirs",
         "log.level",
     ),
 }
@@ -223,6 +225,8 @@ SHORT_LABELS: Dict[str, str] = {
     "sessions.search_limit": "会话扫描上限",
     "project.enabled": "项目级扩展发现",
     "project.instructions_max_chars": "AGENTS.md 上限",
+    "skills.user_enabled": "用户级技能发现",
+    "skills.user_dirs": "用户级技能目录",
     "extensions.mcp_timeout": "MCP 调用超时",
     "extensions.hook_timeout": "扩展拦截超时",
     "log.level": "日志级别",

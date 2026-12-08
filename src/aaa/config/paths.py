@@ -24,6 +24,7 @@ COMMANDS_DIR = HOME_DIR / "commands"
 EXTENSIONS_DIR = HOME_DIR / "extensions"
 MODES_DIR = HOME_DIR / "modes"
 ANIMATIONS_DIR = HOME_DIR / "animations"
+USER_SKILLS_DEFAULT = "~/.agents/skills"
 SKILLS_DIRS = (Path.home() / ".agents" / "skills",)
 MEMORY_ENGINES_DIR = HOME_DIR / "memory_engines"
 KNOWLEDGE_DATA_ROOT = HOME_DIR / "knowledge"

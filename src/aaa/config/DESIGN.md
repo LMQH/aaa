@@ -18,6 +18,7 @@
 - `config.toml` 的键表是唯一来源（`settings.py` 的 `KEYS`）：路径、默认值、类型、范围、界面说明、生效方式都在一处。新增可调项只改这张表。
 - `config.toml` 全量写回（原子替换）；未知键忽略，缺失或非法值使用默认值，非法值记入 `Settings.warnings`。
 - 生效方式三分：`runtime`（立即重建执行体）、`immediate`（下次使用生效）、`restart`（下次启动生效）。
+- 用户级技能控制：`skills.user_enabled`（默认 `true`）一键启停用户级技能发现；`skills.user_dirs`（默认 `~/.agents/skills`）声明用户级技能目录（支持逗号/分号分隔多路径与 `~`，POSIX 另支持冒号，拒绝空值），均重启生效；内置技能常开，`create_skill` 写首目录且在关闭用户级时拒绝创建。
 - `memory.source` 默认 `off`，另外可选 `builtin` 或 `external:<id>`，重启生效。外置引擎不可用时保留已保存选择，本进程以关闭状态运行。`memory.data_root` 指定外置数据根目录，重启生效。
 - 旧键迁移：`memory.enabled` / `memory.engine` 读取时静默换算为 `memory.source`（`enabled=false` → `off`；`agno-native`/`builtin` → `builtin`；其余 → `external:<值>`），`memory.source` 存在时以它为准；迁移不告警，文件在下一次保存时自然归一。
 

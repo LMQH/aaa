@@ -6,8 +6,11 @@
 """
 
 import json
+import os
+import re
 import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..boundary.policy import (
@@ -22,7 +25,12 @@ from ..model.governance import (
     parse_governance,
     serialize_governance,
 )
-from .paths import CONFIG_FILE, KNOWLEDGE_DATA_ROOT, MEMORY_DATA_ROOT
+from .paths import (
+    CONFIG_FILE,
+    KNOWLEDGE_DATA_ROOT,
+    MEMORY_DATA_ROOT,
+    USER_SKILLS_DEFAULT,
+)
 
 # 生效方式：
 #   runtime   —— 改完立即重建 Agent（模型、上下文、工具、记忆）
@@ -146,6 +154,11 @@ KEYS: Tuple[Key, ...] = (
         apply=APPLY_RESTART),
     Key("project.instructions_max_chars", 8000, "int", "项目 AGENTS.md 注入字符上限（0 不注入）",
         minimum=0, maximum=32_000),
+    Key("skills.user_enabled", True, "bool", "启用用户级技能发现（关闭后不读取用户级技能目录）",
+        apply=APPLY_RESTART),
+    Key("skills.user_dirs", USER_SKILLS_DEFAULT, "str",
+        "用户级技能目录（多个路径用逗号或分号分隔，支持 ~；先写者同名优先，也是 create_skill 落盘目录）",
+        apply=APPLY_RESTART),
     Key("model.timeout", 120, "int", "模型请求超时（秒）", minimum=1),
     Key("model.retries", 2, "int", "模型请求重试次数", minimum=0, maximum=10),
     Key("model.retry_delay", 1.0, "float", "重试间隔（秒）", minimum=0),
@@ -233,6 +246,24 @@ BY_PATH: Dict[str, Key] = {key.path: key for key in KEYS}
 
 _TRUE = {"true", "1", "yes", "on", "y"}
 _FALSE = {"false", "0", "no", "off", "n"}
+_SKILL_DIR_SEP = re.compile(r"[,;\n]" if os.name == "nt" else r"[,;:\n]")
+
+
+def parse_skill_dirs(raw: str) -> Tuple[Path, ...]:
+    """解析逗号/分号（POSIX 另支持冒号）分隔的技能目录列表，展开 `~` 并按序去重。"""
+    seen: set = set()
+    result: List[Path] = []
+    for part in _SKILL_DIR_SEP.split(str(raw or "")):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        expanded = Path(cleaned).expanduser()
+        key = os.path.normcase(os.path.normpath(str(expanded)))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(expanded)
+    return tuple(result)
 
 
 def coerce(key: Key, raw: Any) -> Any:
@@ -258,6 +289,8 @@ def coerce(key: Key, raw: Any) -> Any:
         return value
     value = raw if isinstance(raw, str) else str(raw)
     value = value.strip()
+    if key.path == "skills.user_dirs" and not parse_skill_dirs(value):
+        raise ValueError("skills.user_dirs 至少包含一个目录；如需停用用户级技能请关闭 skills.user_enabled")
     if key.choices is not None:
         allowed = key.choices()
         if value not in allowed:

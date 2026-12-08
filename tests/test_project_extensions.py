@@ -10,7 +10,7 @@ from unittest import mock
 
 from aaa import plugins
 from aaa.cli.commands import handle_command
-from aaa.config.settings import Settings
+from aaa.config.settings import APPLY_RESTART, BY_PATH, Settings, parse_skill_dirs
 from aaa.runtime import prompt as prompt_mod
 
 
@@ -126,6 +126,104 @@ class SettingsKeysTest(unittest.TestCase):
         settings = Settings({})
         self.assertTrue(settings.get("project.enabled"))
         self.assertEqual(settings.get("project.instructions_max_chars"), 8000)
+
+    def test_user_skills_settings_validation_and_parse(self) -> None:
+        settings = Settings({})
+        self.assertTrue(settings.get("skills.user_enabled"))
+        self.assertEqual(settings.get("skills.user_dirs"), "~/.agents/skills")
+        self.assertEqual(BY_PATH["skills.user_enabled"].apply, APPLY_RESTART)
+        self.assertEqual(BY_PATH["skills.user_dirs"].apply, APPLY_RESTART)
+
+        # 多目录解析：支持逗号与分号，展开 ~ 并按序去重。
+        dirs = parse_skill_dirs("~/a/skills, ~/b/skills; ~/a/skills")
+        self.assertEqual(dirs, (Path("~/a/skills").expanduser(), Path("~/b/skills").expanduser()))
+
+        # 空串或纯分隔符拒绝，提示通过 skills.user_enabled 停用。
+        with self.assertRaises(ValueError):
+            settings.set("skills.user_dirs", " , ; ")
+
+        # 配置文件非法值回落默认并记警告。
+        loaded = Settings({"skills.user_dirs": "   "})
+        self.assertEqual(loaded.get("skills.user_dirs"), "~/.agents/skills")
+        self.assertTrue(loaded.warnings)
+
+
+class UserSkillPathsTest(unittest.TestCase):
+    def test_disable_user_skills_skips_user_dirs_but_keeps_builtin(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        user_dir = tmp / "user_skills"
+        _write(user_dir / "custom-one" / "SKILL.md", "---\nname: custom-one\ndescription: 用户技能\n---\nU")
+        settings = Settings({"skills.user_enabled": False, "skills.user_dirs": str(user_dir)})
+
+        dirs = plugins.resolve_user_skill_dirs(settings, default_dirs=(user_dir,))
+        self.assertEqual(dirs, ())
+        discovery = plugins.discover_extensions(None, skills_user_dirs=dirs)
+        self.assertNotIn("custom-one", discovery.skill_sources)
+        self.assertEqual(discovery.skill_sources.get("grill-me"), "builtin")
+
+    def test_multiple_user_dirs_first_wins_and_overrides_builtin(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first = tmp / "first"
+        second = tmp / "second"
+        _write(first / "shared" / "SKILL.md", "---\nname: shared\ndescription: 首目录版本\n---\n1")
+        _write(second / "shared" / "SKILL.md", "---\nname: shared\ndescription: 次目录版本\n---\n2")
+        _write(second / "extra" / "SKILL.md", "---\nname: extra\ndescription: 仅次目录\n---\nE")
+        settings = Settings({"skills.user_enabled": True, "skills.user_dirs": f"{first}, {second}"})
+
+        dirs = plugins.resolve_user_skill_dirs(settings)
+        self.assertEqual(dirs, (first, second))
+        discovery = plugins.discover_extensions(None, skills_user_dirs=dirs)
+        self.assertEqual(discovery.skills.get_skill("shared").description, "首目录版本")
+        self.assertEqual(discovery.skills.get_skill("extra").description, "仅次目录")
+        self.assertEqual(discovery.skill_sources.get("shared"), "user")
+        self.assertEqual(discovery.skill_sources.get("extra"), "user")
+
+    def test_default_dirs_override_preserved_when_setting_is_default(self) -> None:
+        settings = Settings({})
+        self.assertEqual(plugins.resolve_user_skill_dirs(settings, default_dirs=()), ())
+
+    def test_create_skill_follows_configured_dir_and_rejects_when_disabled(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first = tmp / "first"
+        second = tmp / "second"
+        skill_md = "---\nname: my-skill\ndescription: 测试技能\n---\n正文"
+
+        disabled = Settings({"skills.user_enabled": False, "skills.user_dirs": str(first)})
+        _, create_disabled = plugins.make_create_tools(disabled)
+        msg = create_disabled.entrypoint(name="my-skill", content=skill_md)
+        self.assertIn("skills.user_enabled", msg)
+        self.assertFalse((first / "my-skill" / "SKILL.md").exists())
+
+        enabled = Settings({"skills.user_enabled": True, "skills.user_dirs": f"{first}, {second}"})
+        _, create_enabled = plugins.make_create_tools(enabled)
+        ok = create_enabled.entrypoint(name="my-skill", content=skill_md)
+        self.assertIn("已创建 skill:my-skill", ok)
+        self.assertTrue((first / "my-skill" / "SKILL.md").exists())
+        self.assertFalse((second / "my-skill" / "SKILL.md").exists())
+
+    def test_skills_command_reports_disabled_and_custom_dirs(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        builtin = tmp / "builtin"
+        _write(builtin / "beta" / "SKILL.md", "---\nname: beta\ndescription: 内置\n---\nB")
+        skills, sources = plugins.build_skills([(builtin, "builtin")])
+
+        state_off = SimpleNamespace(
+            plugin_skills=skills, skill_sources=sources,
+            settings=Settings({"skills.user_enabled": False}),
+        )
+        buf_off = io.StringIO()
+        with contextlib.redirect_stdout(buf_off):
+            self.assertTrue(handle_command(state_off, "/skills"))
+        self.assertIn("用户级技能发现已关闭", buf_off.getvalue())
+
+        state_custom = SimpleNamespace(
+            plugin_skills=skills, skill_sources=sources,
+            settings=Settings({"skills.user_dirs": "~/.aaa/skills, ~/.agents/skills"}),
+        )
+        buf_custom = io.StringIO()
+        with contextlib.redirect_stdout(buf_custom):
+            self.assertTrue(handle_command(state_custom, "/skills"))
+        self.assertIn("~/.aaa/skills, ~/.agents/skills", buf_custom.getvalue())
 
 
 class SkillsLabelTest(unittest.TestCase):

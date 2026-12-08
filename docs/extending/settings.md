@@ -37,7 +37,7 @@
 
 ## 查看全部键
 
-`/config` 的分组菜单就是键表：按 `ui`、`model`、`boundary`、`extensions`、`log`、`sessions` 等前缀分组，每项显示当前值与说明。
+`/config` 的分组菜单就是键表：按 `ui`、`model`、`boundary`、`skills`、`extensions`、`log`、`sessions` 等前缀分组，每项显示当前值与说明。
 
 ## 自定义提示词
 
@@ -52,4 +52,5 @@
 
 - 启动动画可用 `/config start <动画名>` 或通过配置键 `ui.banner_animation` 选择，见 [启动动画](animations.md)。
 - MCP 超时用 `extensions.mcp_timeout` 调整，见 [MCP 扩展](mcp-extensions.md)。
+- 用户级技能发现与目录用 `skills.user_enabled`（一键启停）与 `skills.user_dirs`（可填多目录，逗号/分号分隔）调整，均在重启后生效，见 [技能](skills.md)。
 - 界面主题用 `ui.theme`，可选值由程序提供，属于配置而非插件；新增主题需要改代码。

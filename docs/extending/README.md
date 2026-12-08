@@ -13,14 +13,14 @@ aaa 的开放面分两类：**加文件的插件**与**改配置的自定义**�
 | 外置记忆引擎 | `~/.aaa/memory_engines/<id>.py` 或 entry point `aaa.memory_engines` | 工厂接收独立数据目录；可声明工具与提示块 | 通过 `/memory` 菜单选择，重启生效 | 受信任的进程内代码 |
 | 外置知识引擎 | `~/.aaa/knowledge_engines/<id>.py` 或 entry point `aaa.knowledge_engines` | 工厂接收独立数据目录；实现 `search(SearchQuery)` 与 `insert(path)` | 通过 `/knowledge` 菜单选择，重启生效 | 受信任的进程内代码 |
 | 知识库存储后端 | `~/.aaa/knowledge_stores/<id>.py` 或 entry point `aaa.knowledge_stores` | 工厂接收索引目录与嵌入器；直接实现 Agno `VectorDb` | 通过 `knowledge.vector_db` 选择，重启生效 | 受信任的进程内代码 |
-| 技能 | `~/.agents/skills/<name>/SKILL.md` | frontmatter + 正文，可含 `references/` 与 `scripts/` | 下次启动 | 文本 + 脚本执行面（见 `skills.md`） |
+| 技能 | 默认 `~/.agents/skills/<name>/SKILL.md`（可经 `/config` 的 `skills.user_enabled` / `skills.user_dirs` 启停或改路径） | frontmatter + 正文，可含 `references/` 与 `scripts/` | 下次启动 | 文本 + 脚本执行面（见 `skills.md`） |
 | 技能包 | 技能根下的分组目录（`<根>/<包>/<技能名>/`），描述在包目录 `PACK.md` | 目录即包；包目录 `.disabled` 整包停用 | 下次启动 | 只决定装不装配，不含可执行内容（见 `skills.md`） |
 | 编程式扩展 | `~/.aaa/extensions/<name>/`：`extension.toml` + `extension.py` | `activate(ctx)` 注册工具/事件/拦截/提示词块/面板/命令 | 下次启动 | 进程内代码，需仓库信任（项目级）；见 `extensions.md` |
 | 渠道与模型 | `~/.aaa/secret.yaml` | YAML v2 | 重启 | 含密钥，文件权限 0600 |
 | 配置项 | `~/.aaa/config.toml` | 经 `/config` 修改 | 逐键不同 | — |
 | 项目级扩展 | 仓库根 `.aaa/`：`commands`、`skills`、`extensions`、`animations`、`memory_engines`、`knowledge_engines`、`modes` | 同用户级格式，另加仓库根 `AGENTS.md` | 下次启动 | 文本自动；代码类与注入提示词的 `modes` 需仓库信任（`/trust`） |
 
-技能目录在 `~/.agents/skills/`，其余都在 `~/.aaa/` 下。
+技能目录默认在 `~/.agents/skills/`（可通过 `/config` 的 `skills.user_enabled` 与 `skills.user_dirs` 调整），其余都在 `~/.aaa/` 下。
 
 ## 生效时机
 
