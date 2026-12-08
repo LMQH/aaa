@@ -16,7 +16,7 @@
 
 - Agent、Team、Workflow 都可现场定义、直接委派及独立保存。定义默认只在创建会话可见；模型仅在有复用价值时主动提议，用户明确要求保存时直接发起请求。用户确认后保存同一份定义及为它现场创建的私有依赖；公共依赖保留引用，运行时重新解析并检查权限。运行进度、线程和当次审批不随定义保存。
 - **保存与执行分别授权。** 模型可先生成 Workflow、技能或插件的草案；最终落盘须经用户确认。批准保存不授予未来运行权限，也不替代具体动作的审批。
-- **只能组合已有的 Agno 执行对象。** 模型可以定义步骤、依赖、分支与并行，但每个执行步骤只能引用宿主可解析且调用方有权使用的 Agent、Team 或 Workflow。分支与并行是 Agno 的编排结构，不是第四种执行能力。定义不能嵌入任意代码、注册新执行能力或扩大权限。
+- **不把模型临场代码放进主进程，按安全边界组合执行步骤。** Agno 原生 `Workflow` 的 `Step(executor=fn)` 支持纯 Python 函数步骤；但 `aaa` 的声明式委派定义绝不允许把模型临场生成的任意代码放进 `aaa` 主进程执行，也不允许扩大权限。执行步骤支持已解析且授权的 `Agent`、`Team`、`Workflow`，以及零 LLM 的确定性 `command` 步骤（shell 命令或私有随包脚本 `scripts`，经 Agno `Step(executor=..., max_retries=0)` 在 OS 沙箱 + 危险命令守卫子进程中运行），加 `Parallel` / `Condition` 编排结构；随包脚本保存落盘须经 HITL 人工确认。
 - **创建、注册、执行分开。** `register_delegation` 接收一份 `{entry, definitions}`，校验后临时注册整组；`list_delegations` 发现可见入口以及可用模型与工具；`delegate_task` 接收有序 `{ref, input}` 列表。Agno 负责步骤推进，工具不接受未注册的现场定义。
 
 ## 调用与执行边界
@@ -32,8 +32,11 @@
 
 - Team 支持 `coordinate`、`route`、`broadcast`、`tasks`。现场定义的角色和指令由模型决定；模型与工具只能取宿主允许的选项。子工具不包含委派、注册或保存入口。
 - Agno 3.1.12 的 `tasks` 在 `execute_task` 后未自动刷新已阻塞的依赖。领队确认前置任务确实成功后，经 Agno 原生 `update_task_status` 更新状态，再执行依赖项；aaa 不改原生任务清单或调度器。
-- Workflow 用 Agno `Step`、`Parallel` 和 `Condition` 表达执行、并行和条件分支。条件只比较前序输出与字面字符串；循环引用在注册前拒绝。
-- `save_delegation` 以用户审阅的完整定义为确认对象；不用审批签名缓存，不自动覆盖。同一份定义可保存于 `~/.aaa/data/delegations/`，私有依赖不在其他会话的发现列表中单独出现。
+- Workflow 用 Agno `Step`、`Parallel` 和 `Condition` 表达执行、并行和条件分支；循环引用在注册前拒绝。
+  - `command` 步骤支持 `command`（命令行，自动注入 `AAA_SCRIPTS_DIR` 等环境变量）与 `script`（直调当前 Workflow 私有 `scripts` 中的脚本，免 shell 转义）二选一，支持 `stdin`（`none`/`previous`/`input`）、`timeout`、`fail_fast` 与单向收窄的 `sandbox_mode`；装配为 `Step(executor=..., max_retries=0)`，固定落 `APPROVAL_NEVER`，受限模式走 OS 沙箱 + `boundary.judge` 危险命令拦截，无沙箱降级硬拒。
+  - 随包脚本 `scripts`（单脚本 ≤ 64 KiB、单 Workflow ≤ 16 个 / 总计 ≤ 256 KiB）临时试跑时物化到 `~/.aaa/data/delegations/.staging/<token>/`（位于 OS 沙箱只读保护区域，运行结束自动清理），经 `save_delegation` HITL 确认后原子落盘至 `~/.aaa/data/delegations/<entry>.scripts/<workflow>/<file>`（`0444` 只读），运行前做 SHA-256 防篡改校验。
+  - `Condition` 谓词支持 `equals`（精确匹配，兼容首尾空白）、`status`（`succeeded` / `failed`，按前序 `StepOutput.success` 判定）与 `contains`（子串包含）三选一；前序步骤被跳过时求值为 `False`。
+- `save_delegation` 以用户审阅的完整定义为确认对象（弹窗展示入口、命令步骤与随包脚本正文预览，`Ctrl-O` 看全文）；不用审批签名缓存，不自动覆盖。同一份定义可保存于 `~/.aaa/data/delegations/`，私有依赖与随包脚本不在其他会话的发现列表中单独出现。
 - 子任务会话不进主会话索引，不单独归入用量账本。执行超时只请求取消，不承诺强停；原生执行真正退出前仍占用并发名额。
 
 ## 批次治理（吸收批次级质量门、摘要预算与实时日志）
@@ -48,16 +51,17 @@
 
 **拓扑原则**：委派一律采用星形——子执行对象只与主会话通信，Team 由 Agno 的队长编排成员；不采用子代理间点对点通信。
 
-**待完成的缺口**（本节是清单的唯一维护处；步骤事件和条件表达式相互独立）：
+**待完成的缺口**（本节是清单的唯一维护处；各项相互独立）：
 
 1. 中途干预：提供列出、停止和转向运行中子任务的通道。
-2. `Condition` 求值器改用 CEL 表达式：用明确条件替换精确相等比较。
+2. `Condition` 可选接入 CEL 表达式：待确认是否引入 `cel-python` 依赖后再实施（当前环境 `CEL_AVAILABLE=False`；零依赖的 `status` / `contains` / `equals` 谓词已实现）。
 3. 消费 Agno 原生步骤事件：`StepStartedEvent`、`StepProgressEvent`、`StepCompletedEvent` 与成员级启停事件进实时日志。
 
 **Workflow 相关问题的归属**（只记录，不自行修复上游）：
 
 - Team `tasks` 模式依赖不刷新是 Agno 3.1.12 的上游缺陷，现以队长指令补丁绕开，等上游修复。
-- `Condition` 的精确相等比较是本项目的求值器选择，不是上游缺陷：Agno 的 `Condition` 支持 CEL 表达式。
+- `Condition` 当前以零依赖的 `equals`/`status`/`contains` 谓词实现；Agno 原生支持 CEL 表达式但需额外安装 `cel-python`。
+- 进程内 Python 扩展步骤暂不纳入：受 OS 沙箱保护的 `command` + 随包脚本已覆盖确定性场景，步骤按 `kind` 分派保留未来增量空间。
 - 步骤级可观测同样不是上游缺陷：Agno 原生提供步骤与成员级事件，本项目尚未消费。
 
 worktree 写隔离、Team 递归语义探索与网关接入见 `docs/memo.md`。

@@ -30,7 +30,8 @@
 ## 委派
 
 - `delegate_task` 统一挂确认暂停，由 `boundary.judge` 按主会话交互偏好与沙箱可用性判定：沙箱可用时 `on-request` / `never` 免弹窗直接派发，`hitl` 或无沙箱降级且处于受限模式下的 `on-request` 触发批确认（概览/详情两档由 `cli.confirm_detail` 控制）。
-- 委派定义（`agent` / `team`）支持可选 `sandbox_mode` 字段：经 `narrow_sandbox_policy` 向父策略单向收窄（Team 的 `sandbox_mode` 继续向下约束成员），任何放宽企图在注册与构造期均直接拒绝。
+- 委派定义（`agent` / `team` / `workflow` 及 `command` 步骤）支持可选 `sandbox_mode` 字段：经 `narrow_sandbox_policy` 向父策略单向收窄（Team 与 Workflow 的 `sandbox_mode` 继续向下约束成员与步骤），任何放宽企图在注册与构造期均直接拒绝。
+- Workflow 确定性步骤与条件增强：支持 `kind: "command"`（`command` 命令行与 `script` 随包脚本直调二选一，装配为 Agno `Step(executor=..., max_retries=0)`，经 `boundary.judge(..., APPROVAL_NEVER)` + OS 沙箱在子进程运行，实时日志记录启停与退出码）；私有随包脚本 `scripts` 临时试跑物化于 `DELEGATIONS_DIR/.staging/<token>/` 并在后台观察结束 `finally` 清理，经 `save_delegation` HITL 审阅弹窗确认后原子落盘为只读 `<entry>.scripts/<wf>/<file>` 并在运行前校验 SHA-256；`Condition` 支持 `equals` / `status`（`succeeded`|`failed`）/ `contains` 三选一谓词。详细规格留存 [`docs/plans/workflow-command-step-spec.md`](../../../docs/plans/workflow-command-step-spec.md)。
 - Agent、Team、Workflow 统一通过 Agno `arun(background=True)` 派发。Agno 独占排队、并发和终态；aaa 从独立 SQLite 观察终态，在所属用户与会话的进程内信箱暂存结果。`delegation.background_max_parallel` 默认 32，重启生效。
 - `wait_agent(timeout_ms)` 只等信箱到达、用户中断或超时；同轮等待与跨轮交付共用一次领取。同步工具入口在独立工作线程等待，Agno 后台事件循环不被该等待阻塞。
 - 子代理固定落入 `APPROVAL_NEVER`（彻底静默·越界硬拒）：`JUDGED_TOOLS` 与外部/扩展工具挂 `_guard` 钩子并去掉确认暂停，调 `boundary.judge(..., approval="never", sandbox_available=...)`——允许的直接执行（命令仍走子级 `SandboxPolicy` 的 OS 沙箱），需拦截的（越界写、危险命令、提权、未声明只读外部工具、无沙箱降级命令）一律直接拒绝并把理由回填主 Agent。

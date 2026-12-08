@@ -2,7 +2,12 @@
 
 import asyncio
 import logging
+import os
 import re
+import shutil
+import signal
+import subprocess
+import sys
 from contextvars import ContextVar
 from functools import wraps
 from inspect import iscoroutinefunction
@@ -14,12 +19,13 @@ from agno.run import RunContext
 from agno.run.cancel import is_cancelled
 from agno.team import Team, TeamMode
 from agno.tools.function import Function
-from agno.workflow import Condition, Parallel, Step, Workflow
+from agno.workflow import Condition, Parallel, Step, StepInput, StepOutput, Workflow
 
 from ..boundary.policy import (
     APPROVAL_NEVER,
     JUDGE_ALLOW,
     JUDGED_TOOLS,
+    MODE_FULL,
     MODE_READ,
     MODE_WRITE,
     SandboxPolicy,
@@ -44,8 +50,14 @@ from ..model.governance import (
     resolve_table,
 )
 from ..model.provider import MODEL_KIND_CHAT
+from ..sandbox import Sandbox, SandboxResult, default_sandbox
 from .delegation_live_log import create_live_transcripts
-from .delegation_registry import DelegationRegistry, encode, validate
+from .delegation_registry import (
+    DelegationRegistry,
+    collect_bundle_scripts,
+    encode,
+    validate,
+)
 
 SAVE_TOOL = "save_delegation"
 DELEGATE_TOOL = "delegate_task"
@@ -172,10 +184,98 @@ def _budgeted_summary(content: str, budget: int, spill: Path):
     return result
 
 
-def _condition(after, expected):
-    def evaluate(step_input):
-        return step_input.get_step_content(after) == expected
-    return evaluate
+def _condition(spec):
+    after = spec["after"]
+    if "equals" in spec:
+        expected = spec["equals"]
+
+        def evaluate_equals(step_input):
+            out = step_input.get_step_output(after)
+            if out is None or out.content is None:
+                return False
+            text = str(out.content)
+            return text == expected or (expected.strip() != "" and text.strip() == expected.strip())
+
+        return evaluate_equals
+
+    if "status" in spec:
+        want_success = spec["status"] == "succeeded"
+
+        def evaluate_status(step_input):
+            out = step_input.get_step_output(after)
+            if out is None:
+                return False
+            return bool(out.success) is want_success
+
+        return evaluate_status
+
+    needle = spec["contains"]
+
+    def evaluate_contains(step_input):
+        out = step_input.get_step_output(after)
+        if out is None or out.content is None:
+            return False
+        return needle in str(out.content)
+
+    return evaluate_contains
+
+
+def _run_direct_subprocess(argv, *, cwd: Path, env: dict[str, str], stdin: bytes, timeout: float) -> SandboxResult:
+    """`danger-full-access` 模式下的受控子进程执行（超时强杀进程组，无沙箱写拦截）。"""
+    kwargs = dict(
+        cwd=str(cwd),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if os.name != "nt":
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(list(argv), **kwargs)
+    except OSError as exc:
+        return SandboxResult(status="failed", reason=str(exc))
+    try:
+        stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
+        return SandboxResult(status="ok", exit_code=proc.returncode, stdout=stdout or b"", stderr=stderr or b"")
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        return SandboxResult(status="failed", reason=f"timeout after {timeout}s")
+
+
+def _resolve_interpreter(script_name: str, explicit: Optional[str]) -> str:
+    chosen = explicit
+    if chosen is None:
+        lowered = script_name.lower()
+        chosen = "python" if lowered.endswith(".py") else "sh"
+    if chosen == "python":
+        return sys.executable
+    if chosen == "bash":
+        return shutil.which("bash") or "/bin/bash"
+    return shutil.which("sh") or "/bin/sh"
+
+
+def _format_command_output(res: SandboxResult, max_bytes: int, tail_lines: int) -> str:
+    stdout = res.stdout.decode("utf-8", "replace")
+    stderr = res.stderr.decode("utf-8", "replace")
+    if res.exit_code == 0:
+        output = stdout if stdout.strip() else stderr
+    else:
+        parts = [part.rstrip() for part in (stdout, stderr) if part.strip()]
+        output = "\n".join(parts) if parts else f"Error: exit code {res.exit_code}"
+    if len(output) > max_bytes:
+        output = output[:max_bytes] + "\n[output truncated]"
+    lines = output.split("\n")
+    if len(lines) > tail_lines:
+        output = "\n".join(lines[-tail_lines:])
+    return output
 
 
 def _step_result(step):
@@ -193,12 +293,14 @@ def _step_result(step):
 def make_delegation_tools(
     registry: DelegationRegistry, catalog, models, default_model, build_tools, settings,
     mode: str = MODE_READ, base=None, background_runner=None,
-    *, parent_policy: SandboxPolicy | None = None, sandbox_available: bool = True,
+    *, parent_policy: SandboxPolicy | None = None, sandbox: Sandbox | None = None,
+    sandbox_available: bool = True,
     governance: Optional[Union[ModelGovernance, Callable[[], ModelGovernance]]] = None,
     secret_default_ref: Optional[ModelRef] = None,
 ):
     effective_base = Path(base).resolve() if base is not None else Path.cwd().resolve()
     effective_parent = parent_policy or sandbox_policy(mode, effective_base)
+    active_sandbox = sandbox if sandbox is not None else default_sandbox()
     effective_secret_default = secret_default_ref or default_model
 
     def current_governance() -> Optional[ModelGovernance]:
@@ -243,44 +345,172 @@ def make_delegation_tools(
 
     names = _functions(build_tools()).keys()
 
-    def check_actor(spec, parent_mode=None):
-        resolve_actor_target(spec)
+    def check_sandbox(child_mode, parent_mode=None):
         enclosing = (
             narrow_sandbox_policy(effective_parent, parent_mode, base=effective_base)
             if parent_mode is not None
             else effective_parent
         )
-        narrow_sandbox_policy(enclosing, spec.get("sandbox_mode"), base=effective_base)
+        narrow_sandbox_policy(enclosing, child_mode, base=effective_base)
+
+    def check_actor(spec, parent_mode=None):
+        resolve_actor_target(spec)
+        check_sandbox(spec.get("sandbox_mode"), parent_mode)
         unknown = set(spec.get("tools", ())) - names
         if unknown:
             raise ValueError(f"委派工具不可用：{', '.join(sorted(unknown))}")
 
-    def prepare(owner, ref, reasons, changed, writer=None):
-        bundle = registry.resolve(owner, ref)
-        public = validate(bundle, registry.public, check_actor)
+    def _make_command_executor(wf_name: str, spec: dict, wf_policy: SandboxPolicy, scripts_dir: Optional[Path],
+                               reasons: list, writer, cancel_id: Optional[str]):
+        label = spec["name"]
+        step_policy = narrow_sandbox_policy(wf_policy, spec.get("sandbox_mode"), base=effective_base)
+        max_shell = int(settings.get("tools.shell_timeout"))
+        step_timeout = float(spec["timeout"]) if "timeout" in spec else float(max_shell)
+        effective_timeout = min(step_timeout, float(max_shell))
+        max_bytes = int(settings.get("tools.shell_output_bytes"))
+        tail_lines = int(settings.get("tools.shell_tail"))
+        stdin_mode = spec.get("stdin", "none")
+        fail_fast = bool(spec.get("fail_fast", False))
 
-        def build(package, name, active_parent):
+        async def run_command_step(step_input: StepInput) -> StepOutput:
+            if cancel_id and is_cancelled(cancel_id):
+                return StepOutput(content="步骤未执行：运行已取消", success=False, error="cancelled", stop=True)
+
+            if "command" in spec:
+                cmd = spec["command"]
+                argv = ["cmd", "/c", cmd] if os.name == "nt" else ["/bin/sh", "-c", cmd]
+                verdict, reason = judge(
+                    "run_shell_command", {"args": argv}, effective_base, step_policy.mode,
+                    approval=APPROVAL_NEVER, sandbox_available=sandbox_available, policy=step_policy,
+                )
+                if verdict != JUDGE_ALLOW:
+                    text = f"command:{label} 未执行（子任务没有审批通道）：{reason}"
+                    reasons.append(text)
+                    if writer:
+                        writer.event("command_denied", f"{label} · {reason[:160]}")
+                    return StepOutput(content=text, success=False, error="denied", stop=True)
+                summary_cmd = cmd
+            else:
+                if step_policy.mode != MODE_FULL and not sandbox_available:
+                    reason = "当前环境无 OS 沙箱（降级模式），子任务禁止执行脚本"
+                    text = f"command:{label} 未执行（子任务没有审批通道）：{reason}"
+                    reasons.append(text)
+                    if writer:
+                        writer.event("command_denied", f"{label} · {reason}")
+                    return StepOutput(content=text, success=False, error="denied", stop=True)
+                if scripts_dir is None:
+                    text = f"command:{label} 执行失败：缺少随包脚本目录"
+                    return StepOutput(content=text, success=False, error="missing_scripts_dir", stop=True)
+                script_name = spec["script"]
+                script_path = scripts_dir / script_name
+                interp = _resolve_interpreter(script_name, spec.get("interpreter"))
+                argv = [interp, str(script_path), *spec.get("args", ())]
+                summary_cmd = f"script:{script_name}"
+
+            step_env = dict(os.environ)
+            step_env["AAA_WORKFLOW_NAME"] = wf_name
+            step_env["AAA_STEP_NAME"] = label
+            if scripts_dir is not None:
+                step_env["AAA_SCRIPTS_DIR"] = str(scripts_dir)
+
+            if stdin_mode == "previous":
+                raw_in = "" if step_input.previous_step_content is None else str(step_input.previous_step_content)
+                stdin_bytes = raw_in.encode("utf-8")
+            elif stdin_mode == "input":
+                raw_in = str(step_input.get_input_as_string() or "")
+                stdin_bytes = raw_in.encode("utf-8")
+            else:
+                stdin_bytes = b""
+
+            if writer:
+                writer.event("command_start", f"{label} · {summary_cmd[:160]}")
+
+            if step_policy.mode == MODE_FULL:
+                res = await asyncio.to_thread(
+                    _run_direct_subprocess, argv,
+                    cwd=effective_base, env=step_env, stdin=stdin_bytes, timeout=effective_timeout,
+                )
+            else:
+                res = await asyncio.to_thread(
+                    active_sandbox.run, argv,
+                    cwd=effective_base, policy=step_policy, env=step_env, stdin=stdin_bytes, timeout=effective_timeout,
+                )
+
+            if res.status == "denied":
+                text = f"command:{label} 被 OS 沙箱拒绝：{res.reason or '禁止越界写入'}"
+                reasons.append(text)
+                if writer:
+                    writer.event("command_denied", f"{label} · {text[:160]}")
+                return StepOutput(content=text, success=False, error="sandbox_denied", stop=True)
+            if res.status in ("unavailable", "failed"):
+                text = f"command:{label} 执行失败：{res.reason or res.status}"
+                if writer:
+                    writer.event("command_failed", f"{label} · {text[:160]}")
+                return StepOutput(content=text, success=False, error=res.reason or res.status, stop=True)
+
+            output = _format_command_output(res, max_bytes, tail_lines)
+            if res.exit_code == 0:
+                if writer:
+                    writer.event("command_ok", f"{label} exit=0")
+                return StepOutput(content=output, success=True)
+            if writer:
+                writer.event("command_failed", f"{label} exit={res.exit_code}")
+            return StepOutput(
+                content=output, success=False, error=f"exit_code={res.exit_code}", stop=fail_fast,
+            )
+
+        return run_command_step
+
+    def prepare(owner, ref, reasons, changed, writer=None, *, cancel_id: Optional[str] = None):
+        bundle, root_saved = registry.resolve_with_source(owner, ref)
+        public = validate(bundle, registry.public, check_actor, check_sandbox=check_sandbox)
+        cleanups: list[Callable[[], None]] = []
+
+        def cleanup_all() -> None:
+            for fn in reversed(cleanups):
+                try:
+                    fn()
+                except Exception:
+                    _logger.exception("清理委派随包脚本临时目录失败")
+
+        def build(package, name, active_parent, saved_entry):
             spec = package["definitions"][name]
             kind = spec["kind"]
 
             def build_ref(ref, next_parent):
                 if ref.startswith("public:"):
                     target = ref.removeprefix("public:")
-                    return build(public[target], target, next_parent)
-                return build(package, ref, next_parent)
-
-            def step(spec):
-                shape = spec["kind"]
-                label = spec["name"]
-                if shape == "parallel":
-                    return Parallel(*(step(child) for child in spec["steps"]), name=label)
-                if shape == "condition":
-                    return Condition(name=label, evaluator=_condition(spec["after"], spec["equals"]),
-                                     steps=[step(child) for child in spec["then"]],
-                                     else_steps=[step(child) for child in spec.get("else", ())])
-                return Step(name=label, **{shape: build_ref(spec["ref"], active_parent)})
+                    return build(public[target], target, next_parent, target)
+                return build(package, ref, next_parent, saved_entry)
 
             if kind == "workflow":
+                wf_policy = narrow_sandbox_policy(active_parent, spec.get("sandbox_mode"), base=effective_base)
+                scripts_dir, cleanup = registry.materialize_scripts(package, name, saved_entry=saved_entry)
+                if cleanup is not None:
+                    cleanups.append(cleanup)
+
+                def step(step_spec):
+                    shape = step_spec["kind"]
+                    label = step_spec["name"]
+                    if shape == "parallel":
+                        return Parallel(*(step(child) for child in step_spec["steps"]), name=label)
+                    if shape == "condition":
+                        return Condition(
+                            name=label,
+                            evaluator=_condition(step_spec),
+                            steps=[step(child) for child in step_spec["then"]],
+                            else_steps=[step(child) for child in step_spec.get("else", ())],
+                        )
+                    if shape == "command":
+                        return Step(
+                            name=label,
+                            executor=_make_command_executor(
+                                name, step_spec, wf_policy, scripts_dir, reasons, writer, cancel_id,
+                            ),
+                            max_retries=0,
+                        )
+                    return Step(name=label, **{shape: build_ref(step_spec["ref"], wf_policy)})
+
                 return Workflow(name=name, steps=[step(item) for item in spec["steps"]], telemetry=False)
             target = resolve_actor_target(spec)
             selection = target.primary
@@ -354,12 +584,17 @@ def make_delegation_tools(
                 return Team(mode=TeamMode(spec["mode"]), members=members, **options)
             return Agent(id=name, fallback_models=child_fallbacks or None, **options)
 
-        return build(bundle, bundle["entry"], effective_parent)
+        try:
+            runnable = build(bundle, bundle["entry"], effective_parent, root_saved)
+        except BaseException:
+            cleanup_all()
+            raise
+        return runnable, (cleanup_all if cleanups else None)
 
     def register_delegation(definition: dict, run_context: RunContext) -> str:
-        """Register an Agent, Team or Workflow bundle {entry, definitions} in this session. Definitions are keyed by name; use public:name for saved dependencies. Prefer table names (fast/default/deep) for model to keep saved definitions portable."""
+        """Register an Agent, Team or Workflow bundle {entry, definitions} in this session. Definitions are keyed by name; use public:name for saved dependencies. Workflow supports deterministic sandboxed command/script steps and private scripts. Prefer table names (fast/default/deep) for model to keep saved definitions portable."""
         try:
-            registry.register(_owner(run_context), definition, check_actor)
+            registry.register(_owner(run_context), definition, check_actor, check_sandbox=check_sandbox)
             return encode({"ref": definition["entry"], "saved": False})
         except (ValueError, OSError, KeyError, TypeError, RecursionError) as exc:
             return encode({"error": str(exc)})
@@ -414,7 +649,7 @@ def make_delegation_tools(
         def submit(index, task, row, writer):
             reasons = []
             changed = set() if mode == MODE_WRITE else None
-            runnable = prepare(owner, task["ref"], reasons, changed, writer)
+            runnable, cleanup = prepare(owner, task["ref"], reasons, changed, writer, cancel_id=parent_id)
             if writer:
                 writer.event("submitted")
 
@@ -431,7 +666,7 @@ def make_delegation_tools(
                     **steps, **_budgeted_summary(content, budget, directory / f"task-{index}.summary.md"),
                 }
 
-            return background_runner.submit(owner, row, runnable, task["input"], finish)
+            return background_runner.submit(owner, row, runnable, task["input"], finish, cleanup=cleanup)
 
         for index, (task, writer) in enumerate(zip(tasks, writers)):
             row = {"batch_id": directory.name, "index": index, "parent_run_id": parent_id,
@@ -484,6 +719,7 @@ def make_delegation_tools(
 
     save = Function.from_callable(save_delegation)
     save.requires_confirmation = True
+    object.__setattr__(save, "save_describer", _describe_save_args)
     delegate_fn = Function.from_callable(delegate_task)
     # 始终挂暂停，交由外层按主会话交互偏好轴与沙箱可用性判定（沙箱可用且静默档零弹窗直放，HITL 或降级态批确认）。
     delegate_fn.requires_confirmation = True
@@ -492,8 +728,73 @@ def make_delegation_tools(
     return [register_delegation, list_delegations, delegate_fn, wait_agent, save]
 
 
+def _iter_command_steps(steps) -> list[dict]:
+    """递归收集 Workflow 步骤树中的全部 command 步骤。"""
+    found: list[dict] = []
+    for step in steps or ():
+        if not isinstance(step, dict):
+            continue
+        kind = step.get("kind")
+        if kind == "command":
+            found.append(step)
+        elif kind == "parallel":
+            found.extend(_iter_command_steps(step.get("steps")))
+        elif kind == "condition":
+            found.extend(_iter_command_steps(step.get("then")))
+            found.extend(_iter_command_steps(step.get("else")))
+    return found
+
+
+def describe_save(definition: dict, detail: bool = False) -> str:
+    """`save_delegation` 的人工审阅摘要：入口、命令步骤与随包脚本正文预览。"""
+    if not isinstance(definition, dict):
+        return "保存委派定义（格式异常，请按 Ctrl-O 查看参数）"
+    entry = str(definition.get("entry") or "?")
+    defs = definition.get("definitions") if isinstance(definition.get("definitions"), dict) else {}
+    entry_spec = defs.get(entry) if isinstance(defs.get(entry), dict) else {}
+    kind = str(entry_spec.get("kind") or "?")
+    lines = [f"保存委派资产：{entry}（{kind}，共 {len(defs)} 个定义）；批准后落盘至 ~/.aaa/data/delegations/"]
+
+    cmd_summaries: list[str] = []
+    for wf_name, spec in defs.items():
+        if not isinstance(spec, dict) or spec.get("kind") != "workflow":
+            continue
+        for step in _iter_command_steps(spec.get("steps")):
+            target = f"script:{step['script']}" if "script" in step else f"command:{step.get('command', '')}"
+            extra = []
+            if step.get("sandbox_mode"):
+                extra.append(f"sandbox={step['sandbox_mode']}")
+            if step.get("fail_fast"):
+                extra.append("fail_fast")
+            suffix = f"（{', '.join(extra)}）" if extra else ""
+            cmd_summaries.append(f"- [{wf_name}.{step.get('name', '?')}] {target[:120]}{suffix}")
+    if cmd_summaries:
+        lines.append("确定性命令/脚本步骤：")
+        lines.extend(cmd_summaries)
+
+    scripts_map = collect_bundle_scripts(definition)
+    if scripts_map:
+        max_preview = 24 if detail else 8
+        lines.append("随包脚本（落盘为只读文件，运行期校验防篡改；按 Ctrl-O 可查看完整定义）：")
+        for wf_name, wf_scripts in scripts_map.items():
+            for filename, content in wf_scripts.items():
+                body_lines = content.splitlines()
+                size = len(content.encode("utf-8"))
+                lines.append(f"- {wf_name}/{filename}（{len(body_lines)} 行，{size} 字节）：")
+                for raw_line in body_lines[:max_preview]:
+                    lines.append(f"    {raw_line[:120]}")
+                if len(body_lines) > max_preview:
+                    lines.append(f"    … 其余 {len(body_lines) - max_preview} 行（按 Ctrl-O 查看全文）")
+    return "\n".join(lines)
+
+
+def _describe_save_args(args, detail: bool = False) -> str:
+    definition = (args or {}).get("definition") if isinstance(args, dict) else None
+    return describe_save(definition, detail=detail)
+
+
 def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) -> str:
-    """委派确认概览：入口名、任务数、声明的工具名与每任务输入的有限摘录。"""
+    """委派确认概览：入口名、任务数、声明的工具名、命令步骤与每任务输入的有限摘录。"""
     owner = batch_owner.get()
     limit = 240 if detail else 80
     lines = [f"共 {len(tasks)} 个子任务；批准后本批子代理按主会话的拦截规则执行，需要拦截的动作直接拒绝"]
@@ -501,17 +802,30 @@ def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) ->
         item = item if isinstance(item, dict) else {}
         ref = str(item.get("ref") or "?")
         text = str(item.get("input") or "")
-        entry, tools = ref, []
+        entry, tools, commands = ref, [], []
         if owner is not None:
             try:
                 bundle = registry.resolve(owner, ref)
-                entry = getattr(bundle, "entry", ref) or ref
+                entry = bundle.get("entry", ref) if isinstance(bundle, dict) else getattr(bundle, "entry", ref) or ref
                 defs = bundle.get("definitions") or {} if hasattr(bundle, "get") else {}
                 for spec in defs.values():
+                    if not isinstance(spec, dict):
+                        continue
                     tools.extend(spec.get("tools") or ())
+                    if spec.get("kind") == "workflow":
+                        for cmd_step in _iter_command_steps(spec.get("steps")):
+                            if "script" in cmd_step:
+                                commands.append(f"script:{cmd_step['script']}")
+                            elif "command" in cmd_step:
+                                commands.append(f"cmd:{str(cmd_step['command'])[:40]}")
             except Exception:
                 pass
-        declared = "、".join(sorted(set(tools))) or "无工具声明"
+        declared_parts = []
+        if tools:
+            declared_parts.append("、".join(sorted(set(tools))))
+        if commands:
+            declared_parts.append("命令步骤：" + "、".join(commands[:6]) + ("…" if len(commands) > 6 else ""))
+        declared = "；".join(declared_parts) or "无工具声明"
         ellipsis = "…" if len(text) > limit else ""
         lines.append(f"- {entry}：{declared}；输入：{text[:limit]}{ellipsis}")
     return "\n".join(lines)

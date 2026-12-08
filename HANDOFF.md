@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-12-07
+- 更新日期：2026-12-09
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
@@ -144,6 +144,22 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### Workflow 确定性命令与随包脚本步骤 + Condition 增强 & 用户级技能路径可控（2026-12-09）
+
+- 日期与环境：2026-12-09，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型、隔离临时目录与真实 macOS Seatbelt 沙箱，不联网。
+- 命令或人工步骤：
+  1. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest test_project_extensions test_cli_settings test_units.PluginsTest test_model_governance`
+  2. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest test_delegation`
+  3. `uvx --offline ruff check src tests scripts`
+  4. `./tests/run.sh`
+- 预期依据：`docs/plans/workflow-command-step-spec.md`、`docs/delegation-design.md`、`src/aaa/config/DESIGN.md` 与 `docs/extending/skills.md`。
+- 结果：
+  - 用户级技能路径可控：`skills.user_enabled` / `skills.user_dirs` 校验、多目录先写优先、停用用户级保留内置技能、`create_skill` 联动拒绝/写首目录与 `/config`/`/skills` 展示全部通过（69/69）。
+  - Workflow 确定性步骤与 `Condition` 增强：`test_delegation` 24/24 通过，覆盖 `command`/`script`/`scripts`/`Condition(status|contains|equals)` 静态校验、失败仅执行 1 次（`max_retries=0`）并经 `stdin="previous"` 透传失败日志、`fail_fast`、临时 `.staging` 自动清理、`save_delegation` HITL 描述器预览与只读落盘、SHA-256 防篡改、危险命令与无沙箱降级硬拒、以及真机 macOS Seatbelt 拦截 `read-only` 与 `.git` 写入。
+  - `ruff check src tests scripts`：`All checks passed!`；全量 `./tests/run.sh` **822 项全通过（skip 1，0 失败）**。
+- 证据位置：`src/aaa/config/{paths,settings}.py`、`src/aaa/plugins.py`、`src/aaa/cli/{state,settings_view,run}.py`、`src/aaa/cli/commands/extensions.py`、`src/aaa/runtime/{delegation_registry,delegation,delegation_background,agent}.py`、`src/aaa/builtin_skills/create-workflow/SKILL.md`、`tests/test_project_extensions.py`、`tests/test_delegation.py`、`docs/plans/workflow-command-step-spec.md`。
+- 未覆盖风险：Linux `bwrap` 与 Windows 真机下的 `command`/随包脚本路径、以及真实 LLM 渠道交互式走查 `create-workflow` → `save_delegation` 弹窗与 `/config skills.user_enabled` 重启自测尚未实跑。
 
 ### v0.1.0 发版前准备与非交互 JSON 日志修复（2026-12-07，发版暂缓待 owner 指示）
 

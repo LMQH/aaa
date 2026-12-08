@@ -41,6 +41,7 @@ from ..runtime.delegation import (
     SAVE_TOOL,
     WAIT_TOOL,
     batch_owner,
+    describe_save,
     parent_run_id,
     save_approvals,
 )
@@ -110,7 +111,9 @@ def tool_summary(name: str, args) -> str:
     if name == WAIT_TOOL:
         return f"{name} {_first_str(args, 'mode', 'timeout_ms')}".rstrip()
     if name == SAVE_TOOL:
-        return f"{name} {_first_str(args, 'name', 'path')}".rstrip()
+        definition = args.get("definition")
+        entry = definition.get("entry") if isinstance(definition, dict) else ""
+        return f"{name} {entry or _first_str(args, 'name', 'path')}".rstrip()
     if name == "web_search":
         return f"{name} {_first_str(args, 'query')}".rstrip()
     if name.startswith("todo_"):
@@ -896,7 +899,15 @@ def approve_requirements(
             continue
         if name == SAVE_TOOL:
             grants = save_approvals.get()
-            if grants is not None and approval != APPROVAL_NEVER and emitter.ask_approval(name, args):
+            definition = args.get("definition") if isinstance(args, dict) else None
+            description = describe_save(definition, detail=confirm_detail) if isinstance(definition, dict) else None
+            if (
+                grants is not None
+                and approval != APPROVAL_NEVER
+                and emitter.ask_approval(
+                    name, args, description=description, allow_always=False, mandatory=True,
+                )
+            ):
                 if settle(True):
                     grants[key] = grants.get(key, 0) + 1
             else:

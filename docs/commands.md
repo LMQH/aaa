@@ -60,7 +60,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ### 委派
 
-让主 Agent 创建并试跑 Agent、Team 或 Workflow 即可使用委派。任务统一后台执行；主 Agent 如果本轮用得上结果，可以调用 `wait_agent`，否则结果回来会在会话空闲后交还。等待超时不取消任务。非交互模式会处理本次未领取的委派结果再退出。定义默认临时，经你确认保存后新会话可复用；需要审批的子任务动作直接拒绝，不弹出子任务审批。
+让主 Agent 创建并试跑 Agent、Team 或 Workflow 即可使用委派。Workflow 除编排 Agent、Team 与子 Workflow 外，支持受 OS 沙箱与危险命令守卫约束的确定性 `command` 步骤（shell 命令或私有随包脚本 `scripts`）及按成功/失败、包含、相等分流的 `condition`。任务统一后台执行；主 Agent 如果本轮用得上结果，可以调用 `wait_agent`，否则结果回来会在会话空闲后交还。等待超时不取消任务。非交互模式会处理本次未领取的委派结果再退出。定义默认临时，经你人工审阅确认（含随包脚本预览）保存后新会话可复用；需要审批的子任务动作直接拒绝，不弹出子任务审批。
 
 ## 命令一览
 
@@ -93,7 +93,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/image <路径>` | 发送本地图片；支持的终端（iTerm2/WezTerm/kitty/Ghostty）里同时内联预览，其余终端打一行占位 |
 | `/plugin [名称]` | 无参打开分组勾选列表，`Space` 连续启停技能包、MCP 插件与协作模式，`Enter`/`Esc` 完成（重启生效）；带名称直接切换，同名时先匹配插件 |
 | `/mcp` | 管理 MCP 插件：裸命令或 `list` 列表；`add <名> <命令>`（或 `add <名> --url <地址>`）写用户级声明、`remove <名>` 删除（仅用户级，需确认）、`test [名]` 当场测连通性；add/remove/test 裸命令走菜单或输入。add/remove 重启生效 |
-| `/skills` | 列出发现的技能，带来源与所属技能包 |
+| `/skills` | 列出发现的技能（带来源、所属技能包与当前用户级目录/开关状态；用户级发现可在 `/config` 调整 `skills.user_enabled` 与 `skills.user_dirs`） |
 | `/new` | 新建会话（旧会话仍可从 `/session` 找回） |
 | `/exit` | 退出；空输入处 Ctrl-D 等价 |
 

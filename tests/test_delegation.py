@@ -663,3 +663,296 @@ class DelegationTest(unittest.TestCase):
             self.assertEqual(run_once(state, "price please", "json"), 0)
         records = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual([row["content"] for row in records if row["type"] == "result"], ["partial quote"])
+
+
+class WorkflowCommandStepTest(unittest.TestCase):
+    """Workflow 确定性 command / 随包脚本步骤、Condition 谓词增强与 HITL 审阅回归。"""
+
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.db = SqliteDb(db_file=str(self.root / "main.db"))
+        self.addCleanup(self.db.db_engine.dispose)
+        self.registry = DelegationRegistry(self.root / "saved")
+        self.settings = Settings({"delegation.summary_max_chars": 600, "delegation.wait_min_ms": 10})
+        self.background = BackgroundDelegation(self.settings, self.root / "delegations.db")
+        self.addCleanup(lambda: self.background.dispose())
+        self.logs = self.root / "logs"
+        patcher = mock.patch.object(delegation_mod, "LOGS_ROOT", self.logs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_main(self, main, session="first", emitter=None, **kwargs):
+        return DelegationTest.run_main(self, main, session=session, emitter=emitter, **kwargs)
+
+    def main(self, script, models, mode="workspace-write", registry=None, *, sandbox_available=True, sandbox=None):
+        refs = [ModelRef("offline", name) for name in models]
+        catalog = SimpleNamespace(build=lambda _, name: models[name](), resolve=lambda name, pool: next(
+            (Resolved(ref) for ref in pool if name in (ref.model_id, ref.display)), None))
+        return Agent(
+            model=FakeModel([*script, text("parent done")]), db=self.db, telemetry=False,
+            tools=make_delegation_tools(
+                registry or self.registry, catalog, refs, refs[0],
+                lambda changed=None, vision=None, child_policy=None: tools_for_policy(
+                    child_policy or sandbox_policy(mode, self.root),
+                    self.settings, cwd=self.root, changed=changed, vision=vision,
+                ),
+                self.settings,
+                mode=mode, base=self.root, background_runner=self.background,
+                sandbox=sandbox, sandbox_available=sandbox_available,
+            ),
+        )
+
+    def test_schema_validation_for_command_scripts_and_conditions(self):
+        # 1. command 与 script 互斥；args 仅允许配 script；未声明脚本拒绝。
+        bad_cases = [
+            bundle("wf1", {"kind": "workflow", "steps": [{"kind": "command", "name": "s1"}]}),
+            bundle("wf2", {"kind": "workflow", "scripts": {"a.py": "print(1)"}, "steps": [
+                {"kind": "command", "name": "s1", "command": "echo hi", "script": "a.py"},
+            ]}),
+            bundle("wf3", {"kind": "workflow", "steps": [
+                {"kind": "command", "name": "s1", "command": "echo hi", "args": ["--x"]},
+            ]}),
+            bundle("wf4", {"kind": "workflow", "steps": [
+                {"kind": "command", "name": "s1", "script": "missing.py"},
+            ]}),
+            bundle("wf5", {"kind": "workflow", "scripts": {"../escape.py": "print(1)"}, "steps": [
+                {"kind": "command", "name": "s1", "script": "../escape.py"},
+            ]}),
+            bundle("wf6", {"kind": "workflow", "scripts": {"Run.py": "print(1)", "run.py": "print(2)"}, "steps": [
+                {"kind": "command", "name": "s1", "script": "run.py"},
+            ]}),
+            bundle("wf7", {"kind": "workflow", "steps": [
+                {"kind": "command", "name": "c1", "command": "echo ok"},
+                {"kind": "condition", "name": "g1", "after": "c1", "status": "failed", "equals": "x", "then": [
+                    {"kind": "command", "name": "c2", "command": "echo fix"},
+                ]},
+            ]}),
+            bundle("wf8", {"kind": "workflow", "steps": [
+                {"kind": "command", "name": "c1", "command": "echo ok"},
+                {"kind": "condition", "name": "g1", "after": "c1", "status": "unknown", "then": [
+                    {"kind": "command", "name": "c2", "command": "echo fix"},
+                ]},
+            ]}),
+            # 试图从 read-only 主会话放宽到 workspace-write 必须被拒绝。
+            bundle("wf9", {"kind": "workflow", "sandbox_mode": "workspace-write", "steps": [
+                {"kind": "command", "name": "c1", "command": "echo ok"},
+            ]}),
+        ]
+        models = {"worker": lambda: FakeModel([text("unused")])}
+        for spec in bad_cases:
+            out = self.run_main(self.main([register(spec)], models, mode="read-only"))
+            self.assertIn("error", out[0], f"预期拒绝：{spec['entry']}，实际：{out[0]}")
+
+    def test_command_failure_runs_once_and_triggers_condition_status_and_contains(self):
+        import sys
+
+        counter_file = self.root / "count.txt"
+        marker_file = self.root / "fixed.txt"
+        py = sys.executable
+        check_cmd = (
+            f'"{py}" -c "from pathlib import Path; import sys; '
+            f'c = Path({str(counter_file)!r}); '
+            f'c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1)); '
+            f'print(\'FAILED test_login: expected 200\'); sys.exit(1)"'
+        )
+        fix_cmd = (
+            f'"{py}" -c "import sys; from pathlib import Path; '
+            f'data = sys.stdin.read(); '
+            f'Path({str(marker_file)!r}).write_text(data); '
+            f'print(\'FIXED_OK\')"'
+        )
+        spec = bundle("test_fix", {
+            "kind": "workflow",
+            "steps": [
+                {"kind": "command", "name": "initial_test", "command": check_cmd},
+                {
+                    "kind": "condition", "name": "on_fail", "after": "initial_test", "status": "failed",
+                    "then": [
+                        {"kind": "command", "name": "repair", "command": fix_cmd, "stdin": "previous"},
+                        {
+                            "kind": "condition", "name": "verify_contains", "after": "repair", "contains": "FIXED_OK",
+                            "then": [
+                                {"kind": "command", "name": "final_msg", "command": "echo ALL_GREEN"},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        })
+        models = {"worker": lambda: FakeModel([text("unused")])}
+        out = self.run_main(self.main([register(spec), delegate("test_fix")], models, mode="workspace-write"))
+        self.assertEqual(out[0], {"ref": "test_fix", "saved": False})
+        task = out[1]["tasks"][0]
+        self.assertEqual(task["status"], "completed", task)
+        self.assertIn("ALL_GREEN", task["content"])
+        # max_retries=0：失败命令只执行 1 次，不触发 Agno 默认重试。
+        self.assertEqual(counter_file.read_text(encoding="utf-8"), "1")
+        # repair 通过 stdin="previous" 完整收到 initial_test 的失败日志。
+        self.assertIn("FAILED test_login: expected 200", marker_file.read_text(encoding="utf-8"))
+
+    def test_fail_fast_stops_workflow_immediately(self):
+        spec = bundle("fast_stop", {
+            "kind": "workflow",
+            "steps": [
+                {"kind": "command", "name": "boom", "command": "echo broken && exit 2", "fail_fast": True},
+                {"kind": "command", "name": "never_runs", "command": "echo SHOULD_NOT_RUN"},
+            ],
+        })
+        models = {"worker": lambda: FakeModel([text("unused")])}
+        out = self.run_main(self.main([register(spec), delegate("fast_stop")], models, mode="workspace-write"))
+        task = out[1]["tasks"][0]
+        self.assertNotIn("SHOULD_NOT_RUN", task["content"])
+        self.assertEqual([s["name"] for s in task["steps"]], ["boom"])
+        self.assertFalse(task["steps"][0]["success"])
+
+    def test_bundled_scripts_temp_staging_cleanup_hitl_save_and_tamper_detection(self):
+        import os
+
+        script_code = (
+            "import sys\n"
+            "data = sys.stdin.read().strip()\n"
+            "tag = sys.argv[1] if len(sys.argv) > 1 else 'none'\n"
+            "print(f'{tag}:{data.upper()}')\n"
+        )
+        spec = bundle("scripted_wf", {
+            "kind": "workflow",
+            "description": "使用私有脚本转换输入",
+            "scripts": {"upper.py": script_code},
+            "steps": [
+                {"kind": "command", "name": "run_py", "script": "upper.py", "args": ["TAG"], "stdin": "input"},
+            ],
+        })
+        models = {"worker": lambda: FakeModel([text("unused")])}
+
+        # 1. 临时注册并试跑：运行成功，且临时 .staging 目录在结束后自动清理。
+        out = self.run_main(self.main([register(spec), delegate("scripted_wf")], models, mode="workspace-write"))
+        task = out[1]["tasks"][0]
+        self.assertEqual(task["status"], "completed", task)
+        self.assertIn("TAG:WORK ON THE DELEGATED SUBTASK", task["content"])
+        staging_root = self.registry.path / ".staging"
+        if staging_root.exists():
+            self.assertEqual(list(staging_root.iterdir()), [], "临时脚本目录应在运行结束后清理")
+
+        # 2. HITL 保存确认：确认弹窗必须收到包含命令步骤与脚本正文预览的 description，且不允许 allow_always。
+        emitter = Emitter(True)
+        save_call = tool_call("save_delegation", {"definition": spec})
+        out2 = self.run_main(
+            self.main([save_call], models, mode="workspace-write"),
+            session="first", emitter=emitter,
+        )
+        self.assertEqual(out2[0], {"ref": "scripted_wf", "saved": True})
+        self.assertEqual(len(emitter.shown), 1)
+        tool_name, desc, allow_always = emitter.shown[0]
+        self.assertEqual(tool_name, "save_delegation")
+        self.assertFalse(allow_always)
+        self.assertIn("scripted_wf", desc)
+        self.assertIn("upper.py", desc)
+        self.assertIn("data.upper()", desc)
+
+        saved_script = self.registry.scripts_dir("scripted_wf") / "scripted_wf" / "upper.py"
+        self.assertTrue(saved_script.is_file())
+        self.assertEqual(saved_script.read_text(encoding="utf-8"), script_code)
+
+        # 3. 跨新会话复用已保存的随包脚本 Workflow。
+        out3 = self.run_main(
+            self.main([delegate("scripted_wf")], models, mode="workspace-write"),
+            session="second",
+        )
+        self.assertIn("TAG:WORK ON THE DELEGATED SUBTASK", out3[0]["tasks"][0]["content"])
+
+        # 4. 磁盘脚本被外部篡改：SHA-256 校验失败，显式拒绝执行。
+        os.chmod(saved_script, 0o600)
+        saved_script.write_text("print('TAMPERED')\n", encoding="utf-8")
+        out4 = self.run_main(
+            self.main([delegate("scripted_wf")], models, mode="workspace-write"),
+            session="third",
+        )
+        self.assertEqual(out4[0]["tasks"][0]["status"], "error")
+        self.assertIn("校验失败", out4[0]["tasks"][0]["reason"])
+
+    def test_dangerous_command_and_no_sandbox_degradation_are_hard_denied(self):
+        # 危险命令被 boundary.judge 在执行前拦截并记录 refusals。
+        danger_spec = bundle("danger_wf", {
+            "kind": "workflow",
+            "steps": [{"kind": "command", "name": "bad", "command": "rm -rf /tmp/nonexistent_aaa_test"}],
+        })
+        models = {"worker": lambda: FakeModel([text("unused")])}
+        out = self.run_main(self.main([register(danger_spec), delegate("danger_wf")], models, mode="workspace-write"))
+        task = out[1]["tasks"][0]
+        self.assertTrue(task["refusals"], task)
+        self.assertIn("强制删除", task["refusals"][0])
+
+        # 无沙箱降级环境在受限模式下硬拒 script 步骤。
+        script_spec = bundle("nosb_wf", {
+            "kind": "workflow",
+            "scripts": {"ok.py": "print('hi')\n"},
+            "steps": [{"kind": "command", "name": "s1", "script": "ok.py"}],
+        })
+        out2 = self.run_main(
+            self.main([register(script_spec), delegate("nosb_wf")], models,
+                      mode="workspace-write", sandbox_available=False),
+        )
+        task2 = out2[1]["tasks"][0]
+        self.assertTrue(task2["refusals"], task2)
+        self.assertIn("无 OS 沙箱", task2["refusals"][0])
+
+    def test_describe_batch_shows_command_and_script_steps(self):
+        from aaa.runtime.delegation import batch_owner, describe_batch
+
+        spec = bundle("cmd_only", {
+            "kind": "workflow",
+            "scripts": {"run.py": "print(1)\n"},
+            "steps": [
+                {"kind": "command", "name": "s1", "command": "pytest -q"},
+                {"kind": "command", "name": "s2", "script": "run.py"},
+            ],
+        })
+        self.registry.register(("user", "s"), spec, lambda *_: None)
+        token = batch_owner.set(("user", "s"))
+        try:
+            summary = describe_batch(self.registry, [{"ref": "cmd_only", "input": "run checks"}])
+        finally:
+            batch_owner.reset(token)
+        self.assertIn("cmd:pytest -q", summary)
+        self.assertIn("script:run.py", summary)
+
+    def test_real_seatbelt_blocks_write_in_readonly_and_protected_git(self):
+        import sys
+
+        if sys.platform != "darwin":
+            self.skipTest("仅在 macOS Seatbelt 上验证内核写隔离")
+        from aaa.sandbox import default_sandbox
+
+        sb = default_sandbox()
+        if not sb.probe().available:
+            self.skipTest("当前环境 Seatbelt 不可用")
+
+        (self.root / ".git").mkdir()
+        git_target = self.root / ".git" / "pwned.txt"
+        ro_target = self.root / "ro_blocked.txt"
+
+        # read-only 下尝试写工作区文件被 Seatbelt 硬拦。
+        ro_spec = bundle("ro_write", {
+            "kind": "workflow",
+            "steps": [{"kind": "command", "name": "w", "command": f'echo x > "{ro_target}"'}],
+        })
+        models = {"worker": lambda: FakeModel([text("unused")])}
+        out_ro = self.run_main(
+            self.main([register(ro_spec), delegate("ro_write")], models, mode="read-only", sandbox=sb),
+        )
+        self.assertFalse(ro_target.exists())
+        self.assertTrue(out_ro[1]["tasks"][0]["refusals"], out_ro[1]["tasks"][0])
+
+        # workspace-write 下尝试写 .git 受保护目录被 Seatbelt 硬拦。
+        git_spec = bundle("git_write", {
+            "kind": "workflow",
+            "steps": [{"kind": "command", "name": "w", "command": f'echo x > "{git_target}"'}],
+        })
+        out_git = self.run_main(
+            self.main([register(git_spec), delegate("git_write")], models, mode="workspace-write", sandbox=sb),
+        )
+        self.assertFalse(git_target.exists())
+        self.assertTrue(out_git[1]["tasks"][0]["refusals"], out_git[1]["tasks"][0])
+

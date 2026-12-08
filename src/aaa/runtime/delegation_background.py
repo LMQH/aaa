@@ -104,26 +104,45 @@ class BackgroundDelegation:
         if self.notify is not None:
             self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
 
-    def submit(self, owner, metadata, runnable, text, finish):
+    def submit(self, owner, metadata, runnable, text, finish, *, cleanup=None):
         """Called by the existing synchronous foreground worker; wait for the native receipt only."""
         return Context().run(
             asyncio.run_coroutine_threadsafe,
-            self._submit(owner, metadata, runnable, text, finish), self.loop,
+            self._submit(owner, metadata, runnable, text, finish, cleanup=cleanup), self.loop,
         ).result()
 
-    async def _submit(self, owner, metadata, runnable, text, finish):
+    @staticmethod
+    def _run_cleanup(cleanup) -> None:
+        if cleanup is None:
+            return
+        try:
+            cleanup()
+        except Exception:
+            logger.exception("清理委派临时资源失败")
+
+    async def _submit(self, owner, metadata, runnable, text, finish, *, cleanup=None):
         if self._closed:
+            self._run_cleanup(cleanup)
             raise RuntimeError("后台委派已关闭")
-        runnable.db = self._database()
-        receipt = await runnable.arun(
-            text, background=True, stream=False, session_id=uuid4().hex,
-            user_id=_user_key(owner), metadata=metadata,
-        )
+        try:
+            runnable.db = self._database()
+            receipt = await runnable.arun(
+                text, background=True, stream=False, session_id=uuid4().hex,
+                user_id=_user_key(owner), metadata=metadata,
+            )
+        except BaseException:
+            self._run_cleanup(cleanup)
+            raise
         run_id = receipt.run_id
         if self._closed:
-            await self._request_cancel(runnable, run_id)
+            try:
+                await self._request_cancel(runnable, run_id)
+            finally:
+                self._run_cleanup(cleanup)
         else:
-            task = self.loop.create_task(self._observe(owner, runnable, run_id, metadata, finish))
+            task = self.loop.create_task(
+                self._observe(owner, runnable, run_id, metadata, finish, cleanup=cleanup)
+            )
             self._watchers[run_id] = (owner, runnable, task)
         return run_id
 
@@ -134,7 +153,7 @@ class BackgroundDelegation:
         except Exception:
             logger.exception("请求取消后台委派失败：%s", run_id)
 
-    async def _observe(self, owner, runnable, run_id, metadata, finish):
+    async def _observe(self, owner, runnable, run_id, metadata, finish, *, cleanup=None):
         timeout = float(self.settings.get("delegation.timeout"))
         started = None
         timed_out = False
@@ -168,6 +187,7 @@ class BackgroundDelegation:
             self._deliver(owner, {**metadata, "status": "unavailable", "run_id": run_id})
         finally:
             self._watchers.pop(run_id, None)
+            self._run_cleanup(cleanup)
 
     def cancel_owner(self, owner=None):
         for run_id, (current, runnable, watcher) in tuple(self._watchers.items()):

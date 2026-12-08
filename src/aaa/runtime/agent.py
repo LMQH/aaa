@@ -334,6 +334,7 @@ def build_agent(
             settings, mode=mode, base=base,
             background_runner=background_delegation,
             parent_policy=policy,
+            sandbox=active_sandbox,
             sandbox_available=sandbox_ok,
             governance=governance,
             secret_default_ref=secret_default_ref,
