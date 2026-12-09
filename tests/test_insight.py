@@ -60,9 +60,11 @@ def _fake_state(*, memory=None, runs=None, window=None, delegation=None, collabo
     )
 
 
-def _patched_collect(state, tools_count=None, builtin_tools=None, instructions_mock=None):
+def _patched_collect(state, tools_count=None, builtin_tools=None, instructions_mock=None, text_count=None):
     """把采集依赖替换成确定性假实现，返回 Insight。"""
     def counter(text, model_id):
+        if text_count is not None:
+            return text_count(text, model_id)
         return tokens_mod.CountResult(max(0, len(text) // 4), False)
 
     def schemas(payloads, model_id):
@@ -240,6 +242,53 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(captured["collaboration_prompt"], "计划模式指令")
         by = {seg.en_name: seg for seg in data.segments}
         self.assertIn("协作模式 (plan)", by["Base Prompt"].source)
+
+    def test_base_prompt_resolves_external_memory_callable(self) -> None:
+        render_calls: list = []
+
+        def render(run_context):
+            render_calls.append(run_context)
+            return "系统提示（静态正文）"
+
+        # 模拟外置记忆：instructions(base) 返回每轮渲染闭包而非字符串。
+        host = SimpleNamespace(
+            engine_id="miniviking",
+            instructions=lambda text: render,
+            tool_specs=lambda: [],
+            prompt_block=lambda: "记忆说明",
+        )
+        state = _fake_state(memory=host)
+
+        def fake_sys(*args, **kwargs):
+            return render
+
+        with mock.patch.object(collect_mod, "MemoryHost", SimpleNamespace):
+            data = _patched_collect(state, instructions_mock=fake_sys)
+
+        base = {seg.en_name: seg for seg in data.segments}["Base Prompt"]
+        self.assertEqual(base.count.tokens, len("系统提示（静态正文）") // 4)
+        self.assertEqual(base.note, "召回块未计入")
+        # 只以空上下文渲染一次，不触发任何按轮召回。
+        self.assertEqual(render_calls, [None])
+
+    def test_segment_count_failure_degrades_without_aborting(self) -> None:
+        calls = {"n": 0}
+
+        def flaky(text, model_id):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("分词器崩溃")
+            return tokens_mod.CountResult(len(text) // 4, False)
+
+        data = _patched_collect(_fake_state(window=128_000), text_count=flaky)
+        by = {seg.en_name: seg for seg in data.segments}
+        # 第一段（基础提示词）计数失败：降级为 0 并记入告警，整体不中断。
+        self.assertEqual(by["Base Prompt"].count.tokens, 0)
+        self.assertTrue(any("基础提示词" in w for w in data.warnings))
+        # 其余段正常计数。
+        self.assertGreater(by["User Messages"].count.tokens, 0)
+        self.assertGreater(by["Answers"].count.tokens, 0)
+        self.assertEqual(calls["n"], 8)
 
 
 class CommandTest(unittest.TestCase):

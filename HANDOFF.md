@@ -159,6 +159,18 @@
 - 证据位置：`src/aaa/cli/update.py`、`src/aaa/cli/args.py`、`src/aaa/cli/app.py`、`tests/test_cli_update.py`。
 - 未覆盖风险：install.sh 重跑路径未真机端到端执行（会真实改装本机副本，仅以隔离 uv 实测佐证来源分派的必要性）；Windows receipt=URL 的提示分支未真机验证；`uv` 不在 PATH 时的安装脚本自举路径未触发。
 
+### `/insight` 外置记忆闭包崩溃修复与单段降级（2026-12-10）
+
+- 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线单测。
+- 命令或人工步骤：
+  1. `PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest tests.test_insight -v`
+  2. `uvx --offline ruff check src tests scripts`
+  3. `./tests/run.sh`
+- 预期依据：`src/aaa/insight/DESIGN.md` 分段口径（基础提示词行）。
+- 结果：线上故障为外置记忆开启时 `/insight` 报 `'function' object has no attribute 'encode'`——`MemoryHost.instructions` 返回每轮渲染闭包，采集侧按字符串 `.encode` 崩溃（traceback 见 `~/.aaa/logs/aaa.log` 2026-12-10 02:16/02:17）。修复后：闭包以空上下文取静态正文并注明「召回块未计入」；`count_segment` 单段失败降级为 0 并记脚注告警，兑现「任何一段失败只影响该段」注释承诺。`test_insight` 13/13（含新增外置闭包渲染、单段降级 2 例）；`ruff` 0 告警；全量 `./tests/run.sh` **834 项通过（skip 1，0 失败）**。
+- 证据位置：`src/aaa/insight/collect.py`、`tests/test_insight.py`、`src/aaa/insight/DESIGN.md`。
+- 未覆盖风险：本机安装的 aaa 为 uv tool wheel（故障发生在已装副本），修复需重装后才在实体终端生效；真实外置记忆引擎（miniviking）开启状态的交互式 `/insight` 走查未实跑。
+
 ### CLI 体验修复与会话控制（#3 面板残留、#4 列表截断、#6 切会话清屏、#7 命令排序、双补全浮层去重、`/plan` 图标、`/q`/`/q!`/`/exit!`/`/restart`，2026-12-09）
 
 - 日期与环境：2026-12-09，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线单测、真实 PTY 与实体终端自测。

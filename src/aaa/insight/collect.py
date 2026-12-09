@@ -305,6 +305,12 @@ def collect(state: Any) -> Insight:
         collaboration_mode=collab_mode,
         collaboration_prompt=collab_prompt,
     )
+    base_note = ""
+    if callable(instructions):
+        # 外置记忆把 instructions 传成每轮渲染闭包（召回块按轮注入 Agno）；
+        # 静态估算用空上下文取正文，召回块每轮变化无法静态计数，构成列注明。
+        instructions = instructions(None)
+        base_note = "召回块未计入"
     blocks_text = extension_prompt_blocks(
         getattr(state, "extension_registry", None), state.mode,
         cap=project_max_chars,
@@ -405,34 +411,43 @@ def collect(state: Any) -> Insight:
     else:
         skill_source = "未加载技能"
 
+    def count_segment(label: str, count, *args) -> CountResult:
+        """单段计数失败只影响该段（降级为 0 并记入脚注），不阻断整体。"""
+        try:
+            return count(*args)
+        except Exception as exc:
+            warnings.append(f"{label}估算失败（{type(exc).__name__}），该段按 0 计")
+            return CountResult(0, False)
+
     segments = [
         Segment("fixed", "基础提示词", "Base Prompt",
-                count_text(instructions, state.model_id), base_source),
+                count_segment("基础提示词", count_text, instructions, state.model_id),
+                base_source, note=base_note),
         Segment("fixed", "内置工具", "Built-in Tools",
-                count_tool_schemas(builtin_payloads, state.model_id),
+                count_segment("内置工具", count_tool_schemas, builtin_payloads, state.model_id),
                 _describe_builtin_tools(builtin_payloads, memory_tools)),
         Segment("fixed", "自定义工具", "Custom Tools",
-                count_tool_schemas(custom_payloads, state.model_id),
+                count_segment("自定义工具", count_tool_schemas, custom_payloads, state.model_id),
                 _describe_custom_tools(custom_payloads)),
         Segment("fixed", "技能索引", "Skill Injections",
-                count_text(skill_text, state.model_id), skill_source),
+                count_segment("技能索引", count_text, skill_text, state.model_id), skill_source),
         Segment("history", "注入上下文", "Injected Context",
-                count_text(summary_text, state.model_id),
+                count_segment("注入上下文", count_text, summary_text, state.model_id),
                 f"{summary_count} 条压缩摘要" if summary_count else "未触发压缩"),
         Segment("history", "用户消息", "User Messages",
-                count_text(user_text, state.model_id),
+                count_segment("用户消息", count_text, user_text, state.model_id),
                 f"{user_count} 条输入" if user_count else "无"),
         Segment("history", "工具调用", "Tool Calls",
-                count_text(calls_text, state.model_id),
+                count_segment("工具调用", count_text, calls_text, state.model_id),
                 f"{call_count} 次调用" if call_count else "无"),
         Segment("history", "工具结果", "Tool Results",
-                count_text(results_text, state.model_id),
+                count_segment("工具结果", count_text, results_text, state.model_id),
                 f"{result_count} 条返回" if result_count else "无"),
         Segment("history", "思考推理", "Reasoning",
-                count_text(reasoning_text, state.model_id),
+                count_segment("思考推理", count_text, reasoning_text, state.model_id),
                 f"{reasoning_count} 段思考内容" if reasoning_count else "无"),
         Segment("history", "助手回复", "Answers",
-                count_text(assistant_text, state.model_id),
+                count_segment("助手回复", count_text, assistant_text, state.model_id),
                 f"{assistant_count} 条回复" if assistant_count else "无"),
     ]
 

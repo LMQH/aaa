@@ -20,7 +20,7 @@
 
 | 类目 | 英文名 | 采集来源 |
 |---|---|---|
-| 基础提示词 | `Base Prompt` | `system_instructions`（含当前 `approval`、`sandbox_available`、`collaboration_mode`、记忆引导、知识库说明）+ 扩展提示词块；构成列只列实际生效项 |
+| 基础提示词 | `Base Prompt` | `system_instructions`（含当前 `approval`、`sandbox_available`、`collaboration_mode`、记忆引导、知识库说明）+ 扩展提示词块；构成列只列实际生效项。外置记忆开启时返回值为每轮渲染闭包，采集用空上下文取静态正文，每轮召回块不静态计数并在构成列注明「召回块未计入」 |
 | 内置工具 | `Built-in Tools` | `tools_for_policy` 内置面 + 委派工具 + 插件创建工具 + 技能读取工具（`Skills.get_tools()`）+ 记忆工具 |
 | 自定义工具 | `Custom Tools` | MCP 工具与用户 Python 扩展工具 |
 | 技能索引 | `Skill Injections` | `Skills.get_system_prompt_snippet()` 随系统消息发送的目录摘要 |
