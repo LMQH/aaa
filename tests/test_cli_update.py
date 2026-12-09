@@ -1,10 +1,12 @@
 """`aaa update` 子命令：解析、来源分派与两条升级路径。"""
 
 import io
+import os
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import mock
 
 from aaa.cli import update as upd
@@ -117,6 +119,7 @@ class UpgradeViaUvTest(unittest.TestCase):
         self.assertIn("curl -fsSL", out.getvalue())
 
 
+@unittest.skipUnless(os.name == "posix", "安装脚本仅支持 POSIX")
 class InstallerTest(unittest.TestCase):
     def test_runs_downloaded_script(self):
         class Resp:
@@ -161,6 +164,19 @@ class InstallerTest(unittest.TestCase):
         with mock.patch.object(upd.urllib.request, "urlopen", return_value=Resp()), \
                 mock.patch.object(upd.subprocess, "run", return_value=fake):
             self.assertEqual(upd.run_installer(), 1)
+
+
+class WindowsInstallerTest(unittest.TestCase):
+    def test_reports_manual_upgrade_without_downloading_script(self):
+        out = io.StringIO()
+        with (
+            mock.patch.object(upd, "os", SimpleNamespace(name="nt")),
+            mock.patch.object(upd.urllib.request, "urlopen") as download,
+            redirect_stdout(out),
+        ):
+            self.assertEqual(upd.run_installer(), 2)
+        self.assertIn("uv tool upgrade amaterasu-agno-agent", out.getvalue())
+        download.assert_not_called()
 
 
 if __name__ == "__main__":

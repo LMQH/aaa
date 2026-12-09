@@ -159,6 +159,15 @@
 - 证据位置：`src/aaa/cli/update.py`、`src/aaa/cli/args.py`、`src/aaa/cli/app.py`、`tests/test_cli_update.py`。
 - 未覆盖风险：install.sh 重跑路径未真机端到端执行（会真实改装本机副本，仅以隔离 uv 实测佐证来源分派的必要性）；Windows receipt=URL 的提示分支未真机验证；`uv` 不在 PATH 时的安装脚本自举路径未触发。
 
+**安装脚本测试的平台覆盖**
+
+- 日期与环境：2026-12-10，macOS arm64、项目 `.venv`；Windows 条件在本机模拟。
+- 验证步骤：`uvx --offline ruff check tests/test_cli_update.py`；`PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest test_cli_update`；另在 `os.name="nt"` 下重载测试模块，再运行同一组用例。
+- 预期依据：安装脚本仅支持 POSIX；Windows 提示手动升级并返回 `2`，不下载脚本。
+- 结果：Ruff 通过；本机 16 项通过；模拟 Windows 13 项通过、3 项按平台跳过。
+- 证据位置：`tests/test_cli_update.py`；原失败见 [Windows CI](https://github.com/LMQH/aaa/actions/runs/48379674683) 的 `windows-logs/unit.txt`。
+- 未覆盖：本机模拟不替代 Windows CI。
+
 ### `/insight` 外置记忆闭包崩溃修复与单段降级（2026-12-10）
 
 - 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线单测。
