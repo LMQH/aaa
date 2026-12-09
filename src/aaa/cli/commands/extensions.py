@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ... import plugins as plugin_mod
 from ... import trust as trust_mod
+from ...config.paths import USER_SKILLS_DEFAULT
 from ...plugins import SkillPack, toggle_extension
 from .. import picker
 from ..render import sanitize
@@ -165,7 +166,7 @@ def _skills_command(state: AppState) -> None:
         if not user_enabled:
             emit(state, "没有发现技能。用户级技能发现已关闭（/config skills.user_enabled），可开启或在仓库 .aaa/skills/<name>/SKILL.md 放置项目技能。")
         else:
-            target = user_dirs or "~/.agents/skills"
+            target = user_dirs or USER_SKILLS_DEFAULT
             emit(state, f"没有发现技能。技能放在 {target}/<name>/SKILL.md 或仓库 .aaa/skills/<name>/SKILL.md。")
         return
     sources = getattr(state, "skill_sources", {}) or {}

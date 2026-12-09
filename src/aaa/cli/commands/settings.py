@@ -4,7 +4,7 @@ from typing import List, Optional
 
 from ... import trust as trust_mod
 from ...config.paths import ANIMATIONS_DIR
-from ...config.settings import APPLY_RESTART, APPLY_RUNTIME, BY_PATH
+from ...config.settings import APPLY_RESTART, APPLY_RUNTIME, BY_PATH, parse_skill_dirs
 from ...config.settings import save as save_settings
 from .. import animations, picker, settings_view
 from ..state import AppState
@@ -48,6 +48,10 @@ def set_setting(state: AppState, path: str, raw: str) -> tuple:
         raw = raw.strip().upper()
         if raw not in ("DEBUG", "INFO", "WARNING", "ERROR"):
             return False, "log.level 只能是：DEBUG、INFO、WARNING、ERROR"
+    if path == "skills.user_dirs":
+        missing = [str(p) for p in parse_skill_dirs(raw) if not p.is_dir()]
+        if missing:
+            return False, f"技能目录不存在或不是目录：{'、'.join(missing)}；请先创建目录或检查拼写，未保存。"
     background = getattr(state, "background_delegation", None) if path == "memory.user_id" else None
     old_owner = state.delegation_owner if background is not None else None
     try:

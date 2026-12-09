@@ -4,7 +4,7 @@
 
 ## 位置与命名
 
-- 用户目录：默认 `~/.agents/skills/<技能名>/SKILL.md`；可通过 `/config` 的 `skills.user_enabled`（默认 `true`，一键启停用户级技能发现）与 `skills.user_dirs`（支持逗号或分号分隔多路径及 `~`，先写者同名优先）调整，均在重启后生效
+- 用户目录：默认读取 `~/.aaa/skills/` 与 `~/.agents/skills/`（同名前者优先，写入落首项）；可通过 `/config` 的 `skills.user_enabled`（默认 `true`，一键启停用户级技能发现）与 `skills.user_dirs`（支持逗号或分号分隔多路径及 `~`，先写者同名优先）调整，均在重启后生效
 - 随包目录：`aaa/builtin_skills/<技能名>/SKILL.md`（内置技能保持常开）
 - 项目目录：仓库 `.aaa/skills/<技能名>/SKILL.md`
 - 技能名取 frontmatter 的 `name`，缺省用目录名；发现任意深度，含 `SKILL.md` 的目录即技能且不再下钻（点目录与 `references/` 等支持目录不进）。同名时后装配的覆盖先装配的：装配时每个技能目录一个 loader，按 builtin → user → project 传入，因此优先级为 project > user（按 `skills.user_dirs` 顺序先写优先）> builtin。
@@ -13,7 +13,7 @@
 
 ## 技能包
 
-技能根下的分组目录就是技能包：`<根>/<包>/<技能名>/SKILL.md` 归该包，平铺的 `<根>/<技能名>/SKILL.md` 无包。包只是目录组织投射出的视图，不改技能名，也不参与仓库信任门控（项目技能仍要先过 `/trust`）。`~/.agents/skills` 被其他工具共用且只认平铺，往里建分类目录会让别的工具看不见这些技能。
+技能根下的分组目录就是技能包：`<根>/<包>/<技能名>/SKILL.md` 归该包，平铺的 `<根>/<技能名>/SKILL.md` 无包。包只是目录组织投射出的视图，不改技能名，也不参与仓库信任门控（项目技能仍要先过 `/trust`）。若把用户目录指向 `~/.agents/skills`（被其他工具共用且只认平铺），往里建分类目录会让别的工具看不见这些技能。
 
 - 包描述写在包目录的 `PACK.md` frontmatter `description` 里，说明什么场景该用这个包——它进系统提示词，是模型决定是否深入的唯一依据，写法标准与技能的 `description` 相同。
 - 索引是 names-only：每个包渲染成「名字 + 描述 + 成员名单」，包内技能的描述不进索引，名字全部保留，成员照常 `get_skill_instructions(成员名)` 加载。技能多的大包靠这个省索引，小包不值得成包。
@@ -58,7 +58,7 @@ description: 发布前检查版本、锁文件与变更记录。用户说“发�
 
 ## 创建方式
 
-- 让 agent 调用 `create_skill(name=..., content=...)`，写入当前生效的首个用户级技能目录（`skills.user_dirs` 首项，默认 `~/.agents/skills`）；若 `skills.user_enabled=false` 则拒绝创建并提示先在 `/config` 开启。每次写入需要确认；同名已存在时默认拒绝，要覆盖须显式确认。
+- 让 agent 调用 `create_skill(name=..., content=...)`，写入当前生效的首个用户级技能目录（`skills.user_dirs` 首项，默认 `~/.aaa/skills`）；若 `skills.user_enabled=false` 则拒绝创建并提示先在 `/config` 开启。每次写入需要确认；同名已存在时默认拒绝，要覆盖须显式确认。
 - 或直接建目录写文件。
 
 ## 生效

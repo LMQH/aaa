@@ -130,7 +130,7 @@ class SettingsKeysTest(unittest.TestCase):
     def test_user_skills_settings_validation_and_parse(self) -> None:
         settings = Settings({})
         self.assertTrue(settings.get("skills.user_enabled"))
-        self.assertEqual(settings.get("skills.user_dirs"), "~/.agents/skills")
+        self.assertEqual(settings.get("skills.user_dirs"), "~/.aaa/skills, ~/.agents/skills")
         self.assertEqual(BY_PATH["skills.user_enabled"].apply, APPLY_RESTART)
         self.assertEqual(BY_PATH["skills.user_dirs"].apply, APPLY_RESTART)
 
@@ -144,7 +144,7 @@ class SettingsKeysTest(unittest.TestCase):
 
         # 配置文件非法值回落默认并记警告。
         loaded = Settings({"skills.user_dirs": "   "})
-        self.assertEqual(loaded.get("skills.user_dirs"), "~/.agents/skills")
+        self.assertEqual(loaded.get("skills.user_dirs"), "~/.aaa/skills, ~/.agents/skills")
         self.assertTrue(loaded.warnings)
 
 

@@ -40,7 +40,7 @@ scripts/
 docs/release.md      # 本文
 ```
 
-技能发现：含 `SKILL.md` 的目录即技能，aaa 任意深度发现、见 `SKILL.md` 即止；扫描根依次为随包内置、`~/.agents/skills`（用户）、仓库 `.aaa/skills`（项目），同名技能先到先得（项目最优先）。`.aaa/skills/release/` 在项目根下平铺，随仓库直接被发现，无需接线。
+技能发现：含 `SKILL.md` 的目录即技能，aaa 任意深度发现、见 `SKILL.md` 即止；扫描根依次为随包内置、`~/.aaa/skills` 与 `~/.agents/skills`（用户，同名前者优先）、仓库 `.aaa/skills`（项目），同名技能先到先得（项目最优先）。`.aaa/skills/release/` 在项目根下平铺，随仓库直接被发现，无需接线。
 
 ## 四、用户侧体验（不变量）
 
