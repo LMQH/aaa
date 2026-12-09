@@ -35,7 +35,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh 
 > uv tool install amaterasu-agno-agent
 > ```
 >
-> 装完后如提示找不到 `aaa` 命令，关闭终端重新打开一个窗口（或按安装结束时的屏幕提示将 `~/.local/bin` 加入环境变量）即可。后续升级只需重新运行一次安装命令，你的配置、历史和已保存流程都会原样保留。
+> 装完后如提示找不到 `aaa` 命令，关闭终端重新打开一个窗口（或按安装结束时的屏幕提示将 `~/.local/bin` 加入环境变量）即可。后续升级直接运行 `aaa update`（也可以重新运行一次安装命令），你的配置、历史和已保存流程都会原样保留。
 
 ### 第二步：启动并填入模型密钥
 

@@ -1,8 +1,8 @@
 # HANDOFF
 
-- 更新日期：2026-12-09
+- 更新日期：2026-12-10
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；发布门已就绪，尚未发版。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0 与 v0.1.1，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
 ## 当前主线：协作模式与 `$<name>` 显式技能调用（已实现，独立 QA 复验通过）
@@ -144,6 +144,20 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### `aaa update` 升级子命令（2026-12-10）
+
+- 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线单测 + 真机 uv tool 实装副本冒烟。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src tests scripts`
+  2. `PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest tests.test_cli_update -v`
+  3. `./tests/run.sh`
+  4. `PYTHONPATH=src .venv/bin/python -m aaa update`：真机 uv + 本机按包名 receipt，走真实 `uv tool upgrade`；PyPI 最新即已装 0.1.1，预期空操作报「已是最新」。
+  5. 行为佐证：隔离 `UV_TOOL_DIR` 内 `uv tool install <wheel URL>` 后 `uv tool upgrade` 报 `Nothing to upgrade`（退出码 0）——URL 安装源不能盲走 upgrade，必须按 receipt 分派；另实测环境目录 mtime 变更后 importlib `version()` 立即读到新值，升级前后版本报告可信。
+- 预期依据：`src/aaa/cli/DESIGN.md`「持久化与非交互」`aaa update` 条目与 `docs/commands.md` 启动参数。
+- 结果：ruff 全过；`test_cli_update` 15/15（首词解析、receipt name/url/缺失三分派、uv 升级三态报告、安装脚本下载执行/下载失败/脚本失败）；全量 `./tests/run.sh` **849 项通过（skip 1，0 失败）**；真机冒烟输出 `✔ 已是最新版本 0.0.0+dev。`（源码运行无发行元数据回落开发版本号），退出码 0。
+- 证据位置：`src/aaa/cli/update.py`、`src/aaa/cli/args.py`、`src/aaa/cli/app.py`、`tests/test_cli_update.py`。
+- 未覆盖风险：install.sh 重跑路径未真机端到端执行（会真实改装本机副本，仅以隔离 uv 实测佐证来源分派的必要性）；Windows receipt=URL 的提示分支未真机验证；`uv` 不在 PATH 时的安装脚本自举路径未触发。
 
 ### CLI 体验修复与会话控制（#3 面板残留、#4 列表截断、#6 切会话清屏、#7 命令排序、双补全浮层去重、`/plan` 图标、`/q`/`/q!`/`/exit!`/`/restart`，2026-12-09）
 

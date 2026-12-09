@@ -116,6 +116,7 @@ from .ui import (
     todo_lines,
     wrap,
 )
+from .update import run_update
 from .usage_stats import note_used
 
 # 退出码：0 成功，1 运行失败/会话不存在，2 用法/配置问题，130 被中断。
@@ -580,6 +581,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         argv,
         default_approval=str(settings.get("boundary.default_approval")),
     )
+    if options.update:
+        # 生命周期子命令：不进会话、不要求渠道已配置，直接升级后退出。
+        raise SystemExit(run_update())
     setup_logging(settings)
 
     # 首次启动或配置不完整：交互模式进入向导，非交互模式直接报错。

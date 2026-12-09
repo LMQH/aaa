@@ -40,6 +40,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 | 参数 | 作用 |
 |---|---|
+| `update` | 子命令：升级已安装的 aaa，完成后退出，不进入会话 |
 | `message` | 位置参数，首条消息；非交互模式省略则从 stdin 读 |
 | `-p`、`--print` | 单轮执行，只把助手正文写到 stdout 后退出 |
 | `--mode interactive\|print\|json` | 输出形态；`json` 每行一个事件 |
@@ -52,6 +53,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 - `--model` 只影响本次运行，不改写默认模型。
 - `-c` 与 `-r` 互斥。
+- `aaa update` 不进入会话、不要求已配置渠道：按 uv receipt 判定安装来源，按包名安装的副本执行 `uv tool upgrade`，install.sh 安装的 Release wheel 副本自动重跑安装脚本；升级只动代码环境，不动 `~/.aaa/` 配置、会话与已保存流程，重启生效。
 - 退出码：`0` 成功，`1` 运行失败或被中断，`2` 用法/配置问题，`130` 本轮被取消（Ctrl-C，或需要确认的动作被拒绝）。
 
 ### JSON 事件

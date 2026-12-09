@@ -57,7 +57,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 | 指定版本用 `--version vX.Y.Z`，默认最新稳定版 | 复现旧版本、回滚 |
 | 数据与代码分离（`~/.aaa/`），安装/升级不动用户数据 | 升级丢配置与记忆 |
 | 装完只打印一行 `aaa --version` 验证结果 | 用「打不开」的方式交付 |
-| 升级 = 重跑 `install.sh`（`aaa update` 尚未实现；PyPI 批次再补） | 自研下载替换带来的半更新 |
+| 升级 = `aaa update`：按包名安装的副本执行 `uv tool upgrade`，Release wheel（install.sh）安装的副本自动重跑 `install.sh`；升级不改 `~/.aaa/` 用户数据 | 自研下载替换带来的半更新 |
 | 回滚 = 重新安装指定版本的 wheel（GitHub Release 附件） | 复杂化回滚机制 |
 | `--mirror cn`（阿里主、清华回退）/ `--mirror tuna` / `--index-url URL` 换依赖源；失败时提示换源并可用 `UV_HTTP_TIMEOUT` 延长 | 依赖源访问慢或不可达 |
 

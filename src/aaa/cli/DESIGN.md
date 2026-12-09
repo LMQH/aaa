@@ -192,6 +192,7 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 - print 只输出正文；json 保持既有事件协议，无横幅、ANSI、Git 与交互审批。
 - 错误标识：运行错误透传 Agno 的 `error_type` / `error_id`，配置与插件错误用异常类名；只进日志与 json，界面显示中文结论。Agno 3.1.12 的流式事件只带 `error_type`：鉴权有独立类型，限流与上下文超限退化为 `model_provider_error`（细分 `error_id` 不进事件），界面显示「上游渠道错误」加原话。不新建码表，不改退出码。
 - 退出码：成功 0、运行失败 1、用法/配置 2、被 Ctrl-C 取消 130。非交互 `--mode json` 下启动选项失败（含 `--model deep` 空表、未知/歧义模型或会话缺失）先向 stdout 输出结构化 `error` 事件，再写 stderr 并以退出码 2 退出。
+- `aaa update` 在装配 `AppState` 之前分派：不进会话、不依赖渠道配置，按 uv receipt 来源升级——按包名安装走 `uv tool upgrade`，Release wheel（install.sh）安装自动下载重跑安装脚本（uv 对 URL 安装源的 `tool upgrade` 是无更新空操作，不可盲用）；只改代码环境，不写 `~/.aaa/` 用户数据，退出码沿用全局口径。
 - 配置落盘原子性：`/model` 与 `/model list`/`roles` 单文件修改先试构候选执行体、再写盘，写盘成功后才更新内存状态，写盘失败不污染内存；`/provide` 删渠道触发 `deep` 自动回退涉及双文件（`secret.yaml` + `config.toml`）时，若第二步写 `config.toml` 失败自动用旧配置回写 `secret.yaml` 恢复，若回滚也失败则抛出 `PartialConfigSaveError` 明示部分落盘，不误报「配置未保存」。
 
 ## 五、设置

@@ -1,6 +1,7 @@
 """启动参数：交互 REPL 与非交互执行共用一套解析。"""
 
 import argparse
+import sys
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from typing import List, Optional
@@ -22,6 +23,8 @@ def _package_version() -> str:
 @dataclass(frozen=True)
 class Options:
     message: Optional[str] = None
+    # `aaa update`：升级子命令，在装配会话之前分派。
+    update: bool = False
     output: str = "interactive"
     model: Optional[str] = None
     permission: Optional[str] = None
@@ -44,7 +47,7 @@ def build_parser(
 ) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aaa",
-        description="终端 agent harness。不带参数进入交互 REPL。",
+        description="终端 agent harness。不带参数进入交互 REPL；`aaa update` 升级已安装版本。",
     )
     parser.add_argument("--version", action="version", version=f"aaa {_package_version()}")
     parser.add_argument("message", nargs="?", help="首条消息；非交互模式下省略则从 stdin 读取")
@@ -87,9 +90,15 @@ def parse_args(
     *,
     default_approval: str = APPROVAL_ON_REQUEST,
 ) -> Options:
-    namespace = build_parser(default_mode, default_approval=default_approval).parse_args(argv)
+    args = list(sys.argv[1:] if argv is None else argv)
+    # `update` 只认首个位置词，其余参数照常解析。
+    update = bool(args) and args[0] == "update"
+    if update:
+        args = args[1:]
+    namespace = build_parser(default_mode, default_approval=default_approval).parse_args(args)
     return Options(
         message=namespace.message,
+        update=update,
         output=namespace.output or "interactive",
         model=namespace.model,
         permission=namespace.permission,
