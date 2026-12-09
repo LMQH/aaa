@@ -788,20 +788,26 @@ class WorkflowCommandStepTest(unittest.TestCase):
 
         counter_file = self.root / "count.txt"
         marker_file = self.root / "fixed.txt"
+        (self.root / "check.py").write_text(
+            "from pathlib import Path\n"
+            "import sys\n"
+            "c = Path('count.txt')\n"
+            "c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1), encoding='utf-8')\n"
+            "print('FAILED test_login: expected 200')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        (self.root / "fix.py").write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "Path('fixed.txt').write_bytes(sys.stdin.buffer.read())\n"
+            "print('FIXED_OK')\n",
+            encoding="utf-8",
+        )
         py = sys.executable
         py_cmd = f'"{py}"' if " " in py else py
-        check_cmd = (
-            f'{py_cmd} -c "from pathlib import Path; import sys; '
-            f'c = Path({str(counter_file)!r}); '
-            f'c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1)); '
-            f'print(\'FAILED test_login: expected 200\'); sys.exit(1)"'
-        )
-        fix_cmd = (
-            f'{py_cmd} -c "import sys; from pathlib import Path; '
-            f'data = sys.stdin.read(); '
-            f'Path({str(marker_file)!r}).write_text(data); '
-            f'print(\'FIXED_OK\')"'
-        )
+        check_cmd = f"{py_cmd} check.py"
+        fix_cmd = f"{py_cmd} fix.py"
         spec = bundle("test_fix", {
             "kind": "workflow",
             "steps": [
