@@ -94,10 +94,13 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(ask("\x03"), picker.ABORT)
 
     def test_animation_menu_lists_discovered_animations(self):
-        names = [item.value for item in _animation_items()]
+        by_name = {item.value: item for item in _animation_items()}
+        names = list(by_name)
         self.assertIn("default", names)
         self.assertIn("sharingan", names)
         self.assertEqual(names, sorted(names))
+        self.assertEqual(by_name["sharingan"].description, "写轮眼，启动！")
+        self.assertEqual(by_name["default"].description, "默认")
 
     def test_row_fragments_never_exceed_the_terminal_width(self):
         items = [

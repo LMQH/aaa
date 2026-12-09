@@ -82,8 +82,9 @@ def _animation_dirs(state: Optional[AppState] = None) -> tuple:
 
 def _animation_items(state: Optional[AppState] = None) -> List[picker.Item]:
     names = sorted(animations.discover(_animation_dirs(state)))
+    descriptions = {animations.DEFAULT: "默认", "sharingan": "写轮眼，启动！"}
     return [
-        picker.Item(name, name, "默认" if name == animations.DEFAULT else "启动动画")
+        picker.Item(name, name, descriptions.get(name, "启动动画"))
         for name in names
     ]
 

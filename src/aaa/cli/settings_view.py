@@ -132,6 +132,9 @@ OPTION_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
         "reduced": "静态图标与按秒计时",
         "none": "纯静态提示，无定时器刷新",
     },
+    "ui.banner_animation": {
+        "sharingan": "写轮眼，启动！",
+    },
     "tools.web_search": {
         "off": "关闭公开网页搜索工具",
     },
