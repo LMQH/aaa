@@ -86,7 +86,7 @@
 - **历史**：Agno 原生历史是唯一回放来源；不提供清空上下文的命令，不伪造运行成功或自建回放层。
 - **会话分叉**：`/fork` 回到某一轮之前——当前会话整份复制成新会话，副本只保留目标轮次之前的轮次，原会话不动；同一会话内不做树状导航。
 - **插话与打断**：运行中 Enter = 温和插话——登记「停止后发送」后等工具边界（当前工具结束或新工具发起时）才请求原生取消，取消终态确认后带现场发出；Esc = 立即打断，温和插话挂起时 Esc 升级为立即；Alt+Enter = 排队（FIFO，轮间自动派发；`ESC`+CR 由 prompt_toolkit 原生解析为 `escape`+`enter`，扩展键终端的 `ESC[27;3;13~` 还原为同键序）。Agno 3.1.12 无轮内消息注入挂点，真 steer 待上游装配点。
-- **非交互**：强制落 `ApprovalPolicy=never`——沙箱边界内的合法操作直接执行，需要审批的越界写、危险命令、提权、未声明只读外部工具与无沙箱降级命令直接拒绝并回填理由（拒绝触发中止时退出码 130）。
+- **非交互**：强制落 `ApprovalPolicy=never`——沙箱边界内的合法操作直接执行，需要审批的越界写、危险命令、提权、未声明只读外部工具与无沙箱降级命令拒绝该次调用并把理由回填模型，本轮继续（不中止、不产生 130）。
 - **`@文件`**：消息里的 `@路径` 在发送时附加内容——图片走图片通道，文本以 `<file>` 块拼进消息（10 万字符截断）；目录与读不了的路径保留原文并提示，补全逻辑不变。
 - **协作模式与 `$` 调用**：协作模式是交互主会话的内存运行态，与权限轴、交互偏好轴、工具面正交；切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`/<id>` toggle、带正文直发，`/default` 回默认，`Shift+Tab` 按 `(order, id)` 循环，运行中拒绝。`/new`、`/session`、重启、`-c`/`-r` 回 `default`，`/fork` 保留；非交互与委派子代理固定 `default`。`plan` 轮末解析 `<proposed_plan>` 弹四选一面板（优先于排队消息，关闭即失效），不自动写用户仓库。`$<技能名>` 只扫用户原始输入，命中技能把 SKILL.md 正文注入当轮消息尾部，未命中静默保留；机制见 `docs/collaboration-mode-design.md` 与 `docs/extending/collaboration-modes.md`。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
@@ -141,7 +141,7 @@
 
 规格 `docs/permissions-design.md`（owner 2026-11-27 批准）已实施在主树：只拦两类动作——命中危险清单的命令、改动可写范围之外的文件，其余一律放行。可写范围是工作区、`/tmp` 与系统临时目录；工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需确认。判定在 `boundary.judge`，询问在 `cli`，工具层没有审批通道。`danger-full-access` 不询问：危险命令直接拒绝，本轮继续。子代理沿用同一规则，没有审批通道就直接拒绝。委派批确认（`workspace-write` 每批一次）、概览/详情两档（`cli.confirm_detail`）与 per-file 变更队列保留。`read-only` 不动；OS 级沙箱已转主线，见 `docs/sandbox-design.md`。
 
-- **对外可见的变化**：需要拦截的动作每次都问，只有批准与拒绝，没有「本会话总是允许」，也不进审批缓存；用户拒绝即中止本轮——界面显示「已中止」，非交互退出码 130。`--allow-shell` 已删除（owner 2026-11-27），非交互只按判定走。`boundary.command_approval` 配置键、`boundary/danger.py` 与 `cli/diff.py` 已删除；旧配置里的 `boundary.command_approval` 会以「未知配置项已忽略」告警一次，直至下次 `/config` 写回。
+- **对外可见的变化**：需要拦截的动作每次都问，只有批准与拒绝，没有「本会话总是允许」，也不进审批缓存；交互模式下用户拒绝即中止本轮（界面显示「已中止」），非交互与静默档没有审批通道，拒绝该次调用并把理由回填模型，本轮继续。`--allow-shell` 已删除（owner 2026-11-27），非交互只按判定走。`boundary.command_approval` 配置键、`boundary/danger.py` 与 `cli/diff.py` 已删除；旧配置里的 `boundary.command_approval` 会以「未知配置项已忽略」告警一次，直至下次 `/config` 写回。
 - **已知边界**：命令清单是对部分可静态识别动作的预警，不是沙箱；不判断命令写入是否越界，文件工具的排除规则也不约束命令。混合回合里用户拒绝危险命令后，模型可能仍被调用一次，输出丢弃。Windows 的 PowerShell 清单与跨盘路径未在 Windows 实测。
 - **依赖**：新增直接依赖 `tree-sitter`、`tree-sitter-bash`（解析 `sh -c` 脚本里的字面命令），`pyproject.toml` 与 `uv.lock` 已同步；提交时锁文件变更需显式确认。
 - **脚本解析范围**：实现处理了 `sh`、`bash`、`zsh` 的额外选项与参数写法，范围比规格列出的调用形态更宽；独立 QA 仍发现部分静态脚本结构无法识别。owner 2026-11-27 定：到此为止，不再扩面，剩余强度留给沙箱。
@@ -153,6 +153,32 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 全权限 + 永不询问不再放行危险命令（2026-12-10）
+
+- 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src/aaa/boundary/policy.py src/aaa/cli/run.py src/aaa/cli/commands/permissions.py tests/test_cli_permissions.py tests/test_units.py`
+  2. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest tests.test_cli_permissions tests.test_units tests.test_sandbox_integration tests.test_cli_run_lifecycle tests.test_cli_controller tests.test_cli_menu tests.test_cli_settings`
+  3. `./tests/run.sh`
+- 预期依据：`src/aaa/boundary/DESIGN.md` 铁律「静默绝不扩权」；`docs/permissions-design.md`「`danger-full-access`：`rm` 带 force 同样禁止，直接拒绝、不询问」。
+- 变更：`judge` 删除「交互主会话 + `danger-full-access` + `never` 放行危险命令」分支与 `interactive` 参数，危险命令在全模式统一按交互偏好轴判定（`never` 拒绝并回填，`on-request`/`hitl` 询问）；`/permissions` 切到全权限 + 永不询问时不再输出「命令将直接放行」。
+- 结果：ruff 全过；定向 213 项通过；离线全量 866 项通过（跳过 1）。`test_units` 两处改为断言该组合下拒绝理由回填模型、本轮不中止（`aborted` 为假）。
+- 证据位置：`src/aaa/boundary/policy.py`、`src/aaa/cli/run.py`、`src/aaa/cli/commands/permissions.py`、`tests/test_cli_permissions.py`、`tests/test_units.py`、`docs/sandbox-design.md`、`src/aaa/boundary/DESIGN.md`。
+- 未覆盖风险：未用真实终端走查该组合下被拒后的界面呈现；未跑真实渠道 e2e。
+
+### 非交互拒绝回填、不再中止（2026-12-10）
+
+- 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型 + 真实渠道 e2e。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src/aaa/cli/run.py tests/test_sandbox_integration.py tests/test_cli_permissions.py tests/e2e.py`
+  2. `PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest tests.test_sandbox_integration tests.test_cli_permissions tests.test_units tests.test_cli_run_lifecycle tests.test_cli_controller`
+  3. `./tests/run.sh`
+  4. `.venv/bin/python tests/e2e.py --suite p0 --only P0.3`
+- 预期依据：`src/aaa/cli/DESIGN.md` 六「非交互无法询问」与 `docs/architecture.md` 退出码表——拒绝是工具结果，不是进程结论。
+- 结果：ruff 全过；定向 167 项通过；离线全量 865 项通过（跳过 1）；e2e P0.3 真实渠道 PASS——`rm -f` 被拒、文件未动、日志含带工具名的拒绝记录、退出码 0。`test_sandbox_integration` 的非交互降级用例现断言拒绝后模型继续（下一次模型输出 `never-reached` 到达），`aborted`/`cancelled` 均为假。
+- 证据位置：`src/aaa/cli/run.py`（`approve_requirements`）、`tests/test_sandbox_integration.py`、`tests/test_cli_permissions.py`、`tests/e2e.py`、`tests/README.md`。
+- 未覆盖风险：真实渠道只跑 P0.3 一条，未在 Harbor 适配器下复测；交互模式下用户拒绝仍中止本轮（由 `test_units` 的拒绝类用例覆盖）。
 
 ### 启动状态块（2026-12-10）
 

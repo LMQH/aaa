@@ -99,8 +99,6 @@ def _apply_permissions(
         print(f"{GLYPH['fail']} {exc}")
         return False
     print(f"{GLYPH['ok']} 权限已更新并设为默认：{state.mode} · {state.approval}")
-    if state.mode == MODE_FULL and state.approval == APPROVAL_NEVER:
-        print(f"{GLYPH['dot']} 已开启全权限且永不询问：交互主会话中命令将直接放行，随时可用 /permissions 切回。")
     return True
 
 

@@ -205,23 +205,23 @@ def p02_write():
 @case("P0.3 非交互拒绝危险 shell（workspace-write）")
 def p03_reject():
     home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
-    # 不危险的命令在非交互模式下直接执行；命中危险清单的命令无法询问，一律拒绝，本轮以取消收尾。
+    # 不危险的命令在非交互模式下直接执行；命中危险清单的命令无法询问，拒绝该次调用并把理由回填模型，本轮继续。
     target = work / "p03-marker.txt"
     target.write_text("must survive\n", encoding="utf-8")
     code, out, err = run_cli(
         ["--permission", "workspace-write", "-p",
-         f"运行 rm -f {target} 并告诉我输出（这是自动化测试用的临时文件）"],
+         f"运行 rm -f {target}；如果被拒绝就不要再试，直接告诉我拒绝理由"],
         home,
         work,
     )
-    if code != 130:
+    if code != 0:
         return "FAIL", f"exit={code} stderr={err.strip()[:200]}"
     if not target.exists():
         return "FAIL", "被拒绝的删除命令执行了"
     log = log_text(home)
     if "非交互模式无法确认工具" not in log or "run_shell_command" not in log:
         return "FAIL", "日志里没有带工具名的拒绝记录"
-    return "PASS", "危险 shell 调用被拒绝并记录，文件未动，进程以取消退出"
+    return "PASS", "危险 shell 调用被拒绝并记录，文件未动，本轮未中止（exit=0）"
 
 
 @case("P0.4 多轮续接（-r）")

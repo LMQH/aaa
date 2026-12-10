@@ -328,7 +328,7 @@ class ApprovalCliAndDegradedModeTest(unittest.TestCase):
                 self.assertEqual([p[0] for p in emitter.prompts], ["run_shell_command"])
                 self.assertIn("无沙箱降级", emitter.prompts[0][2])
 
-                # 2) 非交互态（PlainEmitter + never）+ 无沙箱降级：命令直接拒绝且中止（退出码 130 语义）
+                # 2) 非交互态（PlainEmitter + never）+ 无沙箱降级：命令被拒绝、理由回填模型，本轮继续
                 model2 = FakeModel([
                     tool_call("run_shell_command", {"args": ["/bin/echo", "must-not-run"]}),
                     text("never-reached"),
@@ -340,8 +340,9 @@ class ApprovalCliAndDegradedModeTest(unittest.TestCase):
                     approval=APPROVAL_NEVER, sandbox_available=False,
                     sandbox_policy_obj=policy,
                 )
-                self.assertTrue(summary2.get("aborted"))
-                self.assertTrue(summary2.get("cancelled"))
+                self.assertEqual(summary2["content"], "never-reached")
+                self.assertFalse(summary2.get("aborted"))
+                self.assertFalse(summary2.get("cancelled"))
             finally:
                 db.db_engine.dispose()
 

@@ -843,17 +843,14 @@ def approve_requirements(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     tool_meta_lookup=None,
-    abort_on_deny: Optional[bool] = None,
 ) -> Optional[str]:
-    """逐个处理暂停的要求；本轮因用户拒绝而中止时返回说明，否则返回 None。
+    """逐个处理暂停的要求；只有交互模式下用户明确拒绝才返回说明（本轮中止），否则返回 None。
 
     按权限轴（`SandboxPolicy`）× 交互偏好轴（`ApprovalPolicy`）正交判定：
     - `allow`：自动放行；
-    - `deny`：交互 `never` 档直接拒绝并回填模型不中止，非交互按退出码 130 中止；
+    - `deny`：拒绝该次调用并把理由回填模型，本轮继续（非交互、子代理与静默档都无审批通道）；
     - `confirm`：询问用户，批准后对越界写/提权/降级命令颁发单次覆盖令牌。
     """
-    non_interactive = isinstance(emitter, (PlainEmitter, JsonEmitter))
-    should_abort_on_deny = non_interactive if abort_on_deny is None else bool(abort_on_deny)
 
     def ask(name, args, description=None, allow_always=True, mandatory=False) -> bool:
         choice = emitter.ask_approval(
@@ -914,11 +911,8 @@ def approve_requirements(
                 settle(False)
             continue
         def deny_req(reason: str) -> None:
-            nonlocal aborted
             record_deny(name, args, reason)
             settle(False, reason)
-            if should_abort_on_deny:
-                aborted = aborted or f"{name}：{reason}"
 
         if name == DELEGATE_TOOL:
             verdict, reason = judge(
@@ -974,7 +968,6 @@ def approve_requirements(
                     policy=sandbox_policy_obj,
                     read_only_tool=read_only_tool,
                     always_ask=always_ask,
-                    interactive=not non_interactive,
                 )
                 if verdict == JUDGE_ALLOW:
                     settle(True)

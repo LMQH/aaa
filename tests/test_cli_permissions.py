@@ -16,7 +16,6 @@ from aaa.boundary.policy import (
     APPROVAL_NEVER,
     APPROVAL_ON_REQUEST,
     DEFAULT_MODE,
-    JUDGE_ALLOW,
     JUDGE_CONFIRM,
     JUDGE_DENY,
     MODE_FULL,
@@ -149,7 +148,7 @@ class PermissionsCommandTest(unittest.TestCase):
         self.assertEqual(calls[-1], (MODE_FULL, APPROVAL_NEVER, True))
         self.assertEqual(state.mode, MODE_FULL)
         self.assertEqual(state.approval, APPROVAL_NEVER)
-        self.assertIn("交互主会话中命令将直接放行", buf.getvalue())
+        self.assertIn(f"权限已更新并设为默认：{MODE_FULL} · {APPROVAL_NEVER}", buf.getvalue())
 
     def test_permissions_menu_preset_and_axis_submenu(self) -> None:
         applied: list[tuple] = []
@@ -183,30 +182,27 @@ class PermissionsCommandTest(unittest.TestCase):
 
 
 class DangerousCommandFullAccessBoundaryTest(unittest.TestCase):
-    """danger-full-access 下的危险命令边界：主会话 never 放行，on-request 确认，非交互/子代理硬拒。"""
+    """danger-full-access 下的危险命令边界：按交互偏好轴判定，never 拒绝，on-request / hitl 确认。"""
 
-    def test_judge_interactive_vs_non_interactive_in_full_access_never(self) -> None:
+    def test_judge_dangerous_command_follows_approval_axis_in_full_access(self) -> None:
         ws = Path.cwd().resolve()
         rm_args = {"args": ["rm", "-rf", "tmp_dir"]}
 
-        # 主会话交互：on-request / hitl 弹确认；显式 danger-full-access + never 直接放行。
-        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_ON_REQUEST, interactive=True)[0], JUDGE_CONFIRM)
-        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_HITL, interactive=True)[0], JUDGE_CONFIRM)
-        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_NEVER, interactive=True)[0], JUDGE_ALLOW)
-
-        # 受限模式即便交互 + never 也绝不放行危险命令。
-        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_WRITE, approval=APPROVAL_NEVER, interactive=True)[0], JUDGE_DENY)
-
-        # 非交互与后台子代理（默认 interactive=False）：danger-full-access + never 仍硬拒。
+        # 全权限：on-request / hitl 弹确认，never 直接拒绝（静默绝不扩权）。
+        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_ON_REQUEST)[0], JUDGE_CONFIRM)
+        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_HITL)[0], JUDGE_CONFIRM)
         self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_NEVER)[0], JUDGE_DENY)
 
-        # PlainEmitter 非交互走 approve_requirements：同样拒绝。
+        # 受限模式同样不因 never 放行危险命令。
+        self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_WRITE, approval=APPROVAL_NEVER)[0], JUDGE_DENY)
+
+        # PlainEmitter 非交互走 approve_requirements：同样拒绝该次调用，但本轮不中止。
         req = _FakeReq("run_shell_command", rm_args)
         aborted = approve_requirements(
             [req], approved=set(), emitter=PlainEmitter(),
             judge_base=ws, judge_mode=MODE_FULL, approval=APPROVAL_NEVER,
         )
-        self.assertIsNotNone(aborted)
+        self.assertIsNone(aborted)
         self.assertIsNotNone(req.rejected)
 
 

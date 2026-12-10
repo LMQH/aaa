@@ -223,13 +223,11 @@ def judge(
     policy: Optional[SandboxPolicy] = None,
     read_only_tool: Optional[bool] = None,
     always_ask: bool = False,
-    interactive: bool = False,
 ) -> Tuple[str, Optional[str]]:
     """调用前双轴拦截判定：返回 `(allow | confirm | deny, 理由)`。
 
     权限轴（`SandboxPolicy`）决定物理边界，交互偏好轴（`ApprovalPolicy`）决定是否打断人；
-    受限模式下静默绝不扩权。主会话显式选择 `danger-full-access` + `never` 时放行危险命令，
-    非交互模式与无审批通道的子代理仍保持防呆拦截。
+    铁律：静默绝不扩权——`never` 档对任何越界、危险、提权、未声明只读外部工具或降级命令一律 `deny`。
     """
     if approval not in APPROVAL_POLICIES:
         raise KeyError(f"未知交互偏好：{approval}")
@@ -268,8 +266,6 @@ def judge(
             command = values.get("command")
             danger = dangerous_powershell_script(command) if isinstance(command, str) and command else None
         if danger:
-            if interactive and effective.mode == MODE_FULL and approval == APPROVAL_NEVER:
-                return JUDGE_ALLOW, None
             return ask_or_deny(danger)
 
         if bool(values.get("escalate")):

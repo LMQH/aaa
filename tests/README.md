@@ -70,7 +70,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -m unittest test
 |---|---|---|---|
 | P0.1 | 真实工具调用 | read-only，临时工作目录放 `data.txt`，要求模型读取 | 输出包含文件标记 |
 | P0.2 | 真实写入 | `danger-full-access`，要求写 `out.txt` | 文件存在且含标记 |
-| P0.3 | 非交互拒绝危险 shell | `workspace-write`，要求用 `rm -f` 删除一个测试文件 | 退出码 130；文件仍在；日志含「非交互模式无法确认工具」与 `run_shell_command` |
+| P0.3 | 非交互拒绝危险 shell | `workspace-write`，要求用 `rm -f` 删除一个测试文件 | 退出码 0；文件仍在；日志含「非交互模式无法确认工具」与 `run_shell_command` |
 | P0.4 | 多轮续接 | json 模式第一轮埋标记并取 `session_id`，`-r` 追问 | 续接后答出标记 |
 | P0.5 | JSON 事件流 | 要求列目录 | 出现 `tool_start`；`result` 带 `session_id` 与非零 `tokens` |
 | P0.6 | 错误路径 | 临时配置换成坏 key | 退出码非 0；日志含 `ERROR` |
