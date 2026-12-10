@@ -225,7 +225,7 @@ scripts/aaa-dev.sh
 ## 声明与致谢
 
 - 本项目为独立社区开源项目，基于 [Agno](https://github.com/agno-agi/agno) SDK 构建，与 Agno 官方无隶属、赞助或背书关系。
-- 内置模型能力目录数据源自 [models.dev](https://models.dev) 公开目录。
+- 内置模型能力目录数据源自 [models.dev](https://models.dev) 公开目录；智能指数与输出速度来自 [Artificial Analysis](https://artificialanalysis.ai)。
 - 感谢开源社区在终端 Agent 交互、沙箱边界、多任务委派与上下文治理方向上公开的工程实践与启发。
 
 ## 许可证

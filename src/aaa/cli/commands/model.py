@@ -67,6 +67,18 @@ def _ask_thinking(state: AppState, provider: str, model_id: str, default: str = 
     return str(picked)
 
 
+def _score_suffix(state: AppState, provider: str, model_id: str) -> str:
+    """模型条目的 IQ 与吞吐说明，放在右侧说明列；没有数据就留空。"""
+    parts = []
+    score = state.catalog.intelligence(provider, model_id)
+    if score is not None:
+        parts.append(f"IQ {round(score)}")
+    speed = state.catalog.throughput(provider, model_id)
+    if speed is not None:
+        parts.append(f"{round(speed)}t/s")
+    return " · ".join(parts)
+
+
 def _format_table_summary(state: AppState, name: str, gov: ModelGovernance) -> str:
     entries = gov.table(name).entries
     kind = TABLE_KINDS[name]
@@ -158,7 +170,9 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
             ref_pick = _menu(
                 state,
                 f"向 {table_name} 添加 {kind} 模型",
-                [picker.Item(ref, ref.display) for ref in candidates],
+                [picker.Item(ref, ref.display,
+                             description=_score_suffix(state, ref.provider, ref.model_id))
+                 for ref in candidates],
                 subtitle="Enter 选择 · 输入筛选 · Esc 返回",
             )
             if ref_pick in (picker.BACK, picker.ABORT):
@@ -287,7 +301,8 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
     if refs:
         items.append(picker.Item(None, f"直绑具体 {spec.kind} 模型（无表内 fallback）", header=True))
         for ref in refs:
-            items.append(picker.Item(("direct", ref), ref.display))
+            items.append(picker.Item(("direct", ref), ref.display,
+                                     description=_score_suffix(state, ref.provider, ref.model_id)))
 
     picked = _menu(
         state,
@@ -357,7 +372,8 @@ def _switch_main_interactive(state: AppState) -> None:
     if scope:
         items.append(picker.Item(None, "具体模型（选后设置思考强度，持久更新主对话）", header=True))
         for ref in scope:
-            items.append(picker.Item(ref.display, ref.display))
+            items.append(picker.Item(ref.display, ref.display,
+                                     description=_score_suffix(state, ref.provider, ref.model_id)))
     items.append(picker.Item(None, "模型治理", header=True))
     items.append(picker.Item(_PICK_MANAGE_LIST, "管理清单表（/model list）"))
     items.append(picker.Item(_PICK_MANAGE_ROLES, "管理角色绑定（/model roles）"))

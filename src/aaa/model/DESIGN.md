@@ -36,8 +36,13 @@
 
 ## 能力字典
 
-- 来源：`capabilities.SNAPSHOT_FILE`（随包的 models.dev 快照，全量 326 家、约一万个模型、压缩后约 113 KB）；`/models refresh` 把最新一份写到 `config.paths.MODEL_CATALOG_CACHE`，运行时缓存优先，快照兜底。启动永不联网。
-- 只收四个字段：能否看图、上下文窗口、最大输出、单价。峰谷时段与图片张数没有外部来源，仍由配置声明。图片能力看输入模态，不看 `attachment`（后者还包含文件附件，会多标 1.6%）。
+- 来源：`capabilities.SNAPSHOT_FILE`（随包的 models.dev + Artificial Analysis 快照，全量 329 家、约一万个模型、压缩后约 128 KB）；`/models refresh` 把最新一份写到 `config.paths.MODEL_CATALOG_CACHE`，运行时缓存优先，快照兜底。启动永不联网。
+- 只收七个字段：能否看图、上下文窗口、最大输出、单价、智能指数、输出速度、首答延迟。峰谷时段与图片张数没有外部来源，仍由配置声明。图片能力看输入模态，不看 `attachment`（后者还包含文件附件，会多标 1.6%）。
+- 智能指数是 Artificial Analysis 的 Intelligence Index，只在发版构建时抓取：`scripts/build_model_catalog.py` 按「`AA_API_KEY` → `~/.secrets/aaa/aa.key`（或 `aa.txt`）」读 key，key 不进仓库、不随包、运行时不读取；没有 key 时跳过并保留上一份快照的值。
+- 输出速度取 AA 的 `performance_v3.mean_output_tokens_per_second`，首答延迟取 `mean_time_to_first_answer_token_seconds`（含思考）；旧 `performance` 字段已弃用。免费层并非每个模型都有性能数据，缺失即未知。
+- 指数与速度按渠道精确取值；聚合渠道不在 models.dev 目录里时，按裸模型 id 在全目录取唯一值，任一字段出现不同值则留空。
+- 匹配四层：别名（`aa_aliases.json`，按需新建）→ `canonical_model_id` → 归一 model id → 同厂商且名称全包含的最新版本。多个最新版本并列时留空，不猜；按 effort 最高一档取值，显示时四舍五入。
+- 快照 schema 2；`/models refresh` 只更新 models.dev 的四个字段，`carry_index` 把指数、速度与版本元数据原样带过。schema 不匹配的旧缓存直接丢弃，回落随包快照。
 - 取值顺序：用户声明（`secret.yaml`）> 能力字典（刷新缓存 > 随包快照）> 默认值/未知；未知在看图上等同「看不了」。
 - 匹配三跳：渠道 id（含 `PROVIDER_ALIASES` 别名）→ 目录 provider → 模型 id（精确、忽略大小写、裸名唯一后缀）。对不上即未知，不猜最像的。
 - `catalog.vision_of / max_images_of / window_of` 是不带能力支持的替身目录的兼容入口（测试替身与扩展的 `PolicySource` 式替换）。

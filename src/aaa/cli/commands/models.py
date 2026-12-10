@@ -41,11 +41,34 @@ def _rows(state: AppState) -> list:
     budget = state.catalog.max_images(provider, model_id)
     budget_source = "模型声明" if model.max_images is not None else "全局配置"
 
+    score = state.catalog.intelligence(provider, model_id)
+    if score is None:
+        intel_text, intel_source = "未知", "未知"
+    else:
+        version = state.catalog.intel_meta().get("version")
+        intel_text = f"{round(score)}"
+        intel_source = f"Artificial Analysis v{version}" if version else "Artificial Analysis"
+
+    speed = state.catalog.throughput(provider, model_id)
+    if speed is None:
+        speed_text, speed_source = "未知", "未知"
+    else:
+        speed_text, speed_source = f"{round(speed)} tok/s", "Artificial Analysis"
+
+    latency = state.catalog.first_answer(provider, model_id)
+    if latency is None:
+        latency_text, latency_source = "未知", "未知"
+    else:
+        latency_text, latency_source = f"{latency:.0f} s", "Artificial Analysis · 含思考"
+
     return [
         ("看图", vision_label, vision_source),
         ("上下文窗口", f"{window:,}", window_source),
         ("最大输出", f"{output:,}" if output else "未知", output_source),
         ("价格", price_text, price_source),
+        ("智能指数", intel_text, intel_source),
+        ("输出速度", speed_text, speed_source),
+        ("首答延迟", latency_text, latency_source),
         ("图片预算", f"{budget} 张/次", budget_source),
     ]
 
@@ -56,6 +79,14 @@ def _show(state: AppState) -> None:
         print(f"  {name:<10}{value}（{source}）")
     cached = capabilities.load_cache(MODEL_CATALOG_CACHE)
     origin = "已刷新" if cached else "随包快照"
+    meta = state.catalog.intel_meta()
+    if meta:
+        label = "Artificial Analysis"
+        if meta.get("version"):
+            label += f" v{meta['version']}"
+        if meta.get("fetched"):
+            label += f"（{meta['fetched']}）"
+        origin = f"{origin} · models.dev + {label}"
     print(f"  字典来源  {origin}；/model refresh 可更新")
 
 
@@ -70,6 +101,7 @@ def _refresh(state: AppState) -> None:
         return
 
     before = capabilities.load_cache(MODEL_CATALOG_CACHE) or capabilities.snapshot()
+    capabilities.carry_index(before, directory)
     try:
         capabilities.write_cache(MODEL_CATALOG_CACHE, directory)
     except OSError as exc:

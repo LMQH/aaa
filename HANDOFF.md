@@ -5,6 +5,15 @@
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0 与 v0.1.1，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
+## 模型智能指数（随包快照）
+
+- 机制：能力字典 schema 2 新增 `i`（IQ）、`t`（tokens/s）、`l`（首答延迟）与 `intel` 元数据；`scripts/build_model_catalog.py` 发版时从 Artificial Analysis 免费目录抓一次，按「别名 → `canonical_model_id` → 归一 id → 同厂商最新」匹配；运行时 `/models refresh` 只更新 models.dev 四字段，`carry_index` 保留指数与速度。`/model` 选择器在右侧说明列显示 `IQ 32 · 220t/s`，`/model info` 加「智能指数」「输出速度」「首答延迟」三行，来源署名 `Artificial Analysis`。key 只从 `AA_API_KEY` 或 `~/.secrets/aaa/aa.key`（或 `aa.txt`）读取，不进仓库、不随包。
+- 验证（2026-12-10，macOS arm64，Python 3.13）：
+  - `./tests/run.sh`：866 项离线回归，OK（skipped=1）。
+  - 构建（真实 AA key）：`scripts/build_model_catalog.py`，329 家、10043 模型、128 KB，智能指数命中 3294/10043；本机 5 个配置模型都有分数与速度（deepseek-flash 32 / 220t/s / 28s，deepseek-v4-pro 23 / 103t/s / 54s，glm-5.3-flash 28 / 59t/s / 77s，glm-5.4 42 / 94t/s / 42s）。
+  - PTY 实机：`/model info` 输出 `智能指数 32（Artificial Analysis v5）`、`输出速度 220 tok/s`、`首答延迟 28 s（含思考）`；`/model` 选择器两列输出 `tokenhub/deepseek-flash    IQ 32 · 220t/s`。
+  - 跨渠道兜底：裸模型 id 在全目录 576 个中无冲突，tokenhub 等目录外聚合渠道取到唯一值。
+
 ## 当前主线：协作模式与 `$<name>` 显式技能调用（已实现，独立 QA 复验通过）
 
 按 `docs/plans/collaboration-mode-spec.md` 五切片（P1–P5）全部落地主树；设计总纲见 `docs/collaboration-mode-design.md`，机制已沉淀进 `docs/architecture.md`、`src/aaa/cli/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/extensions/DESIGN.md` 与 `docs/extending/collaboration-modes.md`：

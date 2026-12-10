@@ -97,6 +97,7 @@ class Catalog:
         self._channels = dict(channels)
         self._settings = settings
         self._directory = directory
+        self._fallback_cache: Optional[Dict[str, dict]] = None
 
     def channels(self) -> Tuple[Channel, ...]:
         return tuple(self._channels.values())
@@ -158,6 +159,43 @@ class Catalog:
         if entry is not None and entry.output:
             return entry.output
         return None
+
+    def intelligence(self, provider: str, model_id: str) -> Optional[float]:
+        """智能指数：当前渠道优先，其次按裸模型 id 跨渠道取唯一值。
+
+        聚合渠道（如 tokenhub）不在 models.dev 目录里时，同一模型仍要显示同一个分数；
+        裸 id 在全目录出现多个不同值时不猜。
+        """
+        entry = self.entry(provider, model_id)
+        if entry is not None and entry.intelligence is not None:
+            return entry.intelligence
+        fallback = self._fallback(provider, model_id)
+        return fallback.get("i") if fallback else None
+
+    def throughput(self, provider: str, model_id: str) -> Optional[float]:
+        """输出吞吐（tokens/s），口径与跨渠道兜底同智能指数。"""
+        entry = self.entry(provider, model_id)
+        if entry is not None and entry.throughput is not None:
+            return entry.throughput
+        fallback = self._fallback(provider, model_id)
+        return fallback.get("t") if fallback else None
+
+    def first_answer(self, provider: str, model_id: str) -> Optional[float]:
+        """首答延迟（秒，含思考），口径与跨渠道兜底同智能指数。"""
+        entry = self.entry(provider, model_id)
+        if entry is not None and entry.first_answer is not None:
+            return entry.first_answer
+        fallback = self._fallback(provider, model_id)
+        return fallback.get("l") if fallback else None
+
+    def _fallback(self, provider: str, model_id: str) -> Optional[dict]:
+        if self._fallback_cache is None:
+            self._fallback_cache = capabilities.unique_models(self._directory)
+        return self._fallback_cache.get(str(model_id).lower().split("/")[-1])
+
+    def intel_meta(self) -> dict:
+        """智能指数的版本与抓取日期，用于显示来源；没有返回空字典。"""
+        return capabilities.meta(self._directory)
 
     def require(self, provider: str, model_id: str) -> Tuple[Channel, ChannelModel]:
         """取渠道与模型；不存在时抛 ValueError，由调用方转成提示。"""

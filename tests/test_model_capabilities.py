@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from aaa.cli.commands import model as model_cmd
 from aaa.cli.commands import models as models_cmd
 from aaa.config.settings import Settings
 from aaa.model import capabilities
@@ -173,6 +174,135 @@ class ModelsCommandTests(unittest.TestCase):
         with mock.patch("builtins.print") as printed:
             models_cmd._models_command(self._state(), "whatever")
         self.assertIn("/model refresh", str(printed.call_args_list[0]))
+
+
+class IntelligenceTests(unittest.TestCase):
+    TABLE = {
+        "deepseek-v4-1-flash": {"score": 30.0, "released": "2026-09-01",
+                                "tps": 50.0, "latency": 100.0},
+        "deepseek-v4-1-flash-1017": {"score": 32.4, "released": "2026-10-17",
+                                     "tps": 59.0, "latency": 125.0},
+    }
+
+    def test_index_keeps_highest_effort_and_drops_missing_scores(self):
+        records = [
+            {"slug": "claude-sonnet-5-5", "release_date": "2026-09-28",
+             "evaluations": {"artificial_analysis_intelligence_index": 41}},
+            {"slug": "claude-sonnet-5-5", "release_date": "2026-09-28",
+             "evaluations": {"artificial_analysis_intelligence_index": 55}},
+            {"slug": "unscored", "evaluations": {"artificial_analysis_intelligence_index": None}},
+        ]
+        table = capabilities.intelligence_index(records)
+        self.assertEqual(table["claude-sonnet-5-5"]["score"], 55.0)
+        self.assertNotIn("unscored", table)
+
+    def test_canonical_distinguishes_real_versions(self):
+        slug = capabilities.match_intelligence(
+            "deepseek-flash", "deepseek/deepseek-v4.1-flash-1017", self.TABLE)
+        self.assertEqual(slug, "deepseek-v4-1-flash-1017")
+
+    def test_loose_match_takes_latest_release(self):
+        self.assertEqual(capabilities.match_intelligence("deepseek-flash", None, self.TABLE),
+                         "deepseek-v4-1-flash-1017")
+
+    def test_loose_match_drops_a_tie(self):
+        table = {
+            "deepseek-v4-1-flash": {"score": 30.0, "released": "2026-10-17"},
+            "deepseek-v4-1-flash-1017": {"score": 32.4, "released": "2026-10-17"},
+        }
+        self.assertIsNone(capabilities.match_intelligence("deepseek-flash", None, table))
+
+    def test_unknown_model_stays_unknown(self):
+        self.assertIsNone(capabilities.match_intelligence("mystery-model", None, self.TABLE))
+
+    def test_compact_records_score(self):
+        payload = {"deepseek": {"models": {"deepseek-flash": {
+            "canonical_model_id": "deepseek/deepseek-v4.1-flash-1017",
+            "modalities": {"input": ["text"]},
+            "limit": {"context": 1000, "output": 100},
+            "cost": {"input": 1, "output": 2},
+        }}}}
+        directory = capabilities.compact(payload, intelligence=self.TABLE)
+        raw = directory["providers"]["deepseek"]["deepseek-flash"]
+        self.assertEqual((raw["i"], raw["t"], raw["l"]), (32.4, 59.0, 125.0))
+        entry = capabilities.lookup("deepseek", "deepseek-flash", cache=directory)
+        self.assertEqual((entry.intelligence, entry.throughput, entry.first_answer), (32.4, 59.0, 125.0))
+
+    def test_refresh_carries_scores_over(self):
+        previous = {"schema": 2, "intel": {"version": 5, "fetched": "2026-12-10"},
+                    "providers": {"deepseek": {"deepseek-flash": {
+                        "v": True, "i": 32.4, "t": 59.0, "l": 125.0}}}}
+        fresh = {"schema": 2, "providers": {"deepseek": {"deepseek-flash": {"v": True}}}}
+        capabilities.carry_index(previous, fresh)
+        carried = fresh["providers"]["deepseek"]["deepseek-flash"]
+        self.assertEqual((carried["i"], carried["t"], carried["l"]), (32.4, 59.0, 125.0))
+        self.assertEqual(fresh["intel"]["version"], 5)
+
+    def test_previous_schema_is_discarded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "catalog.json.gz"
+            with gzip.open(path, "wb") as handle:
+                handle.write(json.dumps({"schema": 1, "providers": {}}).encode())
+            self.assertIsNone(capabilities.load_cache(path))
+
+
+class CrossProviderScoreTests(unittest.TestCase):
+    def test_aggregate_channel_falls_back_to_unique_score(self):
+        directory = {"schema": 2, "providers": {
+            "deepseek": {"deepseek-flash": {"v": True, "i": 32.0}}}}
+        cat = catalog(provider="tokenhub", directory=directory)
+        self.assertEqual(cat.intelligence("tokenhub", "deepseek-flash"), 32.0)
+
+    def test_aggregate_channel_falls_back_to_speed(self):
+        directory = {"schema": 2, "providers": {
+            "deepseek": {"deepseek-flash": {"i": 32.0, "t": 59.0, "l": 125.0}}}}
+        cat = catalog(provider="tokenhub", directory=directory)
+        self.assertEqual((cat.throughput("tokenhub", "deepseek-flash"),
+                          cat.first_answer("tokenhub", "deepseek-flash")), (59.0, 125.0))
+
+    def test_conflicting_scores_stay_unknown(self):
+        directory = {"schema": 2, "providers": {
+            "a": {"m": {"i": 30.0}}, "b": {"m": {"i": 32.0}}}}
+        cat = catalog(provider="tokenhub", directory=directory)
+        self.assertIsNone(cat.intelligence("tokenhub", "m"))
+
+
+class IntelligenceDisplayTests(unittest.TestCase):
+    def _state(self, directory):
+        state = mock.Mock()
+        state.provider = "deepseek"
+        state.model_id = "deepseek-flash"
+        state.catalog = catalog(directory=directory)
+        return state
+
+    def test_info_rows_show_rounded_score_and_source(self):
+        directory = {
+            "schema": 2,
+            "intel": {"version": 5, "fetched": "2026-12-10"},
+            "providers": {"deepseek": {"deepseek-flash": {
+                "v": True, "c": 1000, "o": 100, "p": [1, 2, 0, 0],
+                "i": 32.4, "t": 59.0, "l": 125.0}}},
+        }
+        rows = {name: (value, source) for name, value, source in models_cmd._rows(self._state(directory))}
+        self.assertEqual(rows["智能指数"], ("32", "Artificial Analysis v5"))
+        self.assertEqual(rows["输出速度"], ("59 tok/s", "Artificial Analysis"))
+        self.assertEqual(rows["首答延迟"], ("125 s", "Artificial Analysis · 含思考"))
+
+    def test_info_rows_report_unknown_without_score(self):
+        directory = {"schema": 2, "providers": {"deepseek": {"deepseek-flash": {
+            "v": True, "c": 1000, "o": 100, "p": [1, 2, 0, 0]}}}}
+        rows = {name: value for name, value, _ in models_cmd._rows(self._state(directory))}
+        self.assertEqual(rows["智能指数"], "未知")
+
+    def test_score_suffix_lists_iq_and_throughput(self):
+        state = mock.Mock()
+        state.catalog.intelligence.side_effect = lambda provider, model: (
+            32.4 if model == "deepseek-flash" else None)
+        state.catalog.throughput.side_effect = lambda provider, model: (
+            59.0 if model == "deepseek-flash" else None)
+        self.assertEqual(model_cmd._score_suffix(state, "deepseek", "deepseek-flash"),
+                         "IQ 32 · 59t/s")
+        self.assertEqual(model_cmd._score_suffix(state, "deepseek", "mystery-model"), "")
 
 
 if __name__ == "__main__":
