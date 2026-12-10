@@ -229,6 +229,7 @@ KEYS: Tuple[Key, ...] = (
     Key("ui.banner_duration", 3.0, "float", "启动动画总时长（秒）", minimum=0.3, maximum=20, apply=APPLY_RESTART),
     Key("ui.banner_animation", "default", "str",
         "启动动画（/config start 选择，或填 cli/animations 与 ~/.aaa/animations 中的文件名）", apply=APPLY_RESTART),
+    Key("ui.startup_info", True, "bool", "启动时打印 MCP、记忆、技能、工具与插件数量", apply=APPLY_RESTART),
     Key("extensions.mcp_timeout", 120, "int", "MCP 连接与调用的超时秒数",
         minimum=5, maximum=3_600, apply=APPLY_IMMEDIATE),
     Key("extensions.hook_timeout", 5.0, "float", "扩展工具拦截器的超时秒数（超时即拒绝该次调用）",

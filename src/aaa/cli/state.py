@@ -340,14 +340,8 @@ class AppState:
         for warning in mode_warnings:
             logging.getLogger(__name__).warning("%s", warning)
         source_labels = _SOURCE_LABELS
-        project_names = [c.name for c in commands.values() if c.source == "project"]
-        project_names += [n for n, s in skill_sources.items() if s == "project"]
+        # 成功加载的数量只进 startup_lines；这里留失败与告警明细。
         project_note = ""
-        if project_names:
-            shown = "、".join(project_names[:6]) + ("…" if len(project_names) > 6 else "")
-            project_note = f"已加载项目级扩展 {len(project_names)} 项（{project['root']}）：{shown}"
-        if registry.loaded:
-            project_note += f"编程式扩展 {len(registry.loaded)} 个：{'、'.join(registry.loaded)}。"
         for name in registry.disabled:
             logging.getLogger(__name__).warning("编程式扩展 %s 加载失败已禁用", name)
         mcp_functions, mcp_failed = plugins.open_mcp_tools(
@@ -587,6 +581,28 @@ class AppState:
             parts.append(probe.hint)
         parts.append("受限模式下命令将逐条确认后直接运行；文件工具照常受进程内策略保护。")
         return "；".join(parts)
+
+    def startup_lines(self) -> List[str]:
+        """交互启动首屏的状态行：MCP 每台一行，然后记忆、技能、工具、插件。"""
+        lines: List[str] = []
+        for name, status in self.mcp_status.items():
+            if status == "已停用":
+                continue
+            result = "已连接" if status == "已加载" else "连接失败"
+            lines.append(f"MCP：{name} {result}")
+        if self.memory == "builtin":
+            memory_label = "内置"
+        elif isinstance(self.memory, MemoryHost):
+            memory_label = f"外置 {getattr(self.memory, 'engine_id', '') or 'external'}"
+        else:
+            memory_label = "未启用"
+        lines.append(f"记忆（memory）：{memory_label}")
+        lines.append(f"技能（skills）：{len(self.skill_sources)}")
+        # agent.tools 是 Agno 实际收到的工具；Agno 自补的记忆/技能读取工具不计。
+        lines.append(f"工具（tools）：{len(getattr(self.runnable, 'tools', None) or ())}")
+        plugins = sum(1 for ext in self.plugin_extensions if getattr(ext, "enabled", False))
+        lines.append(f"插件（plugins）：{plugins + len(self.extension_registry.loaded)}")
+        return lines
 
     def set_mode(self, mode: str, *, persist: bool = False) -> None:
         """权限模式与执行体一起生效；构造失败时保留原模式。"""

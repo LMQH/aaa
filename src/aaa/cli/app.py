@@ -780,6 +780,10 @@ def _run_application(
             banner_view.animate(duration=duration, dirs=animation_dirs)
         except Exception:
             logger.exception("banner rendering failed")
+    if settings.get("ui.startup_info"):
+        print()
+        for line in state.startup_lines():
+            print(line)
     print("输入 /help 查看命令。")
     theme_state = {"current": str(settings.get("ui.theme")), "low": False}
 

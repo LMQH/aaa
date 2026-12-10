@@ -545,7 +545,48 @@ class LoadFailureVisibilityTest(unittest.TestCase):
                 state.close_memory()
         # 失败必须在启动摘要里点名，不能只进日志。
         self.assertIn("加载失败 1 个：bad", note)
-        self.assertIn("编程式扩展 1 个：good", note)
+        # 成功加载的数量只进 startup_lines，不在摘要里列名字。
+        self.assertNotIn("good", note)
+
+    def test_startup_lines_report_mcp_memory_skills_tools_plugins(self) -> None:
+        from aaa.cli.state import AppState
+
+        state = SimpleNamespace(
+            mcp_status={"obsidian": "已加载", "legacy": "已停用", "broken": "连接失败"},
+            memory="builtin",
+            skill_sources={"a": "user", "b": "builtin"},
+            runnable=SimpleNamespace(tools=[object()] * 3),
+            plugin_extensions=[SimpleNamespace(enabled=True), SimpleNamespace(enabled=False)],
+            extension_registry=SimpleNamespace(loaded=["ext"]),
+        )
+        self.assertEqual(
+            AppState.startup_lines(state),
+            [
+                "MCP：obsidian 已连接",
+                "MCP：broken 连接失败",
+                "记忆（memory）：内置",
+                "技能（skills）：2",
+                "工具（tools）：3",
+                "插件（plugins）：2",
+            ],
+        )
+
+    def test_startup_info_shows_disabled_memory_and_defaults_on(self) -> None:
+        from aaa.cli.state import AppState
+        from aaa.config.settings import Settings
+
+        state = SimpleNamespace(
+            mcp_status={},
+            memory=None,
+            skill_sources={},
+            runnable=SimpleNamespace(tools=[]),
+            plugin_extensions=[],
+            extension_registry=SimpleNamespace(loaded=[]),
+        )
+        self.assertEqual(
+            AppState.startup_lines(state)[0], "记忆（memory）：未启用"
+        )
+        self.assertTrue(Settings().get("ui.startup_info"))
 
 
 class SampleExtensionTest(unittest.TestCase):

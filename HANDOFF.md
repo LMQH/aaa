@@ -145,6 +145,18 @@
 
 ## 当前验证证据
 
+### 启动状态块（2026-12-10）
+
+- 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型 + 真实 PTY。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src/aaa/cli/state.py src/aaa/cli/app.py src/aaa/config/settings.py tests/test_extensions.py`
+  2. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest tests.test_extensions tests.test_cli_run_lifecycle tests.test_cli_render tests.test_cli_settings tests.test_cli_menu tests.test_cli_banner`
+  3. PTY 启动真实 CLI（临时 `HOME` + 离线渠道 + 假模型），分别跑 `ui.startup_info=true/false` 与 `ui.banner_enabled=true/false`
+- 预期依据：`src/aaa/cli/DESIGN.md`「启动状态块」与设置表 `ui.startup_info`。
+- 结果：ruff 全过；定向 **163 项通过**（33 + 56 + 74，零 `ResourceWarning`）。PTY 实测横幅之后输出：空行、`记忆（memory）：未启用`、`技能（skills）：7`、`工具（tools）：13`、`插件（plugins）：0`、`输入 /help 查看命令。`；无 MCP 扩展时 `MCP：` 行整行不出现；`ui.startup_info=false` 时只剩 `输入 /help 查看命令。`；横幅关闭与否不影响状态块。
+- 证据位置：`src/aaa/cli/state.py`（`startup_lines`、`project_note` 去句）、`src/aaa/cli/app.py`、`src/aaa/config/settings.py`、`tests/test_extensions.py`、`src/aaa/cli/DESIGN.md`。
+- 未覆盖风险：`MCP：<名> 已连接` 未用真实 MCP 服务器走查，仅由单测覆盖格式化；e2e `P2.14` 在本次运行中因 `tests/pty_cases.py` 的 `Catalog.build` 夹具不接受 `thinking=` 关键字而报 `TypeError`，属既有夹具与当前 `build` 签名不一致，未改动。
+
 ### `aaa update` 升级子命令（2026-12-10）
 
 - 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线单测 + 真机 uv tool 实装副本冒烟。
