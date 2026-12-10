@@ -176,7 +176,7 @@ def _home() -> Path:
 
 
 def hitl_case(record) -> None:
-    """P2.11：离线驱动真实 CLI，核对只读子目录的写入审批：批准后落盘，拒绝即中止。"""
+    """P2.11：离线驱动真实 CLI，核对只读子目录的写入审批：批准后落盘，拒绝只废该次调用。"""
     name = "P2.11 HITL 真实确认（PTY）"
     home = _home()
     work = Path(tempfile.mkdtemp(prefix="aaa-ws-"))
@@ -265,10 +265,10 @@ main()
             return
         time.sleep(0.55)
         repl.send("\x1b")
-        if repl.wait_for("已中止", timeout=10) and not refused.exists():
-            record(name, "PASS", "区内命令自动执行；只读子目录的写入批准后落盘、拒绝即中止")
+        if repl.wait_for("已拒绝", timeout=10) and not refused.exists():
+            record(name, "PASS", "区内命令自动执行；只读子目录的写入批准后落盘、拒绝只废该次调用")
         else:
-            record(name, "FAIL", f"拒绝后应中止且不落盘；尾部：{repl.buffer[-300:]!r}")
+            record(name, "FAIL", f"拒绝后应继续且不落盘；尾部：{repl.buffer[-300:]!r}")
     finally:
         repl.close()
 

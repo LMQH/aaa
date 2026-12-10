@@ -141,8 +141,8 @@
 
 规格 `docs/permissions-design.md`（owner 2026-11-27 批准）已实施在主树：只拦两类动作——命中危险清单的命令、改动可写范围之外的文件，其余一律放行。可写范围是工作区、`/tmp` 与系统临时目录；工作区顶层的 `.git`、`.agents`、`.aws` 可读，改动需确认。判定在 `boundary.judge`，询问在 `cli`，工具层没有审批通道。`danger-full-access` 不询问：危险命令直接拒绝，本轮继续。子代理沿用同一规则，没有审批通道就直接拒绝。委派批确认（`workspace-write` 每批一次）、概览/详情两档（`cli.confirm_detail`）与 per-file 变更队列保留。`read-only` 不动；OS 级沙箱已转主线，见 `docs/sandbox-design.md`。
 
-- **对外可见的变化**：需要拦截的动作每次都问，只有批准与拒绝，没有「本会话总是允许」，也不进审批缓存；交互模式下用户拒绝即中止本轮（界面显示「已中止」），非交互与静默档没有审批通道，拒绝该次调用并把理由回填模型，本轮继续。`--allow-shell` 已删除（owner 2026-11-27），非交互只按判定走。`boundary.command_approval` 配置键、`boundary/danger.py` 与 `cli/diff.py` 已删除；旧配置里的 `boundary.command_approval` 会以「未知配置项已忽略」告警一次，直至下次 `/config` 写回。
-- **已知边界**：命令清单是对部分可静态识别动作的预警，不是沙箱；不判断命令写入是否越界，文件工具的排除规则也不约束命令。混合回合里用户拒绝危险命令后，模型可能仍被调用一次，输出丢弃。Windows 的 PowerShell 清单与跨盘路径未在 Windows 实测。
+- **对外可见的变化**：需要拦截的动作每次都问，只有批准与拒绝，没有「本会话总是允许」，也不进审批缓存；任何模式下拒绝都只废掉该次调用并把理由回填模型，本轮继续，界面留一行「已拒绝」。`--allow-shell` 已删除（owner 2026-11-27），非交互只按判定走。`boundary.command_approval` 配置键、`boundary/danger.py` 与 `cli/diff.py` 已删除；旧配置里的 `boundary.command_approval` 会以「未知配置项已忽略」告警一次，直至下次 `/config` 写回。
+- **已知边界**：命令清单是对部分可静态识别动作的预警，不是沙箱；不判断命令写入是否越界，文件工具的排除规则也不约束命令。Windows 的 PowerShell 清单与跨盘路径未在 Windows 实测。
 - **依赖**：新增直接依赖 `tree-sitter`、`tree-sitter-bash`（解析 `sh -c` 脚本里的字面命令），`pyproject.toml` 与 `uv.lock` 已同步；提交时锁文件变更需显式确认。
 - **脚本解析范围**：实现处理了 `sh`、`bash`、`zsh` 的额外选项与参数写法，范围比规格列出的调用形态更宽；独立 QA 仍发现部分静态脚本结构无法识别。owner 2026-11-27 定：到此为止，不再扩面，剩余强度留给沙箱。
 - **已裁决（owner 2026-11-27）**：
@@ -153,6 +153,19 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### 拒绝审批只废该次调用（2026-12-10）
+
+- 日期与环境：2026-12-10，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src/aaa/cli/run.py tests/test_units.py tests/test_sandbox_integration.py tests/test_cli_permissions.py tests/pty_cases.py`
+  2. `PYTHONPATH=src:tests .venv/bin/python -B -W error::ResourceWarning -m unittest tests.test_units tests.test_cli_permissions tests.test_sandbox_integration tests.test_cli_controller tests.test_cli_run_lifecycle tests.test_cli_menu tests.test_cli_settings`
+  3. `./tests/run.sh`
+  4. `.venv/bin/python tests/e2e.py --pty --only P2.11`
+- 预期依据：`src/aaa/cli/DESIGN.md` 审批段与 `docs/architecture.md` 退出码表——拒绝是工具结果，不是进程结论。
+- 结果：ruff 全过；定向 213 项通过；离线全量 866 项通过（跳过 1）。交互拒绝不再取消整轮，同批剩余要求继续逐条询问，`rejected` 事件每次拒绝一条。
+- 证据位置：`src/aaa/cli/run.py`、`tests/test_units.py`、`tests/test_sandbox_integration.py`、`tests/test_cli_permissions.py`、`tests/pty_cases.py`、`docs/architecture.md`、`docs/commands.md`、`src/aaa/cli/DESIGN.md`。
+- 未覆盖风险：TUI 的「已拒绝」渲染分支只由单测的事件记录覆盖，未在真实终端走查；PTY 用例 P2.11 因 `catalog.py:300` 的 `build(..., thinking=...)` 与 `tests/pty_cases.py` 的 `Catalog.build` 夹具签名不一致而未能启动（既有问题，见本文件 2026-12-10 启动状态块）。
 
 ### 全权限 + 永不询问不再放行危险命令（2026-12-10）
 

@@ -467,16 +467,15 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(approved, set())
         self.assertEqual(allows, set())
 
-    def test_rejection_aborts_and_refuses_the_rest_of_the_batch(self) -> None:
+    def test_rejection_keeps_asking_the_rest_of_the_batch(self) -> None:
         emitter = self.FakeEmitter(False)
         dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
-        inside = self.FakeRequirement("write_file", {"path": "a.txt", "content": "x"})
-        aborted = self._approve([dangerous, inside], emitter)
-        self.assertIn("强制删除", aborted)
+        outside_write = self.FakeRequirement("write_file", {"path": str(self.outside), "content": "x"})
+        self._approve([dangerous, outside_write], emitter)
         self.assertEqual(dangerous.outcome, "rejected:用户拒绝")
-        # 本轮已中止：同批其余要求一并拒绝，不再询问。
-        self.assertEqual(inside.outcome, "rejected:用户拒绝")
-        self.assertEqual(len(emitter.asked), 1)
+        # 拒绝只废这一条：同批其余要求照常询问，用户同样拒绝。
+        self.assertEqual(outside_write.outcome, "rejected:用户拒绝")
+        self.assertEqual(len(emitter.asked), 2)
 
     def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         emitter = self.FakeEmitter(False)
@@ -486,10 +485,10 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(emitter.asked, [])
         self.assertIn("强制删除", dangerous.outcome)
 
-        # 越界才问档（on-request）：询问一次，拒绝则中止。
+        # 越界才问档（on-request）：询问一次，拒绝只废这次调用。
         dangerous_ask = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
-        aborted = self._approve([dangerous_ask], emitter, mode=MODE_FULL, approval=APPROVAL_ON_REQUEST)
-        self.assertIn("强制删除", aborted)
+        self._approve([dangerous_ask], emitter, mode=MODE_FULL, approval=APPROVAL_ON_REQUEST)
+        self.assertEqual(dangerous_ask.outcome, "rejected:用户拒绝")
         self.assertEqual(len(emitter.asked), 1)
 
         emitter.asked.clear()
@@ -950,7 +949,7 @@ class AgentLoopTest(unittest.TestCase):
         self.assertIn(".git", emitter.asked[0][1])
         self.assertEqual((self.workspace / ".git" / "inside.txt").read_text(), "g")
 
-    def test_write_outside_writable_roots_asks_and_rejection_aborts(self) -> None:
+    def test_write_outside_writable_roots_asks_and_rejection_continues(self) -> None:
         self.enter_workspace()
         write = tool_call("write_file", {"path": str(self.outside), "content": "o"})
         _, emitter, _ = self.intercept([write], True)
@@ -961,26 +960,28 @@ class AgentLoopTest(unittest.TestCase):
         self.outside.unlink()
         summary, emitter, model = self.intercept([write], False)
         self.assertFalse(self.outside.exists())
-        # 拒绝即中止：模型不再被调用，本轮以中止收尾，中止只渲染一次。
-        self.assertEqual(len(model.invocations), 1)
-        self.assertTrue(summary.get("aborted"), summary)
-        self.assertTrue(summary.get("cancelled"))
-        self.assertEqual(emitter.events.count("aborted"), 1)
-        self.assertNotIn("cancelled", emitter.events)
+        # 拒绝只废这一次：理由回填模型，本轮继续。
+        self.assertEqual(len(model.invocations), 2)
+        self.assertEqual(summary["content"], "done")
+        self.assertFalse(summary.get("aborted"), summary)
+        self.assertFalse(summary.get("cancelled"))
+        self.assertEqual(emitter.events.count("rejected"), 1)
+        self.assertNotIn("aborted", emitter.events)
 
-    def test_dangerous_commands_ask_and_refusal_aborts(self) -> None:
+    def test_dangerous_commands_ask_and_refusal_continues(self) -> None:
         self.enter_workspace()
         plain_forced = {"args": [FORCED, "-f", "aaa-loop-not-there"]}
         _, emitter, _ = self.intercept([tool_call("run_shell_command", plain_forced)], True)
         self.assertEqual([name for name, _ in emitter.asked], ["run_shell_command"])
         self.assertIn("强制删除", emitter.asked[0][1])
-        # 经 sudo 或脚本解释器包装的同样要问；拒绝后动作不执行，本轮中止。
+        # 经 sudo 或脚本解释器包装的同样要问；拒绝后动作不执行，本轮继续。
         for argv in (plain_forced, {"args": ["sudo", FORCED, "-f", "x"]},
                      {"args": ["sh", "-x", "-c", FORCED + " -f aaa-loop-not-there"]}):
             summary, emitter, model = self.intercept([tool_call("run_shell_command", argv)], False)
             self.assertEqual([name for name, _ in emitter.asked], ["run_shell_command"])
-            self.assertEqual(len(model.invocations), 1)
-            self.assertTrue(summary.get("aborted"), summary)
+            self.assertEqual(len(model.invocations), 2)
+            self.assertFalse(summary.get("aborted"), summary)
+            self.assertEqual(emitter.events.count("rejected"), 1)
 
     def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         self.enter_workspace()
@@ -991,10 +992,10 @@ class AgentLoopTest(unittest.TestCase):
         self.assertTrue(any("强制删除" in result for result in self.tool_results(model)), self.tool_results(model))
         self.assertEqual(len(model.invocations), 2)
         self.assertFalse(summary.get("aborted"))
-        # 越界才问档（on-request）：弹窗询问一次；批准执行、拒绝中止。
+        # 越界才问档（on-request）：弹窗询问一次；拒绝只废这次调用。
         summary_ask, emitter_ask, _ = self.intercept([dangerous], False, MODE_FULL, approval=APPROVAL_ON_REQUEST)
         self.assertEqual([name for name, _ in emitter_ask.asked], ["run_shell_command"])
-        self.assertTrue(summary_ask.get("aborted"))
+        self.assertFalse(summary_ask.get("aborted"))
         _, emitter, _ = self.intercept([tool_call("run_shell_command", {"args": ["git", "status"]})], True, MODE_FULL)
         self.assertEqual(emitter.asked, [])
         _, emitter, _ = self.intercept(

@@ -423,7 +423,7 @@ class CommandEscalationFlowTest(unittest.TestCase):
                 self.assertEqual(emitter_never.prompts, [])
                 self.assertEqual((ws / ".git" / "mark").read_text(encoding="utf-8"), "orig2\n")
 
-                # 3) 交互拒绝提权：中止本轮且不写盘
+                # 3) 交互拒绝提权：只废这次调用，理由回填模型，本轮继续且不写盘
                 model_rej = FakeModel([
                     tool_call("run_shell_command", {
                         "args": write_git_cmd,
@@ -440,7 +440,8 @@ class CommandEscalationFlowTest(unittest.TestCase):
                     approval=APPROVAL_ON_REQUEST, sandbox_available=True,
                     sandbox_policy_obj=policy,
                 )
-                self.assertTrue(summary_rej.get("aborted"))
+                self.assertFalse(summary_rej.get("aborted"))
+                self.assertEqual(summary_rej["content"], "should-not-reach")
                 self.assertEqual((ws / ".git" / "mark").read_text(encoding="utf-8"), "orig2\n")
 
                 # 4) 纵深防御：绕过 HITL 直接调工具传 escalate=True，无单次令牌必拒
@@ -524,7 +525,8 @@ class ExternalToolsAndSkillScriptsTest(unittest.TestCase):
                 )
                 self.assertEqual(calls, ["read"])
                 self.assertEqual([p[0] for p in emitter.prompts], ["mcp_mutate"])
-                self.assertTrue(summary.get("aborted"))
+                self.assertFalse(summary.get("aborted"))
+                self.assertEqual(summary["content"], "done")
 
                 # read-only + never：只读 MCP 放行，未声明只读 MCP 不弹窗直接拒绝并继续回合
                 calls.clear()

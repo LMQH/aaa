@@ -719,9 +719,9 @@ class HumanEmitter:
             self._styled_line(f"  {GLYPH['dot']} {data['message']}", token_ansi("warning", theme))
         elif kind == "cancelled":
             self._styled_line(f"  {GLYPH['fail']} 已取消", token_ansi("warning", theme))
-        elif kind == "aborted":
+        elif kind == "rejected":
             self._styled_line(
-                f"  {GLYPH['fail']} 已中止：{data.get('message') or ''}", token_ansi("error", theme),
+                f"  {GLYPH['fail']} 已拒绝：{data.get('message') or ''}", token_ansi("warning", theme),
             )
 
     def preview_approval(self, name: str, args, description: Optional[str] = None) -> None:
@@ -766,8 +766,8 @@ class PlainEmitter:
                          data.get("error_type"), data.get("error_id"), data.get("message"))
             print(display_message(data.get("message"), data.get("error_type"), data.get("error_id")),
                   file=sys.stderr)
-        elif kind == "aborted":
-            print(f"aborted: {data.get('message') or ''}", file=sys.stderr)
+        elif kind == "rejected":
+            logger.info("已拒绝工具调用：%s", data.get("message") or "")
 
     def ask_approval(self, name: str, args, description: Optional[str] = None,
                      allow_always: bool = True, mandatory: bool = False) -> bool:
@@ -843,8 +843,8 @@ def approve_requirements(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     tool_meta_lookup=None,
-) -> Optional[str]:
-    """逐个处理暂停的要求；只有交互模式下用户明确拒绝才返回说明（本轮中止），否则返回 None。
+) -> None:
+    """逐个处理暂停的要求；拒绝只废掉该次调用，本轮继续。
 
     按权限轴（`SandboxPolicy`）× 交互偏好轴（`ApprovalPolicy`）正交判定：
     - `allow`：自动放行；
@@ -868,7 +868,6 @@ def approve_requirements(
         elif isinstance(emitter, JsonEmitter):
             emitter.ask_approval(name, args, description=f"{name}：{reason}", allow_always=False, mandatory=True)
 
-    aborted = None
     effective_base = Path(judge_base) if judge_base is not None else Path.cwd()
 
     for requirement in requirements:
@@ -891,9 +890,11 @@ def approve_requirements(
                 logger.info("跳过已决议的审批要求：%s", exc)
                 return False
 
-        if aborted:
-            settle(False)
-            continue
+        def reject(reason: str = "用户拒绝") -> None:
+            """用户拒绝了这次调用：拒绝该要求、回填模型，并在界面留一行提示。"""
+            settle(False, reason)
+            emitter.event("rejected", message=f"{name}：{reason}")
+
         if name == SAVE_TOOL:
             grants = save_approvals.get()
             definition = args.get("definition") if isinstance(args, dict) else None
@@ -908,7 +909,7 @@ def approve_requirements(
                 if settle(True):
                     grants[key] = grants.get(key, 0) + 1
             else:
-                settle(False)
+                reject()
             continue
         def deny_req(reason: str) -> None:
             record_deny(name, args, reason)
@@ -929,7 +930,7 @@ def approve_requirements(
             if ask(name, args, description=description, allow_always=False):
                 settle(True)
             else:
-                settle(False)
+                reject()
             continue
         if name in ALWAYS_ASK_TOOLS:
             if approval == APPROVAL_NEVER:
@@ -938,7 +939,7 @@ def approve_requirements(
             if ask(name, args, allow_always=False, mandatory=True):
                 settle(True)
             else:
-                settle(False)
+                reject()
             continue
         confirm_names = (
             memory.confirm_tool_names()
@@ -956,7 +957,7 @@ def approve_requirements(
                 approved.add(key)
                 settle(True)
             else:
-                settle(False)
+                reject()
             continue
         if judge_mode is not None:
             read_only_tool, always_ask = tool_meta_lookup(name) if tool_meta_lookup else (None, False)
@@ -985,8 +986,7 @@ def approve_requirements(
                         grant_override(override_key(name, args, effective_base))
                     settle(True)
                 else:
-                    settle(False)
-                    aborted = aborted or f"{name}：{reason}"
+                    reject()
                 continue
         if approval == APPROVAL_NEVER:
             deny_req("需要用户确认")
@@ -1004,8 +1004,7 @@ def approve_requirements(
                 approved.add(key)
             settle(True)
         else:
-            settle(False)
-    return aborted
+            reject()
 
 
 def _build_run_metadata(
@@ -1514,8 +1513,7 @@ def _drain(
                     _close_reasoning()
                     logger.warning("run cancelled")
                     summary["cancelled"] = True
-                    if not summary.get("aborted"):
-                        render.event("cancelled")
+                    render.event("cancelled")
 
             if paused is None:
                 _close_reasoning()
@@ -1536,7 +1534,7 @@ def _drain(
             retired_events.append(events)
 
             requirements = paused.requirements or []
-            aborted = approve_requirements(
+            approve_requirements(
                 requirements, approved, render, judge_base=judge_base,
                 judge_mode=judge_mode, confirm_detail=confirm_detail,
                 memory=memory, tool_allows=tool_allows,
@@ -1551,11 +1549,6 @@ def _drain(
                 render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
                              error_type=None, error_id=None)
                 break
-            if aborted:
-                # 用户拒绝了需要拦截的动作：先打取消标志再续跑，本轮以取消收尾，模型不再继续。
-                summary["aborted"] = aborted
-                render.event("aborted", message=aborted)
-                agent.cancel_run(run_id=paused.run_id)
             events = agent.continue_run(
                 run_id=paused.run_id,
                 requirements=requirements,

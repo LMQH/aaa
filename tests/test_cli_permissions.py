@@ -198,11 +198,10 @@ class DangerousCommandFullAccessBoundaryTest(unittest.TestCase):
 
         # PlainEmitter 非交互走 approve_requirements：同样拒绝该次调用，但本轮不中止。
         req = _FakeReq("run_shell_command", rm_args)
-        aborted = approve_requirements(
+        approve_requirements(
             [req], approved=set(), emitter=PlainEmitter(),
             judge_base=ws, judge_mode=MODE_FULL, approval=APPROVAL_NEVER,
         )
-        self.assertIsNone(aborted)
         self.assertIsNotNone(req.rejected)
 
 
