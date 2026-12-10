@@ -23,6 +23,7 @@
   - 外部工具（MCP 与 Python 扩展）：`danger-full-access` 下 `hitl` 返回 `confirm`、其余 `allow`；受限模式下显式声明 `read_only=True` 返回 `allow`，未声明或为 `False` 时 `never` 返回 `deny`、其余 `confirm`。
 - **单次审批覆盖令牌**：`cli/run.py` 批准某次越界写、提权命令或无沙箱降级命令后，经 `grant_override(override_key(...))` 写入线程/上下文局部 `ContextVar`；工具层执行前经 `consume_override(...)` 一次性消费，用完即失效，防止模型绕过审批直接传 `escalate=True` 或越界写盘。
 - **危险命令清单（`dangerous_command.py`）**：POSIX 上实质规则为 `rm` 带 force 选项，支持穿透 `sudo`/`env`/`trap` 与 `sh`/`bash`/`zsh -c` 脚本字面解析；Windows 另含强制删除类与拉起外部程序类。清单只用于发现危险，不用于证明安全。
+  - **计划**：清单收窄为「删除目标命中关键路径」、判定与权限档解耦、由 `boundary.critical_path_check` 控制，见 [`critical-path-design.md`](critical-path-design.md)（未实现）。
 
 ## 对外接口
 
