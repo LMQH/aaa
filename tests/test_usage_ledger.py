@@ -62,8 +62,12 @@ def _add_run(path, run_id, session_id, *, inp=1000, out=500, read=0, model="deep
 
 def _touch(path, run_id):
     """让账本认为这个 run 更新过，下次同步会重读它。"""
-    with sqlite3.connect(path) as conn:
+    conn = sqlite3.connect(path)
+    try:
         conn.execute("UPDATE agno_runs SET updated_at = updated_at + 5 WHERE run_id = ?", (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _price(channel, model):
@@ -161,7 +165,11 @@ class LedgerSourceTest(unittest.TestCase):
 
         ledger.sync(_price, self.main, self.usage, self.delegated)
 
-        columns = {row[1] for row in sqlite3.connect(self.usage).execute("PRAGMA table_info(usage_events)")}
+        conn = sqlite3.connect(self.usage)
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(usage_events)")}
+        finally:
+            conn.close()
         self.assertLessEqual({"parent_session_id", "billable_input_tokens"}, columns)
         self.assertEqual(ledger.session_totals("s1", self.usage).usage, (1007, 503, 400, 0))
         # 历史不动：已有金额原样保留；旧的未定价行补价时沿用旧算法，不回头改口径。
