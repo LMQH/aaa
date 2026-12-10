@@ -1,6 +1,7 @@
 """知识库：引擎发现、检索适配与预算、降级、内置构造与 Agent 装配。"""
 
 import io
+import shutil
 import tempfile
 import time
 import unittest
@@ -98,6 +99,7 @@ class SettingsDefaultsTest(unittest.TestCase):
 class RegistryTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-reg-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.engines = self.tmp / "engines"
         self.engines.mkdir()
         (self.engines / "notes.py").write_text(
@@ -128,6 +130,7 @@ class RegistryTest(unittest.TestCase):
 class HostTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-host-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _host(self, engine, **values) -> KnowledgeHost:
         return KnowledgeHost(engine, "fake", _settings(self.tmp, **values))
@@ -196,6 +199,7 @@ class HostTest(unittest.TestCase):
 class BuiltinTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-builtin-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _embed(
         self,
@@ -260,6 +264,7 @@ class BuiltinTest(unittest.TestCase):
 class StoreDiscoveryTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-store-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.stores = self.tmp / "stores"
         self.stores.mkdir()
         (self.stores / "my-store.py").write_text(
@@ -314,6 +319,7 @@ class StoreDiscoveryTest(unittest.TestCase):
 class StateOpenTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-state-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def test_off_returns_none(self) -> None:
         self.assertIsNone(state_mod._open_knowledge(_settings(self.tmp)))
@@ -373,6 +379,7 @@ class FakeKnowledge:
 class AddCommandTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-add-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.doc = self.tmp / "ops.md"
         self.doc.write_text("# 运维\n部署窗口是每周三 02:00。", encoding="utf-8")
 
@@ -442,6 +449,7 @@ class AddCommandTest(unittest.TestCase):
 class AgentWiringTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-agent-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.enterContext(mock.patch.object(agent_mod, "DB_FILE", self.tmp / "sessions.db"))
         self.enterContext(mock.patch.object(agent_mod, "DATA_DIR", self.tmp))
         self.enterContext(mock.patch.object(prompt, "SYSTEM_PROMPT_FILE", self.tmp / "SYSTEM.md"))

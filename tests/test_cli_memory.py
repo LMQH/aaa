@@ -5,6 +5,7 @@
 
 import contextlib
 import io
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +145,7 @@ class EngineSelectorTest(MemoryFixture):
     def setUp(self) -> None:
         super().setUp()
         self.config = Path(tempfile.mkdtemp(prefix="aaa-mem-cfg-")) / "config.toml"
+        self.addCleanup(shutil.rmtree, self.config.parent, ignore_errors=True)
         patcher = mock.patch.object(settings_mod, "CONFIG_FILE", self.config)
         patcher.start()
         self.addCleanup(patcher.stop)

@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -470,6 +471,7 @@ class MemoryToolApprovalTest(unittest.TestCase):
         self.addCleanup(host.close)
         emitter = SimpleNamespace(ask_approval=mock.Mock(return_value=True))
         root = Path(tempfile.mkdtemp(prefix="aaa-judge-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         approve_requirements([requirement], approved, emitter, judge_base=root, judge_mode="workspace-write", memory=host)
         emitter.ask_approval.assert_called_once()
         requirement.confirm.assert_called_once()

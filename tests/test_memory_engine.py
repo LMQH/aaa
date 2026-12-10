@@ -4,6 +4,7 @@
 与超范围页返回 `([], 0)` 都是 Agno 原生行为，正是适配层要贴住的边界。
 """
 
+import shutil
 import tempfile
 import time
 import unittest
@@ -60,6 +61,7 @@ def _memory(text: str, user_id: str, updated_at: int, topics=None) -> UserMemory
 class NativeMemoryReadTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-memory-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.db = SqliteDb(db_file=str(self.tmp / "sessions.db"))
         self.addCleanup(self.db.db_engine.dispose)
 
@@ -97,6 +99,7 @@ class NativeMemoryReadTest(unittest.TestCase):
 class MemoryEngineSettingsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mem-cfg-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         patcher = mock.patch.object(settings_mod, "CONFIG_FILE", self.tmp / "config.toml")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -128,6 +131,7 @@ class MemoryEngineSettingsTest(unittest.TestCase):
 class EngineRegistryTest(unittest.TestCase):
     def test_local_file_plugin_is_discovered_and_loaded(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="aaa-mem-plugin-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         (tmp / "local-fake.py").write_text(
             "class Engine:\n"
             "    def __init__(self, data_dir): self.data_dir = data_dir\n"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +59,7 @@ class FakeChat:
 class EngineCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="miniviking-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.chat = FakeChat()
         self.enterContext(mock.patch("miniviking.engine.build_client", return_value=self.chat))
         self.enterContext(mock.patch("miniviking.engine.build_embedder", return_value=None))
@@ -257,6 +259,7 @@ class SkillTest(EngineCase):
 class ConfigTest(unittest.TestCase):
     def test_invalid_config_falls_back(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="miniviking-config-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         (tmp / "config.toml").write_text("not = [toml", encoding="utf-8")
         loaded = config_module.load(tmp)
         self.assertEqual(loaded.limits.max_memories_per_turn, 6)
@@ -264,6 +267,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_limits_are_clamped(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="miniviking-config-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         (tmp / "config.toml").write_text(
             "[limits]\nmax_memories_per_turn = 99\nchunk_chars = 10\n", encoding="utf-8",
         )
@@ -368,6 +372,7 @@ class FakeEmbedder:
 class EmbedTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="miniviking-embed-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.chat = FakeChat()
         self.identity = MemoryIdentity(user_id="alice", agent_id="aaa-main", session_id="s1", run_id="r1")
 
@@ -485,9 +490,11 @@ class EmbedderBuildTest(unittest.TestCase):
         from miniviking.embed import LocalBGE, build_embedder
 
         # 本地推理任何失败（依赖缺失、下载失败）都应降级为 None 并告警。
+        cache = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, cache, ignore_errors=True)
         with mock.patch.object(LocalBGE, "__init__", side_effect=RuntimeError("下载失败")), \
                 self.assertLogs("aaa.memory.miniviking", level="WARNING"):
-            self.assertIsNone(build_embedder(self._settings(), Path(tempfile.mkdtemp())))
+            self.assertIsNone(build_embedder(self._settings(), cache))
 
     def test_logical_name_strips_org_prefix(self) -> None:
         from miniviking.embed import _logical_name
@@ -571,6 +578,7 @@ class EmbedInstallTest(unittest.TestCase):
 class CloseTest(unittest.TestCase):
     def test_close_stops_worker(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="miniviking-close-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         with mock.patch("miniviking.engine.build_client", return_value=FakeChat()), \
                 mock.patch("miniviking.engine.build_embedder", return_value=None):
             engine = Engine(tmp / "data", client=FakeChat())

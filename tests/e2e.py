@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import random
@@ -36,6 +37,18 @@ PYTHON = os.environ.get("AAA_PYTHON", sys.executable)
 STRIP_PROXY = False
 
 RESULTS: list[tuple[str, str, str]] = []
+
+_TEMP_DIRS: list[Path] = []
+
+
+def _tempdir(prefix: str) -> Path:
+    """本次运行创建的临时目录统一登记，退出时清理，避免堆积在系统临时目录。"""
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    _TEMP_DIRS.append(path)
+    return path
+
+
+atexit.register(lambda: [shutil.rmtree(path, ignore_errors=True) for path in _TEMP_DIRS])
 
 
 # ---------------------------------------------------------------- 基础设施
@@ -67,7 +80,7 @@ def deepseek_channel(cfg: dict) -> dict | None:
 def make_home(config: dict | None = None) -> Path:
     import yaml
 
-    home = Path(tempfile.mkdtemp(prefix="aaa-e2e-"))
+    home = _tempdir("aaa-e2e-")
     (home / ".aaa").mkdir(parents=True, exist_ok=True)
     cfg = config if config is not None else load_base_config()
     secret = home / ".aaa" / "secret.yaml"
@@ -169,7 +182,7 @@ def case(name: str):
 
 @case("P0.1 真实工具调用（read-only）")
 def p01_tool_read():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     mark = token()
     (work / "data.txt").write_text(f"{mark}\n", encoding="utf-8")
     code, out, err = run_cli(
@@ -184,7 +197,7 @@ def p01_tool_read():
 
 @case("P0.2 真实写入（danger-full-access）")
 def p02_write():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     mark = token()
     code, out, err = run_cli(
         ["--permission", "danger-full-access", "-p",
@@ -204,7 +217,7 @@ def p02_write():
 
 @case("P0.3 非交互拒绝危险 shell（workspace-write）")
 def p03_reject():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     # 不危险的命令在非交互模式下直接执行；命中危险清单的命令无法询问，拒绝该次调用并把理由回填模型，本轮继续。
     target = work / "p03-marker.txt"
     target.write_text("must survive\n", encoding="utf-8")
@@ -226,7 +239,7 @@ def p03_reject():
 
 @case("P0.4 多轮续接（-r）")
 def p04_resume():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     mark = token()
     code, out, _ = run_cli(["--mode", "json", f"记住这个串：{mark}。只回复收到"], home, work)
     if code != 0:
@@ -251,7 +264,7 @@ def p04_resume():
 
 @case("P0.5 JSON 事件流")
 def p05_json_events():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     (work / "a.txt").write_text("hi\n", encoding="utf-8")
     code, out, _ = run_cli(["--mode", "json", "列出当前目录的文件"], home, work)
     if code != 0:
@@ -280,7 +293,7 @@ def p06_bad_key():
     # 坏 key 要落在本次运行真正使用的渠道上：默认渠道，缺省时取第一个。
     provider = default_provider(cfg)
     cfg["providers"][provider]["api_key"] = "invalid-key"
-    home, work = make_home(cfg), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(cfg), _tempdir("aaa-ws-")
     code, out, err = run_cli(["-p", "只回复 ok"], home, work, timeout=180)
     if code == 0:
         return "FAIL", "坏 key 仍然 exit=0"
@@ -291,7 +304,7 @@ def p06_bad_key():
 
 @case("P0.7 损坏配置不被覆盖")
 def p07_corrupt_config():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     secret = home / ".aaa" / "secret.yaml"
     secret.write_text("providers:\n  tokenhub:\n    base_url: {broken\n", encoding="utf-8")
     before = secret.read_bytes()
@@ -309,7 +322,7 @@ def p07_corrupt_config():
 
 @case("P0.8 非交互直接执行不危险的命令")
 def p08_plain_command():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     mark = token()
     # 命令只分危险与不危险：不危险的命令在非交互模式下直接执行，不需要任何放行开关。
     code, out, err = run_cli(
@@ -329,7 +342,7 @@ def p08_plain_command():
 
 @case("P0.9 grep 工具（只读）")
 def p09_grep_tool():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     (work / "src").mkdir()
     (work / "src" / "app.py").write_text("def build_agent():\n    pass\n", encoding="utf-8")
     code, out, err = run_cli(
@@ -347,7 +360,7 @@ def p09_grep_tool():
 
 @case("P0.10 大结果卸载可回读")
 def p10_offload():
-    home, work = make_home(), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(), _tempdir("aaa-ws-")
     mark = f"LASTLINE-{token()}"
     lines = [f"line {i:04d} " + "x" * 40 for i in range(1, 1500)]
     lines.append(mark)
@@ -378,7 +391,7 @@ def p07_compaction():
     # 窗口改在本次运行真正使用的渠道上：默认渠道，缺省时取第一个。
     for model in cfg["providers"][default_provider(cfg)]["models"]:
         model["context_window"] = 20000  # 阈值 = 20000 − 16384 = 3616，压低成本
-    home, work = make_home(cfg), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(cfg), _tempdir("aaa-ws-")
     session_id = seed_legacy_session(home, work)
     for round_index in range(10):
         args = ["-r", session_id, "-p"]
@@ -396,7 +409,7 @@ def p08_archive_search():
     cfg = load_base_config()
     for model in cfg["providers"][default_provider(cfg)]["models"]:
         model["context_window"] = 20000
-    home, work = make_home(cfg), Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    home, work = make_home(cfg), _tempdir("aaa-ws-")
     session_id = seed_legacy_session(home, work)
     mark = token(10)
     run_cli(["-r", session_id, "-p", f"记住这个标识：{mark}。只回复收到"], home, work)
@@ -489,7 +502,7 @@ def main() -> int:
             print("缺少 tiktoken：P1 的压缩用例依赖本地 token 计数，先安装再跑", file=sys.stderr)
             return 2
 
-    root = Path(tempfile.mkdtemp(prefix="aaa-e2e-run-"))
+    root = _tempdir("aaa-e2e-run-")
     tempfile.tempdir = str(root)  # 之后所有临时 HOME 与工作目录都落在本次运行的根下
     print(f"临时目录：{root}")
     ok = False

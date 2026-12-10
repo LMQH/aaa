@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import pty
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,18 @@ PYTHON = os.environ.get("AAA_PYTHON", sys.executable)
 
 # 向导交互的等待上限：探查模型需要一次网络请求。
 PROMPT_TIMEOUT = 120.0
+
+_TEMP_DIRS: list[Path] = []
+
+
+def _tempdir(prefix: str) -> Path:
+    """本次运行创建的临时目录统一登记，退出时清理，避免堆积在系统临时目录。"""
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    _TEMP_DIRS.append(path)
+    return path
+
+
+atexit.register(lambda: [shutil.rmtree(path, ignore_errors=True) for path in _TEMP_DIRS])
 
 
 class PtyRepl:
@@ -170,7 +184,7 @@ Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
 
 
 def _home() -> Path:
-    home = Path(tempfile.mkdtemp(prefix="aaa-pty-"))
+    home = _tempdir("aaa-pty-")
     (home / ".aaa").mkdir(parents=True, exist_ok=True)
     return home
 
@@ -179,7 +193,7 @@ def hitl_case(record) -> None:
     """P2.11：离线驱动真实 CLI，核对只读子目录的写入审批：批准后落盘，拒绝只废该次调用。"""
     name = "P2.11 HITL 真实确认（PTY）"
     home = _home()
-    work = Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    work = _tempdir("aaa-ws-")
     readonly = work / ".git"
     readonly.mkdir()
     inside = work / "inside"
@@ -278,7 +292,7 @@ def wizard_case(record, api_key: str) -> None:
     name = "P2.12 /provide 真实向导（PTY）"
     home = _home()
     secret = home / ".aaa" / "secret.yaml"
-    repl = PtyRepl(home, Path(tempfile.mkdtemp(prefix="aaa-ws-")))
+    repl = PtyRepl(home, _tempdir("aaa-ws-"))
     try:
         if not repl.wait_for("首次启动"):
             record(name, "FAIL", f"未进入向导；尾部：{repl.buffer[-200:]}")
@@ -346,7 +360,7 @@ def preset_case(record) -> None:
     name = "P2.13 /provide 预置向导（PTY）"
     home = _home()
     secret = home / ".aaa" / "secret.yaml"
-    repl = PtyRepl(home, Path(tempfile.mkdtemp(prefix="aaa-ws-")))
+    repl = PtyRepl(home, _tempdir("aaa-ws-"))
     try:
         if not repl.wait_for("首次启动"):
             record(name, "FAIL", f"未进入向导；尾部：{repl.buffer[-200:]}")
@@ -412,7 +426,7 @@ def visual_case(record) -> None:
     """P2.14：视觉与运行态——顶细线/状态条渲染、主题与动效热切、Esc 只打断且保留草稿。"""
     name = "P2.14 视觉与运行态（PTY）"
     home = _home()
-    work = Path(tempfile.mkdtemp(prefix="aaa-ws-"))
+    work = _tempdir("aaa-ws-")
     secret = home / ".aaa" / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
@@ -529,7 +543,7 @@ def collaboration_case(record) -> None:
         "---\nname: 答疑\ndescription: 只答疑不改代码\nbadge: ASK\norder: 20\n---\n只答疑不改代码",
         encoding="utf-8",
     )
-    work = Path(tempfile.mkdtemp(prefix="aaa-collab-"))
+    work = _tempdir("aaa-collab-")
     secret = home / ".aaa" / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
@@ -711,8 +725,8 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
 def model_governance_case(record):
     """P5 真实终端主路径：/provide 标嵌入模型与维度、/model list 交互编表、/model deep 持久化跨重启、清空在用 deep 自动回退。"""
     name = "P5.1 四层模型治理与 /provide + /model 交互（PTY）"
-    home = Path(tempfile.mkdtemp(prefix="aaa-pty-gov-"))
-    work = Path(tempfile.mkdtemp(prefix="aaa-pty-gov-work-"))
+    home = _tempdir("aaa-pty-gov-")
+    work = _tempdir("aaa-pty-gov-work-")
     (home / ".aaa").mkdir(parents=True)
     # 初始不预写任何模型表；alpha/embed-a 尚未标记为 embedding，由 /provide 交互配置
     (home / ".aaa" / "secret.yaml").write_text(

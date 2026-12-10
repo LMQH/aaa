@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -378,6 +379,7 @@ class SessionToolAllowTest(unittest.TestCase):
 
         confirmed, asked, allows, approved = [], [], set(), set()
         root = Path(tempfile.mkdtemp(prefix="aaa-judge-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         approve_requirements(
             [self._requirement("run_shell_command", {"args": ["r" + "m", "-f", "x"]}, confirmed)],
             approved, self._emitter(asked), judge_base=root, judge_mode="workspace-write", tool_allows=allows,
@@ -396,6 +398,7 @@ class SessionToolAllowTest(unittest.TestCase):
                 asked.append(name) or True,
         )
         root = Path(tempfile.mkdtemp(prefix="aaa-judge-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         approve_requirements(
             [self._requirement("mcp_echo", {"x": 1}, confirmed)],
             set(), emitter, judge_base=root, judge_mode="workspace-write",

@@ -1,6 +1,7 @@
 """可插拔外部渲染器：探测、围栏识别、渲染与失败降级、Markdown 流接管。"""
 
 import os
+import shutil
 import stat
 import tempfile
 import time
@@ -222,15 +223,14 @@ class RealTexTest(unittest.TestCase):
     """
 
     def test_real_tex_renders_formula_to_png(self) -> None:
-        import shutil
-        import tempfile
-
         if not (shutil.which("latex") and shutil.which("dvipng")):
             self.skipTest("未安装 latex/dvipng")
         spec = renderers.RENDERERS["math"]
+        cache = Path(tempfile.mkdtemp(prefix="aaa-realtex-"))
+        self.addCleanup(shutil.rmtree, cache, ignore_errors=True)
         out = renderers.render(
             spec, r"\frac{a}{b} + \sqrt{x^2 + 1} = \sum_{i=1}^{n} x_i",
-            timeout=120, cache_dir=Path(tempfile.mkdtemp(prefix="aaa-realtex-")),
+            timeout=120, cache_dir=cache,
         )
         self.assertIsNotNone(out, "真实 TeX 未产出图片：包装写法可能已退化")
         width, height = images.dimensions(out.read_bytes())

@@ -190,6 +190,7 @@ class PolicyTest(unittest.TestCase):
 
     def test_writable_roots(self) -> None:
         base = Path(tempfile.mkdtemp(prefix="aaa-roots-")).resolve()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         roots = writable_roots(base)
         for expected in (base, Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve()):
             self.assertIn(expected, roots)
@@ -370,6 +371,7 @@ class ApprovalTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="aaa-judge-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         # 「可写范围之外」要放在系统临时目录之外：工作区、/tmp 与系统临时目录本来就可写。
         self.outside = Path.home() / ".aaa-judge-outside.txt"
         self.addCleanup(lambda: self.outside.unlink(missing_ok=True))
@@ -536,6 +538,7 @@ def _process_alive(pid: int) -> bool:
 class ShellJobTest(unittest.TestCase):
     def setUp(self) -> None:
         self.work = Path(tempfile.mkdtemp(prefix="aaa-jobs-"))
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
         self.tools = ProcessTools(base_dir=self.work)
 
     def tearDown(self) -> None:
@@ -629,6 +632,7 @@ class ShellJobTest(unittest.TestCase):
 class SessionIndexTest(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Path(tempfile.mkdtemp(prefix="aaa-idx-")) / "sessions.db"
+        self.addCleanup(shutil.rmtree, self.db.parent, ignore_errors=True)
 
     def test_latest_per_cwd_and_sequence(self) -> None:
         self.assertIsNone(index.latest(self.db, "/w"))
@@ -653,6 +657,7 @@ class SessionIndexTest(unittest.TestCase):
 class SettingsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-cfg-")) / "config.toml"
+        self.addCleanup(shutil.rmtree, self.tmp.parent, ignore_errors=True)
         self._patch = mock.patch.object(settings_mod, "CONFIG_FILE", self.tmp)
         self._patch.start()
 
@@ -772,6 +777,7 @@ class ConfirmToolkit(Toolkit):
 class AgentLoopTest(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Path(tempfile.mkdtemp(prefix="aaa-loop-")) / "sessions.db"
+        self.addCleanup(shutil.rmtree, self.db.parent, ignore_errors=True)
         self._agents: list[Agent] = []
 
     def tearDown(self) -> None:
@@ -1072,6 +1078,7 @@ class AgentLoopTest(unittest.TestCase):
 class ExportCommandTest(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Path(tempfile.mkdtemp(prefix="aaa-export-")) / "sessions.db"
+        self.addCleanup(shutil.rmtree, self.db.parent, ignore_errors=True)
         self._agents: list[Agent] = []
 
     def tearDown(self) -> None:
@@ -1106,6 +1113,7 @@ class ExportCommandTest(unittest.TestCase):
         agent = self._agent([text("回答")])
         agent.run("问题", session_id="s-e2")
         out_dir = Path(tempfile.mkdtemp(prefix="aaa-export2-"))
+        self.addCleanup(shutil.rmtree, out_dir, ignore_errors=True)
         state = self._state(agent, "s-e2")
         target = out_dir / "chosen.md"
         buf = io.StringIO()
@@ -1149,6 +1157,7 @@ class ExportCommandTest(unittest.TestCase):
         agent.run("问题一", session_id="s-e")
         agent.run("问题二", session_id="s-e")
         out_dir = Path(tempfile.mkdtemp(prefix="aaa-export-"))
+        self.addCleanup(shutil.rmtree, out_dir, ignore_errors=True)
         state = self._state(agent, "s-e")
         buf = _io.StringIO()
         with _cl.redirect_stdout(buf):
@@ -1163,6 +1172,7 @@ class ExportCommandTest(unittest.TestCase):
 class PluginsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-plugins-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def test_discover_commands_filters_names(self) -> None:
         d = self.tmp / "commands"
@@ -1250,6 +1260,7 @@ class PluginsTest(unittest.TestCase):
     def test_create_tools_validate_and_write(self) -> None:
 
         home = Path(tempfile.mkdtemp(prefix="aaa-inst-"))
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         with mock.patch.object(plugins, "COMMANDS_DIR_DEFAULT", home / "commands"), \
              mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", home / "extensions"), \
              mock.patch.object(plugins, "SKILLS_ROOT_DEFAULT", home / ".agents" / "skills"):
@@ -1295,6 +1306,7 @@ class McpBridgeTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def tearDown(self) -> None:
         # 显式关掉打开的会话：否则进程退出时 daemon 线程被硬杀，喷 Task destroyed 警告。
@@ -1341,6 +1353,7 @@ class McpBridgeTest(unittest.TestCase):
 class UsageTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-usage-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.sessions = self.tmp / "sessions.db"
         self.usage = self.tmp / "usage.db"
         self._create_sessions()
@@ -1545,6 +1558,7 @@ class UsageTest(unittest.TestCase):
 class UsageStatsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="aaa-cmdstats-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.file = self.root / "command_usage.json"
         patcher = mock.patch.object(usage_stats, "COMMAND_USAGE_FILE", self.file)
         patcher.start()

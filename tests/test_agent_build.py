@@ -5,6 +5,7 @@
 构造期报错，原生记忆跨重建仍可见且按 user_id 隔离注入。
 """
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +85,7 @@ class ToolEngine(FakeExternalEngine):
 class BuildAgentTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-build-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         patcher_db = mock.patch.object(agent_mod, "DB_FILE", self.tmp / "sessions.db")
         patcher_dir = mock.patch.object(agent_mod, "DATA_DIR", self.tmp)
         patcher_db.start()

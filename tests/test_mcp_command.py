@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,7 @@ def _ext(root: Path, name: str, *, enabled=True, source="user", command="uvx mcp
 class McpAddTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         patcher = mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -77,6 +79,7 @@ class McpAddTest(unittest.TestCase):
 class McpRemoveTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         patcher = mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -120,9 +123,13 @@ class McpListTest(unittest.TestCase):
         return buf.getvalue()
 
     def test_lists_names_status_and_target(self) -> None:
+        weather_home = Path(tempfile.mkdtemp(prefix="aaa-mcp-cmd-"))
+        remote_home = Path(tempfile.mkdtemp(prefix="aaa-mcp-cmd-"))
+        self.addCleanup(shutil.rmtree, weather_home, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, remote_home, ignore_errors=True)
         exts = [
-            _ext(Path(tempfile.mkdtemp()), "weather", enabled=True),
-            _ext(Path(tempfile.mkdtemp()), "remote", enabled=False, command=""),
+            _ext(weather_home, "weather", enabled=True),
+            _ext(remote_home, "remote", enabled=False, command=""),
         ]
         exts[1].spec.clear()
         exts[1].spec["url"] = "https://example.com/mcp"
@@ -142,6 +149,7 @@ class McpListTest(unittest.TestCase):
 class McpTestTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def _run(self, state, text, probe):
         buf = io.StringIO()
@@ -195,6 +203,7 @@ class McpDispatchTest(unittest.TestCase):
 class AddMcpServerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         patcher = mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
