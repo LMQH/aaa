@@ -20,6 +20,9 @@ usage() {
   --mirror tuna      只用清华镜像
   --mirror aliyun    只用阿里镜像
   --index-url URL    指定 PyPI 索引地址
+
+环境变量:
+  AAA_SKIP_SANDBOX_SETUP=1  跳过 Linux 沙箱组件（bubblewrap）安装询问
 EOF
 }
 
@@ -174,6 +177,87 @@ fi
 BIN=$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")
 PATH="$BIN:$PATH"
 export PATH
+
+# ---- 沙箱组件：仅 Linux/WSL 需要 bubblewrap；任何失败都只降级，不阻断安装 ----
+bwrap_ready() {
+    command -v bwrap >/dev/null 2>&1 &&
+        bwrap --ro-bind / / --dev /dev --proc /proc -- true >/dev/null 2>&1
+}
+
+have_tty() {
+    ( : </dev/tty ) 2>/dev/null
+}
+
+run_root() {
+    if [ -n "${SUDO:-}" ]; then sudo "$@"; else "$@"; fi
+}
+
+install_bwrap() {
+    if command -v apt-get >/dev/null 2>&1; then
+        if ! run_root apt-get install -y bubblewrap >/dev/null 2>&1; then
+            run_root apt-get update -qq >/dev/null 2>&1 &&
+                run_root apt-get install -y bubblewrap >/dev/null 2>&1
+        fi
+    elif command -v dnf >/dev/null 2>&1; then
+        run_root dnf install -y bubblewrap >/dev/null 2>&1
+    elif command -v pacman >/dev/null 2>&1; then
+        run_root pacman -S --noconfirm bubblewrap >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+setup_sandbox() {
+    case "$(uname -s)" in
+        Linux) ;;
+        *) return 0 ;;
+    esac
+    if [ "${AAA_SKIP_SANDBOX_SETUP:-}" = "1" ]; then
+        return 0
+    fi
+    if bwrap_ready; then
+        echo "沙箱：已就绪（bubblewrap）"
+        return 0
+    fi
+    if ! have_tty; then
+        echo "沙箱：未安装 bubblewrap，受限模式下的命令将逐条向你确认。" >&2
+        echo "      需要系统级隔离时，可在终端里重跑本安装脚本补装。" >&2
+        return 0
+    fi
+    printf '这台机器还缺一个系统组件（bubblewrap），装上后命令会被系统级隔离保护。\n不装也能正常使用，只是有风险的命令会逐条向你确认。\n现在安装吗？[Y/n] ' > /dev/tty
+    answer=""
+    read -r answer < /dev/tty || answer=""
+    case "$answer" in
+        ""|y|Y|yes|YES) ;;
+        *)
+            echo "已跳过沙箱组件安装；有风险的命令将逐条向你确认。"
+            return 0
+            ;;
+    esac
+    SUDO=""
+    if [ "$(id -u)" -ne 0 ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+        else
+            echo "沙箱：当前账户不是 root 且没有 sudo，无法安装 bubblewrap；受限命令将逐条确认。" >&2
+            return 0
+        fi
+    fi
+    if ! install_bwrap; then
+        echo "沙箱：bubblewrap 安装失败（可能是网络或软件源问题）；受限命令将逐条确认。" >&2
+        echo "      稍后可手动执行：sudo apt install bubblewrap" >&2
+        return 0
+    fi
+    if bwrap_ready; then
+        echo "沙箱：已就绪（bubblewrap）"
+    else
+        echo "沙箱：bubblewrap 已装上，但当前系统限制了用户命名空间（如 Ubuntu 24.04 的 AppArmor 策略）。" >&2
+        echo "      受限命令将逐条确认；机制见 docs/sandbox-design.md。" >&2
+    fi
+    return 0
+}
+
+setup_sandbox
 
 if command -v aaa >/dev/null 2>&1; then
     echo "完成：$(aaa --version)"
