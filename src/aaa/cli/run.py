@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from agno.agent import Agent
 from agno.run import agent as agent_events
@@ -1053,6 +1053,7 @@ def stream_run(
     approval: str = APPROVAL_ON_REQUEST,
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
+    on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
 ) -> Dict:
     """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。"""
     render = emitter or HumanEmitter()
@@ -1081,6 +1082,7 @@ def stream_run(
         approval=approval,
         sandbox_available=sandbox_available,
         sandbox_policy_obj=sandbox_policy_obj,
+        on_usage=on_usage,
     )
 
 
@@ -1124,6 +1126,7 @@ def stream_continue(
     approval: str = APPROVAL_ON_REQUEST,
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
+    on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
 ) -> Dict:
     """从某个既有 run 分叉/重生成：`/edit`（fork+新文本）与 `/redo`（regenerate）共用。
 
@@ -1157,6 +1160,7 @@ def stream_continue(
         approval=approval,
         sandbox_available=sandbox_available,
         sandbox_policy_obj=sandbox_policy_obj,
+        on_usage=on_usage,
     )
 
 
@@ -1177,6 +1181,7 @@ def _drain(
     approval: str = APPROVAL_ON_REQUEST,
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
+    on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
     tool_start: Dict[str, float] = {}
@@ -1378,6 +1383,15 @@ def _drain(
                     _close_reasoning()
                     if getattr(event, "input_tokens", None):
                         summary["context_tokens"] = event.input_tokens
+                    if on_usage is not None:
+                        # 状态条按请求累计用量与花费；回调出问题不能影响这一轮运行。
+                        try:
+                            on_usage(tuple(
+                                getattr(event, name, 0) or 0
+                                for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+                            ), getattr(event, "model_provider", None))
+                        except Exception:
+                            logger.exception("usage callback failed")
                     if interactive_render:
                         elapsed = time.monotonic() - model_req_started if model_req_started is not None else None
                         render.event(

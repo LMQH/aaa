@@ -698,6 +698,41 @@ class DelegationTest(unittest.TestCase):
         records = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual([row["content"] for row in records if row["type"] == "result"], ["partial quote"])
 
+    def test_child_run_is_attributed_to_the_parent_session(self):
+        """子任务 run 的 metadata 带主会话与渠道归因，账本据此把它并入主会话；模型看到的行没有这些内部键。"""
+        import sqlite3
+
+        from agno.metrics import MessageMetrics
+        from agno.models.response import ModelResponse
+
+        from aaa.usage import ledger
+
+        spec = bundle("worker", actor())
+        model = FakeModel([ModelResponse(
+            content="worker done",
+            response_usage=MessageMetrics(
+                input_tokens=300, output_tokens=20, cache_read_tokens=100, total_tokens=320,
+            ),
+        )])
+        out = self.run_main(self.main([register(spec), delegate("worker")], {"worker": lambda: model}))
+
+        rows = [row for payload in out for row in payload.get("tasks", [])]
+        self.assertTrue(rows, out)
+        self.assertEqual([key for row in rows for key in row if key.startswith("aaa_")], [])
+
+        run = self.background._database().get_run(rows[-1]["run_id"])
+        self.assertEqual(run.metadata["aaa_parent_session_id"], "first")
+        self.assertEqual(run.metadata["aaa_model_channels"], {"worker": "offline"})
+
+        usage_db = self.root / "usage.db"
+        ledger.sync(None, self.root / "no-main.db", usage_db, self.root / "delegations.db")
+        with contextlib.closing(sqlite3.connect(usage_db)) as conn:
+            stored = conn.execute(
+                "SELECT session_id, parent_session_id, input_tokens, output_tokens, cache_read_tokens"
+                " FROM usage_events"
+            ).fetchall()
+        self.assertEqual(stored, [(run.session_id, "first", 300, 20, 100)])
+
 
 class WorkflowCommandStepTest(unittest.TestCase):
     """Workflow 确定性 command / 随包脚本步骤、Condition 谓词增强与 HITL 审阅回归。"""

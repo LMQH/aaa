@@ -630,6 +630,15 @@ def audit_target(resolved: ResolvedTarget, catalog: Any) -> Tuple[str, ...]:
     return tuple(warnings)
 
 
+def merge_model_channels(model_channels: Dict[str, Optional[str]], target: ResolvedTarget) -> None:
+    """把一个模型表 `[primary, *fallbacks]` 并入 `model_id -> 渠道`；跨渠道同名记 `None`（歧义）。"""
+    for entry in (target.primary, *target.fallbacks):
+        if entry.model_id not in model_channels:
+            model_channels[entry.model_id] = entry.provider
+        elif model_channels[entry.model_id] != entry.provider:
+            model_channels[entry.model_id] = None
+
+
 def build_channel_attribution(
     main_target: ResolvedTarget,
     memory_target: Optional[ResolvedTarget] = None,
@@ -646,11 +655,7 @@ def build_channel_attribution(
         role_channels["memory_model"] = memory_target.primary.provider
 
     model_channels: Dict[str, Optional[str]] = {}
-    for entry in (main_target.primary, *main_target.fallbacks):
-        if entry.model_id not in model_channels:
-            model_channels[entry.model_id] = entry.provider
-        elif model_channels[entry.model_id] != entry.provider:
-            model_channels[entry.model_id] = None
+    merge_model_channels(model_channels, main_target)
 
     return {
         "channel": main_target.primary.provider,

@@ -22,6 +22,30 @@ def _user_key(owner: tuple[str, str]) -> str:
     return json.dumps(owner, ensure_ascii=False, separators=(",", ":"))
 
 
+def _public(metadata):
+    """交给模型的那一份行：去掉只供账本使用的 `aaa_` 内部键。"""
+    return {key: value for key, value in (metadata or {}).items() if not key.startswith("aaa_")}
+
+
+def _usage_events(output, metadata):
+    """终态 run 的逐模型用量 `[(渠道, 模型, 输入, 输出, 缓存读, 缓存写, 协议)]`。
+
+    渠道按派发时记在 metadata 的 `aaa_model_channels` 解析；对不上就记 None（未定价），不猜。
+    """
+    channels = (metadata or {}).get("aaa_model_channels") or {}
+    details = getattr(getattr(output, "metrics", None), "details", None)
+    events = []
+    for entries in (details or {}).values():
+        for metrics in entries or []:
+            tokens = tuple(getattr(metrics, name, 0) or 0 for name in (
+                "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+            ))
+            if any(tokens):
+                model_id = getattr(metrics, "id", None)
+                events.append((channels.get(model_id), model_id, *tokens, getattr(metrics, "provider", None)))
+    return events
+
+
 class BackgroundDelegation:
     """Agno owns execution and storage; only delivery interest is process-local."""
 
@@ -31,6 +55,7 @@ class BackgroundDelegation:
         self.path = path
         self.loop = None
         self.notify = None
+        self.settled = None
         self._db = None
         self._watchers = {}
         self._closed = False
@@ -45,8 +70,8 @@ class BackgroundDelegation:
             self._db = SqliteDb(db_file=str(self.path))
         return self._db
 
-    def attach(self, loop, notify):
-        self.loop, self.notify = loop, notify
+    def attach(self, loop, notify, settled=None):
+        self.loop, self.notify, self.settled = loop, notify, settled
 
     def reset_wait(self):
         self._interrupted = False
@@ -102,7 +127,7 @@ class BackgroundDelegation:
 
     def _report_read_failure(self, owner, metadata, run_id):
         if self.notify is not None:
-            self.notify(owner, {**metadata, "status": "unavailable", "run_id": run_id})
+            self.notify(owner, {**_public(metadata), "status": "unavailable", "run_id": run_id})
 
     def submit(self, owner, metadata, runnable, text, finish, *, cleanup=None):
         """Called by the existing synchronous foreground worker; wait for the native receipt only."""
@@ -175,6 +200,12 @@ class BackgroundDelegation:
                     if timed_out:
                         result["stop_requested"] = "timeout"
                     self._deliver(owner, result)
+                    if self.settled is not None:
+                        # 结果已经交付：读用量再出问题，也不能落进下面「结果读取失败」的分支重复交付。
+                        try:
+                            self.settled(owner, _usage_events(output, metadata))
+                        except Exception:
+                            logger.exception("读取后台委派用量失败：%s", run_id)
                     return
                 if output and output.status == RunStatus.running and started is None:
                     started = monotonic()
@@ -184,7 +215,7 @@ class BackgroundDelegation:
                 await asyncio.sleep(interval)
         except Exception:
             logger.exception("读取后台委派结果失败：%s", run_id)
-            self._deliver(owner, {**metadata, "status": "unavailable", "run_id": run_id})
+            self._deliver(owner, {**_public(metadata), "status": "unavailable", "run_id": run_id})
         finally:
             self._watchers.pop(run_id, None)
             self._run_cleanup(cleanup)

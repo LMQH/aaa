@@ -1,5 +1,6 @@
 """`/usage`：同步账本并按周期展示用量与花费。"""
 
+from ...config.paths import DELEGATION_RUNS_FILE
 from ...usage import ledger as usage_ledger
 from ...usage import report as usage_report
 from ..state import AppState
@@ -16,7 +17,7 @@ def _usage_command(state: AppState, argument: str) -> None:
         print(f"未知统计周期：{period}（可用：day / week / month）")
         return
     try:
-        usage_ledger.sync(price=state.catalog.cost)
+        usage_ledger.sync(price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE)
     except Exception as exc:
         print(f"{GLYPH['fail']} 用量同步失败，仅显示已有记录：{exc}")
     _print_usage(state, usage_report.report(period))

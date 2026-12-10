@@ -94,6 +94,34 @@ class EditorStatusTest(unittest.TestCase):
         self.assertIn("Flash (Offline)", narrow)
         self.assertNotIn("*4 ?9", narrow)
 
+    def test_usage_counters_sit_before_cost_and_drop_as_one_group(self) -> None:
+        common = dict(
+            logo="α", model="Flash (Offline)", cwd="~/code_space/aaa", git=GitStatus("main", 0, 0),
+            window=128000, compact_at=96000, bar_min=24, bar_max=60, mode="",
+        )
+
+        def row(width, usage):
+            return "".join(text for _, text in editor_status(
+                width, cost=0.5, tokens=32000, usage=usage, **common))
+
+        wide = row(150, (94085, 1628, 93120, 0))
+        # ↓ 只报新输入（输入 − 缓存读，因为输入里已含缓存命中）；Σ = ↓ + ≡ + ↑。
+        self.assertIn("↓ 965 › ≡ 93.1k › ↑ 1.6k › Σ 95.7k › $0.5000", wide)
+        self.assertNotIn("↓", row(150, None))
+        self.assertNotIn("↓", row(150, (0, 0, 0, 0)))  # 会话还没有用量时整组不出
+
+        # 窄屏：先让出花费，四段仍整组保留；再窄才整组让出，上下文条留到最后。
+        usage = (94085, 1628, 93120, 0)
+        without_cost = next(w for w in range(150, 40, -1) if "$" not in row(w, usage))
+        kept = row(without_cost, usage)
+        for glyph in ("↓", "≡", "↑", "Σ"):
+            self.assertIn(glyph, kept)
+        without_usage = next(w for w in range(without_cost, 40, -1) if "↓" not in row(w, usage))
+        gone = row(without_usage, usage)
+        for glyph in ("↓", "≡", "↑", "Σ"):
+            self.assertNotIn(glyph, gone)
+        self.assertTrue(gone.endswith("128k"))
+
 
 if __name__ == "__main__":
     unittest.main()

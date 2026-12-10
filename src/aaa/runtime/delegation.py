@@ -46,6 +46,7 @@ from ..model.governance import (
     ResolvedTarget,
     TableEntry,
     default_governance,
+    merge_model_channels,
     resolve_role,
     resolve_table,
 )
@@ -461,7 +462,7 @@ def make_delegation_tools(
 
         return run_command_step
 
-    def prepare(owner, ref, reasons, changed, writer=None, *, cancel_id: Optional[str] = None):
+    def prepare(owner, ref, reasons, changed, writer=None, *, cancel_id: Optional[str] = None, channels=None):
         bundle, root_saved = registry.resolve_with_source(owner, ref)
         public = validate(bundle, registry.public, check_actor, check_sandbox=check_sandbox)
         cleanups: list[Callable[[], None]] = []
@@ -513,6 +514,8 @@ def make_delegation_tools(
 
                 return Workflow(name=name, steps=[step(item) for item in spec["steps"]], telemetry=False)
             target = resolve_actor_target(spec)
+            if channels is not None:
+                merge_model_channels(channels, target)
             selection = target.primary
             child_policy = narrow_sandbox_policy(
                 active_parent, spec.get("sandbox_mode"), base=effective_base
@@ -649,7 +652,10 @@ def make_delegation_tools(
         def submit(index, task, row, writer):
             reasons = []
             changed = set() if mode == MODE_WRITE else None
-            runnable, cleanup = prepare(owner, task["ref"], reasons, changed, writer, cancel_id=parent_id)
+            channels: dict = {}
+            runnable, cleanup = prepare(
+                owner, task["ref"], reasons, changed, writer, cancel_id=parent_id, channels=channels,
+            )
             if writer:
                 writer.event("submitted")
 
@@ -666,7 +672,9 @@ def make_delegation_tools(
                     **steps, **_budgeted_summary(content, budget, directory / f"task-{index}.summary.md"),
                 }
 
-            return background_runner.submit(owner, row, runnable, task["input"], finish, cleanup=cleanup)
+            # 交给 Agno 的 run metadata 比返回给模型的行多两项：只供账本把子任务归到主会话并按模型取价。
+            metadata = {**row, "aaa_parent_session_id": owner[1], "aaa_model_channels": channels}
+            return background_runner.submit(owner, metadata, runnable, task["input"], finish, cleanup=cleanup)
 
         for index, (task, writer) in enumerate(zip(tasks, writers)):
             row = {"batch_id": directory.name, "index": index, "parent_run_id": parent_id,

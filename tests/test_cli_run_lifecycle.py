@@ -11,6 +11,7 @@ from unittest import mock
 from unittest.mock import patch
 
 from agno.models.response import ToolExecution
+from agno.run import agent as agent_events
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -379,6 +380,38 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(result["error"])
         self.assertEqual(result["error_type"], "model_authentication_error")
         self.assertIsNone(result["error_id"])
+
+    def test_usage_callback_reports_every_model_request(self):
+        agent = Agent([
+            RunStartedEvent(run_id="r"),
+            agent_events.ModelRequestCompletedEvent(
+                model="m", model_provider="DeepSeek", input_tokens=94085, output_tokens=1628, cache_read_tokens=93120,
+            ),
+            agent_events.ModelRequestCompletedEvent(model="m", input_tokens=1000, output_tokens=50),
+            RunContentEvent(run_id="r", content="ok"),
+            RunCompletedEvent(run_id="r"),
+        ])
+        seen = []
+        result = stream_run(
+            agent, "hello", "s", emitter=Emitter(), on_usage=lambda usage, provider: seen.append((usage, provider)))
+        self.assertEqual(seen, [((94085, 1628, 93120, 0), "DeepSeek"), ((1000, 50, 0, 0), None)])
+        self.assertEqual(result["content"], "ok")
+
+    def test_usage_callback_failure_never_breaks_the_run(self):
+        def broken(_usage, _provider):
+            raise RuntimeError("hud gone")
+
+        agent = Agent([
+            RunStartedEvent(run_id="r"),
+            agent_events.ModelRequestCompletedEvent(model="m", input_tokens=10, output_tokens=1),
+            RunContentEvent(run_id="r", content="ok"),
+            RunCompletedEvent(run_id="r"),
+        ])
+        with self.assertLogs("aaa", level="ERROR") as logs:
+            result = stream_run(agent, "hello", "s", emitter=Emitter(), on_usage=broken)
+        self.assertEqual(result["content"], "ok")
+        self.assertFalse(result.get("error", False))
+        self.assertIn("usage callback failed", logs.output[0])
 
 
 class StartupErrorJsonTest(unittest.TestCase):

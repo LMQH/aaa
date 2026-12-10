@@ -237,6 +237,7 @@ KEYS: Tuple[Key, ...] = (
     Key("ui.toolbar_width", 48, "int", "状态条目录显示宽度", minimum=8, maximum=200, apply=APPLY_IMMEDIATE),
     Key("ui.bar_min_width", 24, "int", "上下文条最小宽度", minimum=8, maximum=200, apply=APPLY_IMMEDIATE),
     Key("ui.bar_max_width", 80, "int", "上下文条最大宽度", minimum=8, maximum=400, apply=APPLY_IMMEDIATE),
+    Key("ui.token_counters", True, "bool", "状态条显示本会话累计的输入、缓存读、输出与合计", apply=APPLY_IMMEDIATE),
     Key("sessions.id_length", 8, "int", "会话 id 字符数", minimum=4, maximum=32, apply=APPLY_IMMEDIATE),
     Key("sessions.title_length", 60, "int", "会话标题最大字符数", minimum=8, maximum=200, apply=APPLY_IMMEDIATE),
     Key("sessions.list_limit", 20, "int", "`/session` 列表条数", minimum=1, maximum=500, apply=APPLY_IMMEDIATE),

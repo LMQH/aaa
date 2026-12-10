@@ -60,6 +60,7 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
         "ui.banner_animate",
         "ui.banner_animation",
         "ui.logo",
+        "ui.token_counters",
     ),
     "model": (
         "context.history_runs",
@@ -163,6 +164,7 @@ SHORT_LABELS: Dict[str, str] = {
     "ui.tool_preview_lines": "工具预览行数",
     "ui.motion": "运行态动效",
     "ui.logo": "状态条标识",
+    "ui.token_counters": "状态条用量计数",
     "ui.images": "终端内联图片",
     "ui.external_renderers": "外部渲染器",
     "ui.banner_enabled": "启动横幅",
@@ -500,6 +502,7 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
             cwd=cwd,
             git=None,
             cost=None,
+            usage=(12345, 678, 234567, 0) if settings.get("ui.token_counters") else None,
             tokens=None,
             window=state.window(),
             compact_at=0,

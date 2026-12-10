@@ -17,7 +17,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..config.paths import DB_FILE, USAGE_FILE
 from ..model.provider import Cost
-from .cost import cost_of
+from .cost import billable_input, cost_of
 
 logger = logging.getLogger(__name__)
 
@@ -42,26 +42,58 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cache_read_tokens  INTEGER NOT NULL,
     cache_write_tokens INTEGER NOT NULL,
     reasoning_tokens   INTEGER NOT NULL,
+    billable_input_tokens INTEGER,
     cost_total         REAL,
+    parent_session_id  TEXT,
     PRIMARY KEY (run_id, model_type)
 );
 CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_channel ON usage_events(channel, model_id);
+CREATE TABLE IF NOT EXISTS usage_bases (
+    session_id         TEXT PRIMARY KEY,
+    input_tokens       INTEGER NOT NULL,
+    output_tokens      INTEGER NOT NULL,
+    cache_read_tokens  INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    cost_total         REAL
+);
 """
 
 INSERT = """
 INSERT INTO usage_events (
     run_id, model_type, channel, model_id, session_id, cwd, created_at, run_updated_at,
     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-    cost_total
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    cost_total, parent_session_id, billable_input_tokens
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 # 只按原生 run 入账，不重复读取会话级汇总。
-SELECT_RUNS = """
-SELECT run_id, session_id, status, created_at, updated_at, run_data
+SELECT_RUN_IDS = """
+SELECT run_id, session_id, created_at, updated_at
 FROM agno_runs
 WHERE status IN ({})
+""".format(",".join("?" for _ in TERMINAL_STATUSES))
+
+SELECT_RUN_DATA = "SELECT run_data FROM agno_runs WHERE run_id = ?"
+
+# 一个会话的用量 = 它自己的 run + 它派出的子任务 run。
+SESSION_TOTALS = """
+SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
+       SUM(cache_write_tokens), SUM(cost_total)
+FROM usage_events
+WHERE session_id = ? OR parent_session_id = ?
+"""
+
+SELECT_BASE = """
+SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_total
+FROM usage_bases
+WHERE session_id = ?
+"""
+
+INSERT_BASE = """
+INSERT OR REPLACE INTO usage_bases (
+    session_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_total
+) VALUES (?, ?, ?, ?, ?, ?)
 """
 
 
@@ -78,13 +110,70 @@ class SyncResult:
         return self.added + self.updated
 
 
+@dataclass(frozen=True)
+class SessionTotals:
+    """一个会话连同它派出子任务的累计用量；`usage` 顺序同计费，`cost` 为 None 表示都未定价。"""
+
+    usage: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    cost: Optional[float] = None
+
+
+def record_base(session_id: str, usage: Tuple[int, int, int, int], cost: Optional[float],
+                usage_db: Path = USAGE_FILE) -> None:
+    """记下分叉会话继承自父会话的累计（分叉那一刻状态条上的值）；回填时与它自己的用量相加。"""
+    usage_db = Path(usage_db)
+    usage_db.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(str(usage_db), timeout=10)
+    try:
+        connection.executescript(SCHEMA)
+        connection.execute(INSERT_BASE, (session_id, *usage, cost))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def session_totals(session_id: str, usage_db: Path = USAGE_FILE) -> SessionTotals:
+    """账本里该会话及其子任务的用量合计，加上分叉时继承的累计；账本或记录不存在时全是零。"""
+    if not Path(usage_db).exists():
+        return SessionTotals()
+    connection = sqlite3.connect(str(usage_db), timeout=10)
+    try:
+        own = connection.execute(SESSION_TOTALS, (session_id, session_id)).fetchone()
+        base = connection.execute(SELECT_BASE, (session_id,)).fetchone()
+    except sqlite3.OperationalError:  # 表还没建出来
+        return SessionTotals()
+    finally:
+        connection.close()
+    inherited = base or (0, 0, 0, 0, None)
+    tokens = tuple(int(own[index] or 0) + inherited[index] for index in range(4))
+    costs = [value for value in (own[4], inherited[4]) if value is not None]
+    return SessionTotals(usage=tokens, cost=sum(costs) if costs else None)
+
+
+def cost_events(events: Iterable[Tuple], price: Optional[PriceSource], at: datetime) -> Optional[float]:
+    """逐条 `(渠道, 模型, 输入, 输出, 缓存读, 缓存写, 协议)` 按给定时刻计价求和；全部未定价返回 None。"""
+    total, priced = 0.0, False
+    for channel, model_id, input_tokens, output_tokens, cache_read, cache_write, provider in events:
+        amount = _cost(price, channel, model_id, int(at.timestamp()),
+                       billable_input(input_tokens, cache_read, provider), output_tokens, cache_read, cache_write)
+        if amount is not None:
+            total, priced = total + amount, True
+    return total if priced else None
+
+
 def sync(
     price: Optional[PriceSource] = None,
     sessions_db: Path = DB_FILE,
     usage_db: Path = USAGE_FILE,
+    delegation_db: Optional[Path] = None,
 ) -> SyncResult:
-    """把新出现或更新过的终态 run 写进账本，并补算未定价的行。"""
-    if not Path(sessions_db).exists():
+    """把新出现或更新过的终态 run 写进账本，并补算未定价的行。
+
+    `delegation_db` 是委派子任务的独立库，由调用方显式传入。子任务 run 记在自己的随机会话下，
+    靠 run metadata 的 `aaa_parent_session_id` 归到派出它的主会话。
+    """
+    sources = [Path(sessions_db)] + ([Path(delegation_db)] if delegation_db else [])
+    if not any(path.exists() for path in sources):
         return SyncResult()
     usage_db = Path(usage_db)
     usage_db.parent.mkdir(parents=True, exist_ok=True)
@@ -92,32 +181,45 @@ def sync(
     ledger = sqlite3.connect(str(usage_db), timeout=10)
     try:
         ledger.executescript(SCHEMA)
+        _add_missing_columns(ledger)
         known = dict(ledger.execute("SELECT run_id, run_updated_at FROM usage_events"))
-        source = _open_readonly(sessions_db)
-        try:
-            pending = [
-                row for row in _runs(source)
-                if row[0] not in known or row[4] > known[row[0]]
-            ]
-            cwds = _cwd_map(source)
-        finally:
-            source.close()
+        pending: List[Tuple] = []
+        cwds: Dict[str, str] = {}
+        for path in sources:
+            if not path.exists():
+                continue
+            source = _open_readonly(path)
+            try:
+                pending.extend(_runs(source, known))
+                cwds.update(_cwd_map(source))
+            finally:
+                source.close()
 
         added = updated = 0
-        for run_id, session_id, status, created_at, updated_at, run_data in pending:
+        for run_id, session_id, created_at, updated_at, run_data, parent in pending:
             events = _events(run_data)
             if not events:
                 continue
             cwd = cwds.get(session_id)
+            # 升级前入账的行没有计费输入，空本身就是标记：之后无论被重读几次都按旧算法
+            #（计费输入等于输入）计价并继续留空，不让历史换口径。
+            legacy = {row[0] for row in ledger.execute(
+                "SELECT model_type FROM usage_events WHERE run_id = ? AND billable_input_tokens IS NULL",
+                (run_id,),
+            )}
             ledger.execute("DELETE FROM usage_events WHERE run_id = ?", (run_id,))
-            ledger.executemany(INSERT, [
-                (run_id, model_type, channel, model_id, session_id, cwd,
-                 created_at, updated_at, input_tokens, output_tokens,
-                 cache_read, cache_write, reasoning,
-                 _cost(price, channel, model_id, created_at,
-                       input_tokens, output_tokens, cache_read, cache_write))
-                for model_type, channel, model_id, input_tokens, output_tokens, cache_read, cache_write, reasoning in events
-            ])
+
+            def priced(event):
+                model_type, channel, model_id, raw_input, output_tokens, cache_read, cache_write, reasoning, billable = event
+                return (run_id, model_type, channel, model_id, session_id, cwd,
+                        created_at, updated_at, raw_input, output_tokens,
+                        cache_read, cache_write, reasoning,
+                        _cost(price, channel, model_id, created_at,
+                              raw_input if model_type in legacy else billable,
+                              output_tokens, cache_read, cache_write),
+                        parent, None if model_type in legacy else billable)
+
+            ledger.executemany(INSERT, [priced(event) for event in events])
             if run_id in known:
                 updated += 1
             else:
@@ -136,25 +238,40 @@ def _open_readonly(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(uri, uri=True, timeout=10)
 
 
-def _runs(source: sqlite3.Connection) -> Iterable[Tuple]:
-    """终态 run，`run_data` 解成字典；坏行跳过，不让一条脏数据卡住整个账本。"""
-    placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
+def _add_missing_columns(ledger: sqlite3.Connection) -> None:
+    """旧账本补上后来加的列（都可空）；`CREATE TABLE IF NOT EXISTS` 不会改已存在的表。"""
+    columns = {row[1] for row in ledger.execute("PRAGMA table_info(usage_events)")}
+    for name, kind in (("parent_session_id", "TEXT"), ("billable_input_tokens", "INTEGER")):
+        if name not in columns:
+            ledger.execute(f"ALTER TABLE usage_events ADD COLUMN {name} {kind}")
+
+
+def _runs(source: sqlite3.Connection, known: Dict[str, float]) -> Iterable[Tuple]:
+    """账本里没有、或入库后又更新过的终态 run；坏行跳过，不让一条脏数据卡住整个账本。
+
+    先只读轻量列筛出待入账的 run，再逐个取 `run_data`，账本越积越多时不必每次解析整库历史。
+    """
     try:
-        rows = source.execute(SELECT_RUNS.format(placeholders), TERMINAL_STATUSES)
+        rows = source.execute(SELECT_RUN_IDS, TERMINAL_STATUSES).fetchall()
     except sqlite3.OperationalError as exc:  # 库还没有 Agno 的表
         logger.debug("读取 agno_runs 失败：%s", exc)
         return
-    for row in rows:
+    for run_id, session_id, created_at, updated_at in rows:
+        if run_id in known and updated_at <= known[run_id]:
+            continue
         try:
-            data = json.loads(row[5] or "{}")
+            raw = source.execute(SELECT_RUN_DATA, (run_id,)).fetchone()
+            data = json.loads(raw[0] or "{}")
         except (TypeError, ValueError):
-            logger.warning("跳过无法解析的 run_data：%s", row[0])
+            logger.warning("跳过无法解析的 run_data：%s", run_id)
             continue
         copied_from = data.get("forked_from_session_id")
-        if copied_from and copied_from != row[1]:
+        if copied_from and copied_from != session_id:
             # 会话分叉复制来的轮次：用量已在原会话入账，不重复计。
             continue
-        yield (row[0], row[1], row[2], row[3], row[4], data)
+        metadata = data.get("metadata")
+        parent = metadata.get("aaa_parent_session_id") if isinstance(metadata, dict) else None
+        yield (run_id, session_id, created_at, updated_at, data, parent)
 
 
 def _cwd_map(source: sqlite3.Connection) -> Dict[str, str]:
@@ -179,7 +296,15 @@ def _resolve_event_channel(
     - 主对话（`model` / `model:2` 等）按 `model_channels[model_id]` 归因，若该值显式为
       `None`（跨渠道同名歧义）或缺失则记 `None`（未定价），绝不回落主渠道猜测；
     - 未携带新归因字段的旧 run 仍兼容读取单值 `metadata["channel"]`。
+    - 委派子任务（带 `aaa_model_channels`）没有角色表：不分角色，一律按
+      `aaa_model_channels[model_id]` 归因；这个键带 `aaa_` 前缀，只留在 run metadata 里，
+      不进返回给模型的行。
     """
+    delegated = metadata.get("aaa_model_channels")
+    if isinstance(delegated, dict):
+        channel = delegated.get(model_id)
+        return channel if isinstance(channel, str) and channel else None
+
     role_channels = metadata.get("role_channels")
     model_channels = metadata.get("model_channels")
     has_new_attribution = isinstance(role_channels, dict) or isinstance(model_channels, dict)
@@ -244,7 +369,8 @@ def _event(model_type: str, channel: Optional[str], model_id: str, metrics: Dict
     )
     if not any(tokens) or not model_id:
         return None
-    return (model_type, channel, model_id, *tokens, int(metrics.get("reasoning_tokens") or 0))
+    return (model_type, channel, model_id, *tokens, int(metrics.get("reasoning_tokens") or 0),
+            billable_input(tokens[0], tokens[2], metrics.get("provider")))
 
 
 def _cost(
@@ -252,11 +378,12 @@ def _cost(
     channel: Optional[str],
     model_id: str,
     created_at: int,
-    input_tokens: int,
+    billable_input_tokens: int,
     output_tokens: int,
     cache_read: int,
     cache_write: int,
 ) -> Optional[float]:
+    """`billable_input_tokens` 是扣掉已含缓存读之后的计费输入，缓存读只按缓存读单价收一次。"""
     if price is None or not channel:
         return None
     try:
@@ -264,17 +391,17 @@ def _cost(
     except Exception:  # 取价失败不该阻断入账
         logger.exception("取价失败：%s/%s", channel, model_id)
         return None
-    return cost_of(cost, input_tokens, output_tokens, cache_read, cache_write,
+    return cost_of(cost, billable_input_tokens, output_tokens, cache_read, cache_write,
                    datetime.fromtimestamp(created_at))
 
 
 def _backfill(ledger: sqlite3.Connection, price: Optional[PriceSource]) -> int:
-    """只补空：未定价且现在有价的行，按各自发生时刻的峰谷重算。"""
+    """只补空：未定价且现在有价的行，按各自发生时刻的峰谷重算；升级前入账的行没有计费输入，沿用旧算法。"""
     if price is None:
         return 0
     rows = ledger.execute(
-        "SELECT run_id, model_type, channel, model_id, created_at, input_tokens,"
-        " output_tokens, cache_read_tokens, cache_write_tokens"
+        "SELECT run_id, model_type, channel, model_id, created_at,"
+        " COALESCE(billable_input_tokens, input_tokens), output_tokens, cache_read_tokens, cache_write_tokens"
         " FROM usage_events WHERE cost_total IS NULL AND channel IS NOT NULL"
     ).fetchall()
     filled = 0

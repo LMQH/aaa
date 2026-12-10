@@ -64,6 +64,10 @@ GLYPH = {
     "title": "▸",
     "pointer": "❯",
     "mode": "▶",
+    "tok_in": "↓",
+    "tok_read": "≡",
+    "tok_out": "↑",
+    "tok_total": "Σ",
 }
 EDITOR_PROMPT = "❯ "
 
@@ -171,6 +175,7 @@ CLASS_TEMPLATES = {
     "status.path": "{fg}",
     "status.git": "{warning}",
     "status.cost": "{c2}",
+    "status.usage": "{c3}",
     "status.context": "{c1}",
     "status.sep": "{border}",
     "status.hint": "{muted} italic",
@@ -328,6 +333,15 @@ def fmt_window(value: int) -> str:
     return str(value)
 
 
+def fmt_tokens(value: int) -> str:
+    """把 token 计数压成一位小数（880 / 98.0k / 35.9M）。"""
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}k"
+    return str(value)
+
+
 def context_bar(used: int, total: int, width: int, compact_at: int = 0) -> str:
     """在给定列宽内标出占用位置、压缩阈值和右端容量。"""
     capacity = fmt_window(total)
@@ -353,13 +367,37 @@ def _mode_variant(label: str) -> str:
     return "read"
 
 
-def editor_status(width, *, logo, model, cwd, git, cost, tokens, window, compact_at, bar_min, bar_max, mode=""):
-    """按可见列排版一行状态；先压缩目录，再省略辅助信息。"""
+# 状态条的会话累计用量段，顺序即显示顺序；窄屏时四段同进同退。
+COUNTERS = ("tok_in", "tok_read", "tok_out", "tok_total")
+
+
+def counter_parts(usage):
+    """会话累计用量的四个计数段；`usage` 为 `(输入, 输出, 缓存读, 缓存写)`，与计费同一顺序。
+
+    Agno 的输入 token 在 OpenAI 兼容协议下已含缓存命中，所以 ↓ 只报新输入（输入 − 缓存读），
+    合计取 输入 + 输出，恰好等于 ↓ + ≡ + ↑；会话还没有用量时四段都不出。
+    """
+    if not usage or not any(usage):
+        return {}
+    inp, out, cache_read, _cache_write = usage
+    return {
+        "tok_in": f"{GLYPH['tok_in']} {fmt_tokens(max(inp - cache_read, 0))}",
+        "tok_read": f"{GLYPH['tok_read']} {fmt_tokens(cache_read)}",
+        "tok_out": f"{GLYPH['tok_out']} {fmt_tokens(out)}",
+        "tok_total": f"{GLYPH['tok_total']} {fmt_tokens(inp + out)}",
+    }
+
+
+def editor_status(
+    width, *, logo, model, cwd, git, cost, tokens, window, compact_at, bar_min, bar_max, mode="", usage=None,
+):
+    """按可见列排版一行状态；窄屏依次让出：缩目录、Git 降级、花费、用量四段、Git、权限、上下文条。"""
     if width < 1:
         return []
     sep = " › "
     parts = {
         "logo": logo, "model": model, "path": cwd, "git": git.display() if git else "",
+        **counter_parts(usage),
         "cost": f"${cost:.4f}" if cost is not None else "",
         "mode": f"{GLYPH['mode']} {mode}" if mode else "",
     }
@@ -379,7 +417,12 @@ def editor_status(width, *, logo, model, cwd, git, cost, tokens, window, compact
         parts["path"] = ellipsize(parts["path"], max(min(8, path_width), path_width - overflow))
     if required() > width and git:
         parts["git"] = git.branch
-    for key in ("cost", "git", "mode"):
+    if required() > width:
+        parts.pop("cost", None)
+    if required() > width:
+        for key in COUNTERS:
+            parts.pop(key, None)
+    for key in ("git", "mode"):
         if required() > width:
             parts[key] = ""
     if required() > width:
@@ -394,7 +437,12 @@ def editor_status(width, *, logo, model, cwd, git, cost, tokens, window, compact
         if text:
             if fragments:
                 fragments.append(("class:status.sep", sep))
-            cls = f"class:status.mode.{_mode_variant(text)}" if key == "mode" else f"class:status.{key}"
+            if key == "mode":
+                cls = f"class:status.mode.{_mode_variant(text)}"
+            elif key in COUNTERS:
+                cls = "class:status.usage"
+            else:
+                cls = f"class:status.{key}"
             fragments.append((cls, text))
     if context:
         room = width - sum(display_width(text) for _, text in fragments)

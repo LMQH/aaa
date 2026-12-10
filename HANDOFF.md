@@ -39,6 +39,10 @@
 - 实施规格 `docs/plans/cli-visual-ux-spec.md` 六切片已全部落地（机制浓缩进 `src/aaa/cli/DESIGN.md` 现行章节，计划节已删）；规格文件与配套调研 `docs/research/cli-omp-tui-feasibility.md` 待 owner 确认后删除。
 - 架构深挖评审（2026-12-04，分析线产出）：`src/aaa/cli`（37 文件 8,801 行）7 个深化候选——#1 收拢斜杠命令注册表与统一分派主干、#2 收拢执行上下文与取消/发射 seam、#3 拆出可构造交互会话与内联布局 module、#4 统一终端会话与浮层宿主、#5 收紧 `AppState` 不变量、#6 统一附件与富媒体管线、#7 收口 `ui.py` 杂物抽屉；推荐顺序 #1 → #2 → #3+#4。工件为临时 HTML（`/tmp/architecture-review-20261204-1649.html`），未入库，属后续深化方向，不进本规格范围。
 
+## 并行线：状态条会话累计用量（已实现，独立 QA 通过）
+
+- 状态、验证证据与已知边界只在 [`docs/handoff/status-token-counters.md`](docs/handoff/status-token-counters.md) 维护。
+
 ## 代码结构
 
 - `config/paths` — `~/.aaa/` 下的全部路径常量。

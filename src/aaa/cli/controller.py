@@ -69,10 +69,12 @@ class InteractiveEmitter:
 class Controller:
     """All state except the documented run handle is owned by the UI loop."""
 
-    def __init__(self, state, loop, refresh: Callable, dispatch: Callable, invalidate: Callable, render=None):
+    def __init__(self, state, loop, refresh: Callable, dispatch: Callable, invalidate: Callable, render=None,
+                 usage: Optional[Callable] = None):
         self.state, self.loop = state, loop
         self.render = render
         self.refresh, self.dispatch, self.invalidate = refresh, dispatch, invalidate
+        self.usage = usage
         self.queue = deque()
         self.queue_paused = False
         self.handle = None
@@ -124,6 +126,15 @@ class Controller:
         print(f"{GLYPH['dot']} 后台任务 {result['batch_id']}/{result['index'] + 1} {status}")
         self._wake_background()
         self.redraw()
+
+    def receive_usage(self, owner, events):
+        """后台子任务终态的逐模型用量：只并入当前会话的状态条累计。"""
+        if self.usage is None or self.shutdown or owner != self.state.delegation_owner:
+            return
+        try:
+            self.usage(events)
+        except Exception:
+            logger.exception("merging delegated usage failed")
 
     def _wake_background(self):
         if (self.background is not None and self.start_background is not None

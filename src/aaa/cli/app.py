@@ -15,7 +15,7 @@ import time
 from contextlib import closing, redirect_stdout
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from agno.run.base import RunStatus
 from prompt_toolkit import PromptSession
@@ -49,7 +49,7 @@ from ..boundary.policy import (
     sandbox_policy,
 )
 from ..config.loader import ConfigError, load_config
-from ..config.paths import ANIMATIONS_DIR, HISTORY_FILE
+from ..config.paths import ANIMATIONS_DIR, DELEGATION_RUNS_FILE, HISTORY_FILE
 from ..config.settings import load_settings
 from ..context.params import compact_threshold
 from ..memory import MemoryEngineError, MemoryHost
@@ -64,7 +64,8 @@ from ..sessions.query import (
 )
 from ..todo_contract import normalize
 from ..tools.builtin.processes import shutdown_all_managed_jobs
-from ..usage.cost import cost_of
+from ..usage import ledger as usage_ledger
+from ..usage.cost import billable_input, cost_of
 from . import banner as banner_view
 from . import images as images_mod
 from . import picker
@@ -716,7 +717,7 @@ def _run_application(
         sys.exit(run_once(state, message, options.output, images=images))
 
     # 当前会话状态，只由交互循环更新。
-    hud: Dict = {"cost": None, "items": [], "git": None}
+    hud: Dict = {"cost": None, "items": [], "git": None, "usage": (0, 0, 0, 0)}
     cwd = os.getcwd()
     home = str(Path.home())
     if cwd == home or cwd.startswith(home + os.sep):
@@ -742,6 +743,7 @@ def _run_application(
             cwd=ellipsize(cwd, int(settings.get("ui.toolbar_width"))),
             git=hud["git"],
             cost=hud["cost"],
+            usage=hud["usage"] if settings.get("ui.token_counters") else None,
             tokens=state.context_tokens,
             window=window,
             compact_at=compact_threshold(window, settings) if state.context_tokens is not None else 0,
@@ -1013,6 +1015,31 @@ def _run_application(
 
         def invalidate() -> None:
             session.app.invalidate()
+
+        def add_usage(usage, amount: Optional[float] = None) -> None:
+            """把一次模型请求（或一个子任务终态）的用量并入状态条累计；只在界面线程执行。"""
+            hud["usage"] = tuple(total + delta for total, delta in zip(hud["usage"], usage))
+            if amount is not None:
+                hud["cost"] = (hud["cost"] or 0.0) + amount
+            invalidate()
+
+        def child_usage(events) -> None:
+            """子任务终态：token 全部计入本会话，金额按逐模型取价，与账本同一条规则。"""
+            usage = tuple(sum(event[index] for event in events) for index in range(2, 6))
+            add_usage(usage, usage_ledger.cost_events(events, state.catalog.cost, datetime.now().astimezone()))
+
+        def usage_reporter() -> Callable:
+            """建一个给 run 线程用的用量回调：每次模型请求结束，把四类 token 与按当前价目折算的金额
+            交给界面线程累计；价目在轮首解析一次，计费输入扣掉该协议输入里已含的缓存读。"""
+            loop = asyncio.get_running_loop()
+            price = state.catalog.cost(state.provider, state.model_id)
+
+            def on_usage(usage, provider) -> None:
+                amount = cost_of(price, billable_input(usage[0], usage[2], provider),
+                                 usage[1], usage[2], usage[3], datetime.now().astimezone())
+                loop.call_soon_threadsafe(add_usage, usage, amount)
+
+            return on_usage
 
         @kb.add("c-o", filter=~approval_filter)
         def _(event) -> None:
@@ -1425,14 +1452,6 @@ def _run_application(
         def refresh_hud(summary: Dict) -> None:
             if summary.get("context_tokens"):
                 state.context_tokens = summary["context_tokens"]
-            usage = summary.get("usage")
-            if usage is not None:
-                price = state.catalog.cost(state.provider, state.model_id)
-                amount = cost_of(
-                    price, usage[0], usage[1], usage[2], usage[3], datetime.now().astimezone()
-                )
-                if amount is not None:
-                    hud["cost"] = (hud["cost"] or 0.0) + amount
             try:
                 state_data = state.runnable.get_session_state(session_id=state.session_id)
                 hud["items"] = normalize((state_data or {}).get("todos"))
@@ -1454,6 +1473,7 @@ def _run_application(
             confirm_detail = bool(state.settings.get("cli.confirm_detail"))
             channel = state.provider
             attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
+            on_usage = usage_reporter()
 
             def worker(emitter, handle):
                 remember_session(str(Path.cwd()), session_id)
@@ -1466,7 +1486,7 @@ def _run_application(
                     tool_allows=getattr(state, "tool_allows", None),
                     delegation_results=background_results, background_wake=background_wake,
                     approval=approval, sandbox_available=sandbox_available,
-                    sandbox_policy_obj=policy_obj,
+                    sandbox_policy_obj=policy_obj, on_usage=on_usage,
                 )
                 if (not background_wake and not summary.get("error") and not summary.get("cancelled")
                         and not handle["cancel_requested"]):
@@ -1490,6 +1510,7 @@ def _run_application(
             judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
             confirm_detail = bool(state.settings.get("cli.confirm_detail"))
             attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
+            on_usage = usage_reporter()
 
             def worker(emitter, handle):
                 return stream_continue(
@@ -1502,7 +1523,7 @@ def _run_application(
                     memory=state.memory if isinstance(state.memory, MemoryHost) else None,
                     tool_allows=getattr(state, "tool_allows", None),
                     approval=approval, sandbox_available=sandbox_available,
-                    sandbox_policy_obj=policy_obj,
+                    sandbox_policy_obj=policy_obj, on_usage=on_usage,
                 )
 
             tool_details.clear()
@@ -1573,7 +1594,13 @@ def _run_application(
                 print(f"{GLYPH['ok']} 已新建会话 {state.session_id}，回到第 1 轮之前。")
             else:
                 new_id = fork_before(state.runnable, state.session_id, turn.run_id, user_id=_user_id(state))
+                hud["carry_over"] = True
                 state.select_session(find_session(state.runnable, new_id, state.settings), keep_collaboration=True)
+                # 继承值落账一次：之后切走再切回或重启续接，都能从账本回填出同样的继承值。
+                try:
+                    usage_ledger.record_base(state.session_id, hud["usage"], hud["cost"])
+                except Exception:
+                    logger.exception("recording inherited usage failed")
                 clear_terminal()
                 print(f"{GLYPH['ok']} 已分叉到会话 {state.session_id}，回到第 {turn.number} 轮之前；原会话保持不变。")
             if message:
@@ -1860,7 +1887,17 @@ def _run_application(
                 hud["items"] = normalize((data or {}).get("todos"))
             except Exception:
                 logger.exception("loading session todos failed")
-            hud["cost"] = None
+            if hud.pop("carry_over", False):
+                # /fork：分叉会话继承分叉时的累计；复制来的轮次不入账，按新会话回填只会得到零。
+                return
+            # 用量与花费从账本回填：先同步终态 run（含委派子任务库），再取本会话及其子任务的合计。
+            hud["usage"], hud["cost"] = (0, 0, 0, 0), None
+            try:
+                usage_ledger.sync(price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE)
+                totals = usage_ledger.session_totals(state.session_id)
+                hud["usage"], hud["cost"] = totals.usage, totals.cost
+            except Exception:
+                logger.exception("loading session usage failed")
 
         reload_session_hud()
         renderer = AppRenderer()
@@ -1909,7 +1946,8 @@ def _run_application(
 
                 renderer.markdown.on_code_block = render_block
         controller = Controller(
-            state, asyncio.get_running_loop(), refresh_hud, dispatch, invalidate, render=renderer
+            state, asyncio.get_running_loop(), refresh_hud, dispatch, invalidate, render=renderer,
+            usage=child_usage,
         )
 
         def plan_from_summary(summary: Dict):
@@ -1925,7 +1963,9 @@ def _run_application(
         controller.plan_review = plan_from_summary
         background = state.background_delegation
         if background is not None:
-            background.attach(asyncio.get_running_loop(), controller.receive_background)
+            background.attach(
+                asyncio.get_running_loop(), controller.receive_background, settled=controller.receive_usage,
+            )
             controller.start_background = lambda results: start_turn(
                 _BACKGROUND_PROMPT,
                 background_results=results,
