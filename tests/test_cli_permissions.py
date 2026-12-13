@@ -57,7 +57,7 @@ class PermissionsCommandTest(unittest.TestCase):
         self.assertEqual(s.get("boundary.default_mode"), MODE_WRITE)
         self.assertEqual(s.get("boundary.default_approval"), APPROVAL_ON_REQUEST)
 
-        names = {cmd for cmd, _ in COMMANDS}
+        names = {cmd for cmd, *_ in COMMANDS}
         self.assertIn("/permissions", names)
         self.assertNotIn("/mode", names)
         self.assertNotIn("/approval", names)

@@ -186,7 +186,7 @@ class ModesTest(unittest.TestCase):
     def test_builtin_command_names_cover_ui_commands(self) -> None:
         from aaa.cli.ui import COMMANDS
 
-        for command, _ in COMMANDS:
+        for command, *_ in COMMANDS:
             self.assertIn(command[1:], plugins.BUILTIN_COMMAND_NAMES, command)
 
 

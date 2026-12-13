@@ -212,7 +212,7 @@ class CommandIconTest(unittest.TestCase):
     def test_every_command_has_an_icon_outside_ascii_mode(self):
         if not ICONS:
             self.skipTest("ASCII 模式不显示图标")
-        missing = [name for name, _ in COMMANDS if name not in ICONS]
+        missing = [name for name, *_ in COMMANDS if name not in ICONS]
         self.assertEqual(missing, [])
         self.assertIn("/plan", ICONS)
         self.assertTrue(all(len(icon.strip()) > 0 for icon in ICONS.values()))
@@ -339,7 +339,7 @@ class SlashCommandUxTest(unittest.TestCase):
             item.text: item.display_meta_text
             for item in completer.get_completions(Document("/"), None)
         }
-        self.assertIn("当前：workspace-write · hitl", top["/permissions"])
+        self.assertNotIn("当前：", top["/permissions"])  # 权限值由状态条常驻显示，补全不再重复
         self.assertNotIn("/mode", top)
         self.assertNotIn("/approval", top)
         self.assertIn("当前：miniviking", top["/memory"])

@@ -21,32 +21,32 @@ UI_STYLE = questionary.Style([
 ])
 
 COMMANDS = [
-    ("/help", "显示所有命令"),
-    ("/config", "查看或修改配置；/config start <动画名> 切换启动动画"),
-    ("/provide", "编辑渠道、模型种类与维度"),
-    ("/model", "切换主模型或表（fast/default/deep）；list/roles 治理；info/refresh 能力字典"),
-    ("/permissions", "查看沙箱实况并切换写权限与审批偏好（切换即设为默认）"),
-    ("/default", "切回默认协作模式（/plan 等模式再敲一次可切回）"),
-    ("/todos", "查看当前会话的任务清单"),
-    ("/export", "导出当前会话为 markdown（可跟路径）"),
-    ("/image", "发送本地图片给模型并尝试在终端内预览：/image <路径>"),
-    ("/plugin", "批量启停 MCP 插件、技能包与协作模式（重启生效）：/plugin [名称]"),
-    ("/mcp", "管理 MCP 插件：/mcp 列表；add <名> <命令|--url <地址>> / remove <名> / test [名]"),
-    ("/skills", "列出发现的技能（模型可用 get_skill_instructions 读取）"),
-    ("/panel", "查看/切换扩展面板：/panel <名>，off 关闭"),
-    ("/redo", "重新生成最后一轮回复"),
-    ("/edit", "编辑上一条用户消息重发（分叉，原轮保留）：/edit <新消息>"),
-    ("/fork", "回到某一轮之前，分叉成新会话：/fork [轮次] [新消息]"),
-    ("/compact", "立即压缩当前会话上下文"),
-    ("/usage", "查看用量与花费（默认今天，可跟 week / month）"),
-    ("/insight", "查看上下文分段占用（只读估算）"),
-    ("/trust", "查看或撤销项目代码扩展的信任记录"),
-    ("/memory", "查看当前记忆引擎并切换（空闲时弹菜单，重启生效）"),
-    ("/knowledge", "查看知识库引擎并切换（空闲时弹菜单，重启生效）"),
-    ("/session", "切换历史会话；子命令 rename / delete / results"),
-    ("/new", "新建会话"),
-    ("/restart", "重启 aaa 并续接当前会话（使配置/插件/记忆变更生效）"),
-    ("/exit", "退出（别名 /q；加 ! 强制退出：/exit! / /q!）"),
+    ("/help", "显示所有命令", ""),
+    ("/config", "查看或修改配置", "/config <键> <值> 修改；/config start <动画名> 切启动动画"),
+    ("/provide", "编辑渠道与模型", "协议、地址、Key、模型种类与维度；先试构再写盘"),
+    ("/model", "切换主对话模型", "/model <模型> [思考档]；fast/default/deep 直切档位表；list/roles 治理"),
+    ("/permissions", "查看与切换权限", "写边界与审批偏好，切换即持久化；danger-full-access 需二次确认"),
+    ("/default", "切回默认协作模式", "/plan 等协作模式再敲一次可切回"),
+    ("/todos", "查看会话任务清单", ""),
+    ("/export", "导出会话", "导出为 markdown，可跟路径"),
+    ("/image", "发送图片给模型", "/image <路径>，终端内预览"),
+    ("/plugin", "批量启停插件", "覆盖 MCP 插件、技能包与协作模式，重启生效"),
+    ("/mcp", "管理 MCP 插件", "add <名> <命令|--url <地址>> / remove <名> / test [名]"),
+    ("/skills", "列出发现的技能", "模型可用 get_skill_instructions 读取"),
+    ("/panel", "扩展面板开关", "/panel <名> 打开，off 关闭"),
+    ("/redo", "重新生成最后一轮回复", ""),
+    ("/edit", "编辑上一条消息重发", "/edit [新消息]，分叉、原轮保留"),
+    ("/fork", "分叉新会话", "/fork [轮次] [新消息]，回到某轮之前"),
+    ("/compact", "压缩当前会话上下文", ""),
+    ("/usage", "查看用量与花费", "默认今天，可跟 week / month"),
+    ("/insight", "查看上下文分段占用", "只读估算"),
+    ("/trust", "管理项目信任记录", "查看或撤销项目代码扩展的信任"),
+    ("/memory", "查看与切换记忆引擎", "空闲时弹菜单，重启生效"),
+    ("/knowledge", "查看与切换知识库引擎", "空闲时弹菜单，重启生效"),
+    ("/session", "切换历史会话", "子命令 rename / delete / results"),
+    ("/new", "新建会话", ""),
+    ("/restart", "重启并续接会话", "使配置/插件/记忆变更生效"),
+    ("/exit", "退出", "别名 /q；加 ! 强制退出"),
 ]
 
 # 符号表：全平台共用同一套最简线条符号，不依赖 Nerd Font。
@@ -307,8 +307,14 @@ def clear_terminal() -> None:
 
 
 def emit(state, text: str = "", style: str = "") -> None:
-    """报告面板挂接时收集 (文本, 样式)；未挂接（非交互/测试）时直接打印。"""
+    """报告面板挂接时收集行（纯文本或 (样式, 文本) 片段列表）；未挂接（非交互/测试）时直接打印。"""
     sink = getattr(state, "report_lines", None)
+    if isinstance(text, list):
+        if sink is None:
+            print("".join(t for _, t in text))
+        else:
+            sink.append(text)
+        return
     if sink is None:
         print(text)
     else:
@@ -318,11 +324,18 @@ def emit(state, text: str = "", style: str = "") -> None:
 def print_help(state=None) -> None:
     emit(state, "命令", "bold")
     emit(state)
-    rank = {name: i for i, name in enumerate(usage_stats.ordered([c for c, _ in COMMANDS]))}
-    for command, description in sorted(COMMANDS, key=lambda e: rank[e[0]]):
+    rank = {name: i for i, name in enumerate(usage_stats.ordered([c for c, *_ in COMMANDS]))}
+    width = max(display_width(c) for c, *_ in COMMANDS) + 2
+    for command, description, *rest in sorted(COMMANDS, key=lambda e: rank[e[0]]):
         icon = ICONS.get(command, "")
         prefix = f"{icon} " if icon else "  "
-        emit(state, f"  {prefix}{command:<10}{description}")
+        head = f"  {prefix}{command:<{width}}{description}"
+        detail = rest[0] if rest else ""
+        if detail:
+            # 细节同行追加，暗色注释样式（跟随主题 muted token）。
+            emit(state, [("", head), ("class:picker.description", f"  {detail}")])
+        else:
+            emit(state, head)
 
 
 def fmt_window(value: int) -> str:
@@ -466,7 +479,11 @@ def completion_rows(completions, index, columns, max_rows=10):
         start = min(index - visible + 1, total - visible)
     window = completions[start:start + visible]
     names = [completion.display_text or completion.text for completion in window]
-    name_width = min(max(display_width(name) for name in names), max(8, columns // 2))
+    # 列宽按全部匹配项的最长命令名固定，避免滚动窗口滑过长命令时描述列左右跳动。
+    name_width = min(
+        max(display_width(c.display_text or c.text) for c in completions),
+        max(8, columns // 2),
+    )
     thumb = max(1, round(visible * visible / total))
     thumb_start = 0 if total <= visible else round(start * (visible - thumb) / (total - visible))
     meta_width = max(1, columns - 5 - name_width)
@@ -762,6 +779,19 @@ def report_lines(title, lines, scroll, columns, rows):
     out = [top]
     for index in range(body_rows):
         item = lines[scroll + index] if scroll + index < total else ""
+        if isinstance(item, list):
+            frags = []
+            used = 0
+            for style, text in item:
+                if used >= inner:
+                    break
+                take = ellipsize(text, inner - used)
+                frags.append((style, take))
+                used += display_width(take)
+            if used < inner:
+                frags.append(("", " " * (inner - used)))
+            out.append([("class:status.sep", "│ "), *frags, ("class:status.sep", " │")])
+            continue
         text, style = item if isinstance(item, tuple) else (item, "")
         out.append([
             ("class:status.sep", "│ "),

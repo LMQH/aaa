@@ -979,7 +979,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
         from aaa.cli.ui import COMMANDS, ICONS
 
         # 确认 /models 已彻底移除，不留兼容别名
-        self.assertNotIn("/models", [c for c, _ in COMMANDS])
+        self.assertNotIn("/models", [c for c, *_ in COMMANDS])
         self.assertNotIn("/models", ICONS)
 
         with TemporaryDirectory() as tmp:
