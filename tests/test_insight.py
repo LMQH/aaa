@@ -295,21 +295,21 @@ class CommandTest(unittest.TestCase):
     def test_command_renders_fresh_session_without_5a_5b_and_collapses_history(self) -> None:
         state = _fake_state(runs=[], window=1_050_000)
         buf = io.StringIO()
-        with mock.patch.object(collect_mod, "collect", side_effect=lambda s: _patched_collect(s)), \
+        with mock.patch("aaa.insight.collect", return_value=_patched_collect(state)), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/insight"))
         output = buf.getvalue()
-        self.assertIn("上下文洞察 · deepseek/deepseek-chat · 窗口 1.05M", output)
-        self.assertIn("压缩线", output)
-        self.assertIn("固定开销（每轮发送）", output)
-        self.assertIn("基础提示词 (Base Prompt)", output)
-        self.assertIn("内置工具 (Built-in Tools)", output)
-        self.assertIn("自定义工具 (Custom Tools)", output)
-        self.assertIn("技能索引 (Skill Injections)", output)
-        self.assertIn("对话历史（0 轮）", output)
-        self.assertIn("暂无对话历史", output)
-        self.assertIn("合计", output)
-        self.assertIn("注：", output)
+        self.assertIn("deepseek/deepseek-chat", output)
+        self.assertRegex(output, r"已用 +可用 +上下文窗口 +压缩阈值")
+        self.assertIn("1.05M", output)
+        self.assertRegex(output, r"类别 +Tokens +占已用 +说明")
+        self.assertRegex(output, r"固定开销 +[\d,]+ +100\.0% +每轮请求携带")
+        for group, name, english in SEGMENT_SPEC:
+            if group == "fixed":
+                self.assertIn(f"{name} ({english})", output)
+        self.assertRegex(output, r"对话历史 +0 +0\.0% +0 轮")
+        self.assertNotIn("用户消息", output)
+        self.assertTrue(output.rstrip().splitlines()[-1].startswith("合计"))
         self.assertNotIn("5a", output)
         self.assertNotIn("5b", output)
         self.assertNotIn("见 1", output)
@@ -323,24 +323,28 @@ class CommandTest(unittest.TestCase):
             SimpleNamespace(
                 messages=messages,
                 metrics={"input_tokens": 1200, "output_tokens": 300, "cached_tokens": 800},
-            )
+            ),
+            SimpleNamespace(
+                messages=messages,
+                metrics={"input_tokens": 800, "output_tokens": 200, "cached_tokens": 400},
+            ),
         ]
         state = _fake_state(runs=runs, window=None)
         buf = io.StringIO()
-        with mock.patch.object(collect_mod, "collect", side_effect=lambda s: _patched_collect(s)), \
+        with mock.patch("aaa.insight.collect", return_value=_patched_collect(state)), \
                 contextlib.redirect_stdout(buf):
             self.assertTrue(handle_command(state, "/insight"))
         output = buf.getvalue()
-        self.assertIn("窗口 未知", output)
-        self.assertIn("上轮实测", output)
-        self.assertIn("对话历史（1 轮）", output)
-        # 即使 Answers 的 token 远大于 User Messages，仍按固定语义顺序排列。
-        user_pos = output.index("用户消息 (User Messages)")
-        answer_pos = output.index("助手回复 (Answers)")
-        self.assertLess(user_pos, answer_pos)
-        # 未触发压缩等空项合并进单行提示。
-        self.assertIn("空项：", output)
-        self.assertIn("注入上下文（未触发压缩）", output)
+        self.assertRegex(output, r"未知 +未知 +—")
+        self.assertIn("会话累计", output)
+        self.assertRegex(output, r"会话累计：输入 (?:2\.0k|2,?000) · 输出 500 · 缓存读 (?:1\.2k|1,?200) · 命中率 60\.0%")
+        self.assertRegex(output, r"对话历史 +[\d,]+ +[\d.]+% +2 轮")
+        labels = ["注入上下文 (Injected Context)", "用户消息 (User Messages)",
+                  "工具记录 (Tool Records)", "思考推理 (Reasoning)", "模型回复 (Answers)"]
+        positions = [output.index(label) for label in labels]
+        self.assertEqual(positions, sorted(positions))
+        self.assertRegex(output, r"注入上下文 \(Injected Context\) +0 +0\.0%")
+        self.assertRegex(output, r"用户消息 \(User Messages\) +[\d,]+ +[\d.]+% +2 条消息")
 
 
 if __name__ == "__main__":

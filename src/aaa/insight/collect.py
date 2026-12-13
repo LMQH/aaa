@@ -452,7 +452,10 @@ def collect(state: Any) -> Insight:
     ]
 
     window = _window_of(state)
-    usage = _usage_of(runs[-1]) if runs else {}
+    usage: dict = {}
+    for run in runs:
+        for key, value in _usage_of(run).items():
+            usage[key] = usage.get(key, 0) + value
     return Insight(
         provider=str(getattr(state, "provider", "") or ""),
         model_id=str(getattr(state, "model_id", "") or ""),
