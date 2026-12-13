@@ -115,6 +115,7 @@ from .ui import (
     set_cursor_color,
     style_for,
     todo_lines,
+    token_ansi,
     wrap,
 )
 from .update import run_update
@@ -1331,9 +1332,9 @@ def _run_application(
         def editor_height() -> Dimension:
             if is_done():
                 return Dimension()
-            draft_rows, remaining = layout_rows()
-            maximum = draft_rows + remaining - detail_height() - len(visible_todos())
-            return Dimension(min=min(session.reserve_space_for_menu, maximum), max=maximum)
+            # 菜单收起后，输入区不占用菜单释放的空行。
+            draft_rows, _ = layout_rows()
+            return Dimension(max=draft_rows)
 
         editor.height = editor_height
 
@@ -1989,7 +1990,10 @@ def _run_application(
             while not controller.shutdown:
                 if pending is not None:
                     text, pending = pending, None
-                    print(EDITOR_PROMPT + text)
+                    # 补显行与输入带同底色：用户消息行在转录里保持通栏色带形态。
+                    band = token_ansi("band_bg", theme_state["current"], bg=True) \
+                        if renderer.colors and not theme_state["low"] else ""
+                    print(f"{band}{EDITOR_PROMPT}{sanitize(text)}\x1b[0m" if band else EDITOR_PROMPT + text)
                 else:
                     if turn_ran:
                         # 回合之间保留 1 空行；用户消息以左竖条锚定回合起点。

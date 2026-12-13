@@ -104,7 +104,8 @@ ICONS = {
 
 # 主题语义 token：主题只定义这些颜色（THEME_TOKENS），类名到样式的模板共用
 # （CLASS_TEMPLATES）。改配色只改 token 一处；新增界面元素只加一行模板。
-# 模板里用 `{token}` 占位；`band_bg` 是通栏输入带底色，`cursor` 是光标色
+# 模板里用 `{token}` 占位；`band_bg` 是用户领域通栏底色（输入带与转录中的用户消息行共用，
+# 深色主题用亮一档的中性灰、浅色主题用暗一档的冷灰，靠亮度差与终端底区分），`cursor` 是光标色
 #（`default` 表示恢复终端默认光标，不硬编码颜色）。
 TOKENS = (
     "fg", "bright", "muted", "meta", "dim", "border", "surface",
@@ -123,7 +124,7 @@ THEME_TOKENS = {
         "thinking": "#8593a6", "guide": "#576270",
         # c1 上下文条、c2 费用、c3 补全正文、c4 待办标题、c5 进行中、c6 待处理
         "c1": "#42aec9", "c2": "#dec181", "c3": "#cfd6df", "c4": "#8ab4f8", "c5": "#ffd166", "c6": "#9aa0a6",
-        "band_bg": "#161b22", "cursor": "#7fd1ff",
+        "band_bg": "#242a34", "cursor": "#7fd1ff",
     },
     # 高对比：亮色文字、更明显的选中态，适配低对比终端或投影。
     "contrast": {
@@ -143,7 +144,7 @@ THEME_TOKENS = {
         "success": "#7bd88f", "warning": "#ffd166", "error": "#ff6b6b",
         "thinking": "#9b96c4", "guide": "#706b9e",
         "c1": "#7ef9ff", "c2": "#f8dc8c", "c3": "#d8d8f0", "c4": "#7ef9ff", "c5": "#ff6ec7", "c6": "#8a8ab0",
-        "band_bg": "#171226", "cursor": "#ff6ec7",
+        "band_bg": "#242a34", "cursor": "#ff6ec7",  # 与 default 同灰，中性底不与霓虹点缀抢色。
     },
     # 浅色终端专用：深色文字、高对比柔和配色。
     "light": {
@@ -153,7 +154,7 @@ THEME_TOKENS = {
         "success": "#2f855a", "warning": "#b7791f", "error": "#c53030",
         "thinking": "#64748b", "guide": "#94a3b8",
         "c1": "#0b7ec2", "c2": "#975a16", "c3": "#3d4753", "c4": "#2b6cb0", "c5": "#b7791f", "c6": "#718096",
-        "band_bg": "#e8edf3", "cursor": "#2b6cb0",
+        "band_bg": "#dcdfe5", "cursor": "#2b6cb0",  # 冷灰，比白终端底暗一档。
     },
     # 终端原生 16 色：全部用 ANSI 名与终端默认色，撤除背景填充与硬编码光标。
     "ansi": {
@@ -666,7 +667,7 @@ def wrap(text: str, width: int) -> list:
     return _wrap(text, width)
 
 
-# ANSI 命名色 → SGR 前景码；`token_ansi` 只服务滚动历史里的语义着色。
+# ANSI 命名色 → SGR 前景码；`token_ansi` 服务滚动历史与用户消息补显行的语义着色。
 _ANSI_NAMED = {
     "ansiblack": 30, "ansired": 31, "ansigreen": 32, "ansiyellow": 33,
     "ansiblue": 34, "ansimagenta": 35, "ansicyan": 36, "ansiwhite": 37,
@@ -676,8 +677,8 @@ _ANSI_NAMED = {
 }
 
 
-def token_ansi(token: str, theme: str = "default", *, italic: bool = False) -> str:
-    """主题 token → SGR 前景色前缀，供滚动历史的 ANSI 输出路径使用；default/未知返回空串。"""
+def token_ansi(token: str, theme: str = "default", *, italic: bool = False, bg: bool = False) -> str:
+    """主题 token → SGR 前景/背景色前缀，供 ANSI 输出路径使用；default/未知返回空串。"""
     value = str(THEME_TOKENS.get(theme, THEME_TOKENS["default"]).get(token, ""))
     prefix = "\x1b[3m" if italic and theme != "contrast" else ""
     if not value or value == "default":
@@ -690,7 +691,9 @@ def token_ansi(token: str, theme: str = "default", *, italic: bool = False) -> s
             red, green, blue = int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
         except ValueError:
             return prefix
-        return f"{prefix}\x1b[38;2;{red};{green};{blue}m"
+        return f"{prefix}\x1b[{48 if bg else 38};2;{red};{green};{blue}m"
+    if bg:
+        return prefix
     code = _ANSI_NAMED.get(value)
     return f"{prefix}\x1b[{code}m" if code else prefix
 
