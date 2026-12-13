@@ -226,7 +226,7 @@ KEYS: Tuple[Key, ...] = (
     Key("ui.completion_rows", 10, "int", "补全菜单最大可见行数", minimum=3, maximum=20, apply=APPLY_IMMEDIATE),
     Key("ui.banner_enabled", True, "bool", "启动横幅", apply=APPLY_RESTART),
     Key("ui.banner_animate", True, "bool", "播放启动横幅动画", apply=APPLY_RESTART),
-    Key("ui.banner_duration", 3.0, "float", "启动动画总时长（秒）", minimum=0.3, maximum=20, apply=APPLY_RESTART),
+    Key("ui.banner_duration", 2.0, "float", "启动动画总时长（秒）", minimum=0.3, maximum=20, apply=APPLY_RESTART),
     Key("ui.banner_animation", "default", "str",
         "启动动画（/config start 选择，或填 cli/animations 与 ~/.aaa/animations 中的文件名）", apply=APPLY_RESTART),
     Key("ui.startup_info", True, "bool", "启动时打印 MCP、记忆、技能、工具与插件数量", apply=APPLY_RESTART),

@@ -335,6 +335,33 @@ class SlashCommandUxTest(unittest.TestCase):
             got = {item.text for item in completer.get_completions(Document(prefix), None)}
             self.assertEqual(got, expected, prefix)
 
+        # /config 三级渐进：start 主键 → 分组 → 组内键名；未带「.」不倾泻键名。
+        self.assertIn("start", {i.text for i in completer.get_completions(Document("/config s"), None)})
+        self.assertEqual(
+            {i.text for i in completer.get_completions(Document("/config start"), None)}, {"start"},
+        )
+        names = {i.text for i in completer.get_completions(Document("/config start "), None)}
+        self.assertLessEqual({"default", "sharingan", "skyblock"}, names)
+        self.assertTrue({i.display_meta_text for i in completer.get_completions(Document("/config start "), None)}
+                        & {"空岛"})
+        self.assertEqual(
+            {i.text for i in completer.get_completions(Document("/config start sky"), None)}, {"skyblock"},
+        )
+        self.assertNotIn("start", {i.text for i in completer.get_completions(Document("/config start "), None)})
+        empty = {i.text for i in completer.get_completions(Document("/config "), None)}
+        self.assertIn("start", empty)
+        self.assertIn("ui.", empty)
+        self.assertNotIn("ui.startup_info", empty)
+        self.assertEqual(
+            {i.text for i in completer.get_completions(Document("/config ui"), None)}, {"ui."},
+        )
+        self.assertIn(
+            "ui.startup_info", {i.text for i in completer.get_completions(Document("/config ui."), None)},
+        )
+        self.assertEqual(
+            {i.text for i in completer.get_completions(Document("/config ui.s"), None)}, {"ui.startup_info"},
+        )
+
         top = {
             item.text: item.display_meta_text
             for item in completer.get_completions(Document("/"), None)

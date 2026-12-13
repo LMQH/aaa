@@ -34,10 +34,11 @@
 - 启动动画是可替换的单文件单元：`cli/animations/<name>.py` 与 `~/.aaa/animations/<name>.py`，同名时用户目录覆盖包内；`cli/banner.py` 只做宿主，不含动画素材。
 - 契约：模块级导出 `ANIMATION`。函数等同于 `frames(ctx)`；对象需有 `frames(ctx)`，可选 `min_columns`、`min_rows`、`static(ctx)`。`frames(ctx)` 每项产出 `Frame(delay, content)`，`content` 是字符串或 `columns -> 字符串`，绘制推迟到需要那一帧时。动画不接触终端。
 - 宿主负责空间判定、按单调时钟调度并跳过已过期帧、缩窗中止、超宽行拦截，以及加载失败时回退单行标题；任何异常都不阻断 CLI 启动。
-- 默认动画 `default`：左侧 6 行块状像素 `A`，右侧前 3 行半块字标 `AAA`，版本号贴标识最后一行右侧，整组按终端列数居中。只有标识走品红 → 紫 → 青的斜向渐变，渐变相位按标识自身格子归一：列除以「宽−1」、行除以「高−1」后对角平均；字标固定为加粗的终端前景色（深色主题下即白色）。动效：渐变色相以 ease-out 旋转 2.5 圈，一道白色高光独立扫过 3 次并淡出，末帧落回静止渐变；静止帧不做取模，右下角收在渐变终点（青），不会跳回品红。30fps 采样，总时长取 `ui.banner_duration`（默认 3 秒）。至少需要 30 列、7 行；空间不足时显示单行标题。
+- 默认动画 `default`：左侧 6 行块状像素 `A`，右侧前 3 行半块字标 `AAA`，版本号贴标识最后一行右侧，整组按终端列数居中。只有标识走品红 → 紫 → 青的斜向渐变，渐变相位按标识自身格子归一：列除以「宽−1」、行除以「高−1」后对角平均；字标固定为加粗的终端前景色（深色主题下即白色）。动效：渐变色相以 ease-out 旋转 2.5 圈，一道白色高光独立扫过 3 次并淡出；尾段（剩余相位 < 0.5）整幅按落定权重（三次方升到 1）压回静止渐变，右下角回绕格平滑落定、终帧无跳变；静止帧不做取模，右下角收在渐变终点（青）。30fps 采样，总时长取 `ui.banner_duration`（默认 2 秒）。至少需要 30 列、7 行；空间不足时显示单行标题。
 - 可选动画 `sharingan`：三阶段写轮眼素材内嵌于 `cli/animations/sharingan.py`，用半块字符按原始 56×56 色点输出 56 列 × 28 行，静态圆内保留原色，不依赖专用图片协议。圆外使用默认终端背景；边缘半格只给圆内部分着色。
 - 写轮眼在左、彩色像素字标 `AAA` 在右，每个 A 的右笔多延伸一行。字标和版本之间空一行，项目全称紧接版本下一行；整组按终端列数居中。该动画声明至少需要 86 列、31 行；不足时宿主只显示单行标题，不缩小图案。
 - 写轮眼动效按比例分配：停留 4%、旋转 19%、变形 40%、脉冲 15%、淡化 22%，总时长取 `ui.banner_duration`。三勾玉慢转到 55°；内圈黑纹按与起始黑纹的距离向万花筒的六瓣间隙扩展，末段对齐现有佐助万花筒素材；变形帧平均四个子像素样本，圆框不转动。脉冲与淡化共用一条同向转速曲线，结束直接绘制正位的永恒万花筒。
+- 可选动画 `skyblock`（空岛）：樱桃粉、电光紫、冰晶青三枚 A 与岛基从四边飞入，减速拼合。字母与下方三座悬岛之间留一整行。每座岛顶铺 5 块鲜绿草地，下方暖棕泥土按 5、3、1 块逐层收窄。晶石从左到右点亮，扫光不染岛基，灰色版本号居中淡入。图案 38 列 × 9 行，空一行后显示版本号，至少需要 39 列、12 行；时长取 `ui.banner_duration`，关闭动效时直接显示末帧。
 - 动画用独立的内联渲染区，不读取键盘、不清屏，正常结束只保留终态。播放中空间不足时停止并显示单行标题，不回收终端已重排进滚动历史的帧。支持 256 色和真彩交互终端；已知低色、禁色和 `TERM=dumb` 只显示文字标题。POSIX 参考终端颜色能力，Windows 使用 `prompt_toolkit` 的原生输出能力，不要求 `TERM`。支持彩色但关闭动画时直接显示终态。
 - 选择与预览：`/config start` 直接弹动画选择器（发现结果，`↑↓` 选择、`Enter` 确认、`Esc` 返回），`/config start <动画名>` 是等价快捷路径；`ui.banner_animation` 的修改都走同一列表，未知名字报错而不是静默回落。修改下次启动生效；`python -m aaa.cli.banner --animation <名或路径> --duration <秒>` 单独预览，动画文件出错时打印 traceback 并返回 1。
 - 启动状态块：横幅之后、`输入 /help 查看命令。`之前打印五行——`MCP：<名> 已连接|连接失败` 每台一行（无服务器时整行省略，停用的不计）、`记忆（memory）：内置|外置 <id>|未启用`（`off` 与引擎降级同显示「未启用」）、`技能（skills）：<已装配技能数>`、`工具（tools）：<agent.tools 数>`（不含 Agno 自补的记忆与技能读取工具）、`插件（plugins）：<已启用 MCP + 已加载编程式扩展>`。只打印、不进上下文；非交互模式不输出；由 `ui.startup_info`（默认开，下次启动生效）控制，与横幅开关独立；成功计数不再出现在 `project_note`，失败明细仍在那里带名字与日志路径。
@@ -146,7 +147,7 @@
 - **空闲选择器统一由 `cli/picker.py` 承载**：提供 `choose`（单选）、`choose_many`（多选/驻留批量开关）、`ask_text`（含 `secret=True` 密钥遮蔽输入）与 `confirm`。`❯` 前缀 + 主题强调色、无背景色块，`↑↓` 移动、输入即筛选、命中字符加粗强调高亮（`picker.match`），支持不可选分组标题 `Item(header=True)`。`Esc` 先清空筛选词再返回上一级，`Ctrl-C` 放弃整个命令。首次启动与 `/provide` 渠道向导全部使用自建 `picker`，不再混用 `questionary`。
 
 - **主题用语义 token 表达（已定）**：`cli/ui.py` 的 `THEME_TOKENS` 为每个主题定义 21 个 token（`fg`/`bright`/`muted`/`meta`/`dim`/`border`/`surface`/`accent`/`prompt`/`activity`/`success`/`warning`/`error`、`c1`–`c6`、`band_bg` 与 `cursor`；`band_bg` 是输入带与转录中用户消息行共用的底色，`contrast`/`ansi` 维持无底色填充），五套主题：`default`（深色）、`contrast`（高对比）、`neon`（霓虹）、`light`（浅色终端）、`ansi`（终端原生 16 色，撤除背景填充与硬编码光标）。`CLASS_TEMPLATES` 把界面类名映射到样式模板（`{token}` 占位），个别主题的取舍差异集中在 `THEME_CLASS_OVERRIDES`。改配色只动 token，新增界面元素只加一行模板；最终样式串由 `PT_STYLES` 生成，16 色与更低色深终端经 `style_for(theme, low_color=True)` 撤除通栏底色与补全菜单背景。光标色经 OSC 12 随主题 `cursor` token 设置（写底层 TTY 绕过 `patch_stdout` 转义），`default` 恢复终端默认；`ui.theme` 修改即时生效（重建样式对象与 Markdown 主题、刷新光标色，不重建 Agent）。滚动历史里的语义色经 `token_ansi` 解析。
-- **行内补全菜单自建渲染**（`ui.completion_rows`）：选中行用 `❯` 指针 + 强调色，命令列按最长项对齐，描述列紧随其后（状态类命令 `/permissions`、`/memory`、`/knowledge` 与激活协作模式附带当前实时值），最右一列是 `█`/`│` 滚动条；`/session`、`/mcp`、`/usage`、`/model`、`/memory`、`/knowledge`、`/permissions`、`/config` 均提供参数/子命令补全。prompt_toolkit 自带浮层被关闭，避免两套菜单叠加。回车仍只在用 `↑↓` 主动选中后才接受补全，直接回车照常提交。
+- **行内补全菜单自建渲染**（`ui.completion_rows`）：选中行用 `❯` 指针 + 强调色，命令列按最长项对齐，描述列紧随其后（状态类命令 `/permissions`、`/memory`、`/knowledge` 与激活协作模式附带当前实时值），最右一列是 `█`/`│` 滚动条；`/session`、`/mcp`、`/usage`、`/model`、`/memory`、`/knowledge`、`/permissions`、`/config` 均提供参数/子命令补全。`/config` 按层级渐进：`/config ` 只给 start 与分组、输入分组名只给「组.」、带「.」后才列组内键（按前缀过滤），`start` 后空格列动画名（含展示名）——命令没打完不冒下级候选。prompt_toolkit 自带浮层被关闭，避免两套菜单叠加。回车仍只在用 `↑↓` 主动选中后才接受补全，直接回车照常提交。
 - **只读报告进全屏面板**：`/help`、`/todos`、`/skills`、`/insight`、`/trust`、`/usage` 的输出由 `cli/report.py` 渲染成带标题（命令原文）与底部 `↑↓ 滚动 · Esc 关闭` 的边框面板，不写进滚动历史；`Esc` 或 `Ctrl-C` 关闭后回到输入区。实现与选择器同构（独立循环里的全屏 Application，与 `/config` 均开启 `erase_when_done=True`，退出时先擦除面板再离副屏，避免未启用副屏恢复的终端残留画面）。报告行可携带样式；`/usage` 用对齐表（表头 `table.header`、合计行 `table.total`，数值右对齐，缺价显示 `—`）而不是 `----` 分隔线。其余命令的短结果、错误与动作确认保持行内打印。
 - **`/config` 是 6 页签全覆盖设置工作台**（`cli/settings_view.py`）：收拢为 6 个语义页签（外观 / 模型与上下文 / 记忆与知识 / 工具与委派 / 会话与确认 / 扩展与日志），单测门禁保证覆盖全部 `/config` 管辖键 100% 零遗漏（`boundary.default_mode`/`default_approval` 归 `/permissions` 独占，不在 `/config` 重复展示）；窄屏优先将远离当前页的页签缩成纯图标，永不静默丢页。每页按「常用设置」在前、「▸ 高级调优（N 项）」默认折叠（`Enter` 展开/收起，搜索自动穿透）；`memory.source` 与 `knowledge.source` 作为只读引导行。列表行展示「短中文名 + 淡色键名 + 高亮值（非默认值标 `·` 强调）」，底部固定多行完整说明区并标注生效方式。控件严格分化：布尔 `Enter`/`Space` 就地翻转；所有枚举/预设项 `Enter` 展开子菜单（列出全量选项、中文说明与 `(默认)` 标记，`ui.theme` 支持面板与底部状态条真实配色实时预览与 `Esc` 撤销）；文本/数值 `Enter` 进入独立行编辑框（`←/→` 移光标、粘贴、就地校验、留空回车恢复默认）。列表态直接打字触发全局模糊搜索（顶栏标各页签命中数、`←/→` 在命中页签间跳转，`Esc` 退出搜索自动落到当前命中项所在页签并保持选中）；关闭面板时若有修改在主屏补打一行变更汇总。`/config <键> [值]` 与 `/config start` 快捷路径保留。
 - **自由文本与单动作命令不做菜单**：`/edit`、`/image` 的内容是用户输入；`/redo`、`/compact`、`/new`、`/restart`、`/exit`（`/q`）只有单一动作；`/todos`、`/skills`、`/usage`、`/help` 是只读展示，套菜单是噪音。
@@ -210,7 +211,7 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 | `ui.tool_detail_lines` | 10（3–40） | 立即 |
 | `ui.completion_rows` | 10（3–20） | 立即 |
 | `ui.banner_enabled` / `ui.banner_animate` | true / true | 下次启动 |
-| `ui.banner_duration` | 3.0 秒 | 下次启动 |
+| `ui.banner_duration` | 2.0 秒 | 下次启动 |
 | `ui.banner_animation` | `default` | 下次启动 |
 | `ui.startup_info` | true | 下次启动 |
 

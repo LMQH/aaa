@@ -135,6 +135,7 @@ OPTION_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
     },
     "ui.banner_animation": {
         "sharingan": "写轮眼，启动！",
+        "skyblock": "空岛",
     },
     "tools.web_search": {
         "off": "关闭公开网页搜索工具",

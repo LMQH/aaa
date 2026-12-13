@@ -69,7 +69,7 @@
 - `plugins` — 命令模板、协作模式、技能、MCP 插件的发现与启停（`discover_modes`、`CollaborationModeSpec`、`create_plugin(kind="mode")`）；技能包由技能根的分组目录投射（`PACK.md` 描述、`.disabled` 停用）。
 - `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,plan,report,settings_view,usage_stats,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令；`cli/plan.py` 承担 `<proposed_plan>` 解析与容错。
 - `cli/picker` — 自建选择器与单行输入：`❯` 强调色选中、无底色、输入筛选、Esc 逐级返回。
-- `cli/animations` — 启动动画插件：协议、发现与加载；默认 `default`，可选 `sharingan`。默认动画为 6 行块状 `A` 标识 + 半块 `AAA` 字标，版本贴末行，渐变旋转 + 高光扫过。
+- `cli/animations` — 默认 `default`，可选写轮眼 `sharingan` 和空岛 `skyblock`。空岛图案为 38×9，字母与岛基、岛基与版本号之间各空一行，最小终端 39×12。
 
 依赖单向：`cli → runtime/model/boundary/sandbox/config/context/sessions/usage/memory/knowledge`；`runtime → model/boundary/sandbox/config/context/tools/memory/knowledge`；`tools → sandbox/boundary`；`sandbox → boundary`；`sessions → model/config`；`usage → config/model`；`config → model/boundary`；`memory / knowledge → config.paths`；下层不 import CLI。`miniviking` 只 import `aaa.memory` 的公开协议，`aaa` 核心不 import `miniviking`。
 
@@ -623,3 +623,20 @@
 - 开发入口：`scripts/aaa-dev.sh` 从 `/tmp` 与 `pi` 目录执行 `--version` 均为 `aaa 0.0.0+dev`；本机 wrapper 为 `~/.local/bin/aaa-dev`。
 
 
+
+### 启动动画尾段落定修复与默认时长 2 秒（2026-12-13）
+
+- 环境：macOS arm64，`.venv` Python 3.13，prompt_toolkit 3.0.53；播放链路经 pty.fork 100×30 真彩 PTY 实测字节流。
+- 变更：`cli/animations/default.py` 尾段（剩余相位 < 0.5）整幅按落定权重（三次方升到 1）压回静止渐变——此前右下角回绕格会停在品红端、终帧才跳回青色终点；`ui.banner_duration` 默认 3.0 → 2.0 秒（`config/settings.py` 与 `cli/DESIGN.md` 同步），owner 本机 `~/.aaa/config.toml` 显式钉住的 3.0 一并改为 2.0。
+- 命令：`unittest tests.test_cli_banner tests.test_cli_settings`；`uvx --offline ruff check`（改动文件）；pty.fork 真彩 PTY 跑 `python -m aaa.cli.banner --duration 2` 抓字节流。
+- 预期依据：`src/aaa/cli/DESIGN.md`「默认动画」动效描述。
+- 结果：45 项 OK；ruff 全过；末帧右下角落到渐变终点 (0,219,228)，尾段相邻帧色差 < 40、末步 < 5（新增用例 `test_default_animation_tail_settles_without_wrap_snap` 钉住，对旧实现会以 ~285 色差失败）；`load_settings()` 实测读到 2.0 秒。
+- 未覆盖：屏上观感未由人眼确认（字节流已核对）；`sharingan` 未动；探针会话曾出现 NO_COLOR/1 位色深降级假象，定位为 agent 会话环境变量所致，与产品无关。
+- 证据位置：本节与测试输出；代码未提交，提交需 owner 指令。
+
+### 空岛启动动画（2026-12-14）
+
+- 环境与步骤：macOS arm64，项目 `.venv`，`PYTHONPATH=src:tests .venv/bin/python -m unittest test_cli_banner`；80×24 真彩 PTY 播放 `python -m aaa.cli.banner --animation skyblock --duration 2`。
+- 依据与结果：`src/aaa/cli/DESIGN.md`「启动图案与品牌」。30 项通过；真彩终端定格后第 7 行和第 10 行无可见字符，版本号在第 11 行，正常退出。尺寸边界与末帧证据见 `tests/test_cli_banner.py` 的 `test_skyblock_frames_render_with_valid_terminal_colors` 和本节。
+- 命名统一与出处（2026-12-14）：展示名「浮空岛」统一改为「空岛」，`skyblock.py` 模块注释注明致敬 Minecraft 经典空岛生存地图 SkyBlock。
+- 补全修复（2026-12-14）：`/config` 补全改为层级渐进——`/config ` 只给 start 与 15 个分组（此前一次倾泻 94 项键名）；组名前缀过滤出「组.」；带「.」后按严格前缀列组内键；`start` 主键与动画名候选（展示名与选择器一致，复用 `commands.settings.animation_choices` 抽出的 `_ANIMATION_DESCRIPTIONS`）。`tests/test_cli_menu.py` 断言各级候选集合。另修正 skyblock 标签重复（`skyblock（空岛）` → `空岛`）。

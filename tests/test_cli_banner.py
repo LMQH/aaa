@@ -72,13 +72,13 @@ class BannerTest(unittest.TestCase):
             changed = {index // 8 for index, (before, after) in enumerate(zip(colors, moving)) if before != after}
             self.assertEqual(changed, {letter})
 
-    def test_banner_duration_defaults_to_three_seconds_within_bounds(self) -> None:
+    def test_banner_duration_defaults_to_two_seconds_within_bounds(self) -> None:
         from aaa.config.settings import BY_PATH, Settings
 
         key = BY_PATH["ui.banner_duration"]
-        self.assertEqual(key.default, 3.0)
+        self.assertEqual(key.default, 2.0)
         self.assertEqual((key.minimum, key.maximum), (0.3, 20.0))
-        self.assertEqual(Settings().get("ui.banner_duration"), 3.0)
+        self.assertEqual(Settings().get("ui.banner_duration"), 2.0)
 
     def test_default_animation_is_the_omp_style_gradient_lockup(self) -> None:
         ctx = animations.FrameContext(columns=100, rows=30, duration=3.0, version="1.2.3")
@@ -115,6 +115,52 @@ class BannerTest(unittest.TestCase):
         last, second = colors(5)[-1], colors(5)[-2]
         gap = sum((int(a) - int(b)) ** 2 for a, b in zip(last, second)) ** 0.5
         self.assertLess(gap, 40)                               # 右下两格连续，没有接缝
+
+    def test_skyblock_frames_render_with_valid_terminal_colors(self) -> None:
+        ctx = animations.FrameContext(columns=39, rows=12, duration=2.0, version="1.2.3")
+        animation = animations.load("skyblock", dirs=())
+        frames = list(animations.frames_of(animation, ctx))
+        self.assertAlmostEqual(sum(frame.delay for frame in frames), ctx.duration)
+        for frame in frames:
+            text = animations.paint(frame.content, ctx.columns)
+            self.assertTrue(all(get_cwidth(ANSI.sub("", line)) < ctx.columns for line in text.splitlines()))
+            self.assertEqual(text.splitlines()[-2], "")
+            for rgb in re.findall(r"\x1b\[[34]8;2;([\d;]+)m", text):
+                self.assertLessEqual(max(map(int, rgb.split(";"))), 255)
+        self.assertEqual(text, animations.paint(animations.static_of(animation, ctx), ctx.columns))
+        art, gap, label = ANSI.sub("", text).rsplit("\n", 2)
+        self.assertEqual(gap, "")
+        self.assertEqual(label.strip(), "v1.2.3")
+        self.assertNotIn("v1.2.3", art)
+        rows = art.splitlines()
+        self.assertEqual(len(rows), 9)
+        self.assertEqual([len(bar) for bar in rows[3].split()], [10] * 3)
+        self.assertEqual([len(stroke) for stroke in rows[2].split()], [2, 2, 10, 2, 2])
+        self.assertEqual(rows[2][16:22], "▄" * 6)
+        self.assertEqual([len(leg) for leg in rows[5].split()], [2] * 6)
+        self.assertFalse(rows[6].strip())
+        self.assertTrue(rows[7].strip())
+        self.assertEqual(max(map(get_cwidth, rows)), 38)
+        self.assertIn("▄", art)
+        self.assertIn("▀", art)
+        self.assertTrue(banner._fits(animation, 39, 12))
+        self.assertFalse(banner._fits(animation, 38, 12))
+        self.assertFalse(banner._fits(animation, 39, 11))
+
+    def test_default_animation_tail_settles_without_wrap_snap(self) -> None:
+        """右下角回绕格尾段按落定权重压回静止配色，相邻帧无跳变，末帧贴合静止渐变。"""
+        ctx = animations.FrameContext(columns=100, rows=30, duration=3.0, version="1.2.3")
+        animation = animations.load(animations.DEFAULT)
+        frames = list(animations.frames_of(animation, ctx))
+        cell = re.compile(r"\x1b\[38;2;(\d+);(\d+);(\d+)m")
+
+        def corner(index: int) -> tuple[int, ...]:
+            row = animations.paint(frames[index].content, 100).splitlines()[5]
+            return tuple(int(v) for v in cell.findall(row)[-1])
+
+        steps = [sum((a - b) ** 2 for a, b in zip(corner(i), corner(i + 1))) ** 0.5 for i in range(60, 89)]
+        self.assertLess(max(steps), 40)
+        self.assertLess(steps[-1], 5)
 
     def test_narrow_or_short_terminal_degrades_to_the_plain_title(self) -> None:
         animation = sharingan.ANIMATION

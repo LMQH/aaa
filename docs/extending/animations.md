@@ -112,7 +112,7 @@ def frames(ctx):
 
 ## 生效与切换
 
-- 内置风格：`default`（像素 `α` 与渐显的 `AAA`，默认）和 `sharingan`（三阶段写轮眼）。
-- 切换：`/config start sharingan`，下次启动生效；用 `/config start default` 切回。不带动画名时显示当前选择。原键 `ui.banner_animation` 同样可用。未知名字回落 `default` 并记警告。
+- 内置风格：`default`（渐变像素 A 与 AAA 字标，默认）、`sharingan`（三阶段写轮眼）、`skyblock`（空岛）。
+- 切换：`/config start` 打开选择器，或用 `/config start skyblock` 选择空岛，下次启动生效；用 `/config start default` 切回。配置键 `ui.banner_animation` 同样可用。
 - 关闭：`ui.banner_enabled = false`；保留配色但不要动画：`ui.banner_animate = false`。
-- 两款内置动画均使用终端字符，不依赖图片协议或外部图片。
+- 内置动画均使用终端字符，不依赖图片协议或外部图片。

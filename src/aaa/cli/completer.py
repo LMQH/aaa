@@ -78,6 +78,13 @@ class SettingsLike(Protocol):
     def keys_of(self, group: str) -> List[Any]: ...
 
 
+def _default_animation_choices() -> Dict[str, str]:
+    """包内与用户目录的动画；未注入 animation_choices 时的兜底。"""
+    from .commands.settings import animation_choices
+
+    return animation_choices()
+
+
 class SlashCompleter(Completer):
     """补全：/ 开头的命令、/model 后的模型引用、$ 技能调用，以及 /config 的键。"""
 
@@ -88,12 +95,14 @@ class SlashCompleter(Completer):
         extra_commands: Optional[list] = None,
         skills=None,
         status_provider: Optional[Callable[[], Dict[str, str]]] = None,
+        animation_choices: Optional[Callable[[], Dict[str, str]]] = None,
     ) -> None:
         self.models = models
         self.settings = settings
         self.extra_commands = extra_commands or []
         self.skills = skills
         self.status_provider = status_provider
+        self.animation_choices = animation_choices
 
     def _skill_entries(self) -> List[tuple]:
         """已发现技能的 (名, 首行描述)；无技能束时为空。"""
@@ -116,18 +125,37 @@ class SlashCompleter(Completer):
 
         if text.startswith("/config "):
             prefix = text[len("/config "):]
-            for group in self.settings.groups():
-                keys = self.settings.keys_of(group)
-                if not keys:
-                    continue
-                if f"{group}." in prefix and not prefix.endswith("."):
-                    continue
-                if _score(group, prefix.lower()) is not None and not prefix.endswith("."):
+            if "start".startswith(prefix):
+                yield _prefix_completion("start", prefix, "选择启动动画", command=True)
+                if prefix:
+                    return
+            if prefix == "":
+                # 一级：/config 后先给子命令与分组；键名要等分组带出「.」才出现。
+                for group in self.settings.groups():
                     yield _prefix_completion(f"{group}.", prefix, "配置分组")
-                for key in keys:
+                return
+            if prefix.startswith("start ") or prefix == "start":
+                # /config start [动画名]：动画名候选，展示名与选择器一致。
+                if prefix == "start":
+                    return
+                arg = prefix[6:]
+                choices = (self.animation_choices or _default_animation_choices)()
+                for name, description in sorted(choices.items()):
+                    if _score(name, arg.lower()) is not None:
+                        yield _prefix_completion(name, arg, description, command=True)
+                return
+            if "." in prefix:
+                # 三级：分组已定（ui. 或 ui.s），只列该组里前缀命中的键。
+                group = prefix.split(".", 1)[0]
+                for key in self.settings.keys_of(group):
                     path = key.path
-                    if _score(path, prefix.lower()) is not None:
+                    if path.startswith(prefix.lower()):
                         yield _prefix_completion(path, prefix, key.label)
+                return
+            # 未带「.」的一律只补全分组，不再模糊倾泻键名。
+            for group in self.settings.groups():
+                if group.startswith(prefix.lower()):
+                    yield _prefix_completion(f"{group}.", prefix, "配置分组")
             return
 
         if text.startswith("/permissions "):

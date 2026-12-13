@@ -44,7 +44,7 @@ _VERSION_ROW = _HEIGHT - 1
 _WORDMARK_TOP = 0
 
 
-def _gradient(t: float, shine: float = 0.0, shine_pos: float = 0.0) -> str:
+def _rgb(t: float, shine: float = 0.0, shine_pos: float = 0.0) -> tuple[int, int, int]:
     """斜向渐变取色：相邻色站间对 RGB 线性插值；`t` 取 0–1，`shine` 强度 > 0 时按与 `shine_pos` 的距离向白色混合出高光带。"""
     seg = t * (len(_GRADIENT_STOPS) - 1)
     index = min(len(_GRADIENT_STOPS) - 2, int(seg))
@@ -60,10 +60,28 @@ def _gradient(t: float, shine: float = 0.0, shine_pos: float = 0.0) -> str:
             red += (255 - red) * intensity
             green += (255 - green) * intensity
             blue += (255 - blue) * intensity
-    return f"\x1b[38;2;{round(red)};{round(green)};{round(blue)}m"
+    return round(red), round(green), round(blue)
 
 
-def _paint_art(chars: str, y: int, phase: float, shine: float, shine_pos: float) -> str:
+_SETTLE_PHASE = 0.5
+
+
+def _settle_weight(unwrapped: float) -> float:
+    """落定权重：剩余相位进入尾段（< 0.5）后三次方升到 1，把整幅配色平滑压回静止渐变。
+
+    回绕取色会让右下角高 `base` 格停在渐变起点（品红）直到终帧才跳回终点（青）；
+    尾段按权重向静止配色过渡后，相位到 0 时处处连续，终帧无跳变。
+    """
+    if unwrapped >= _SETTLE_PHASE:
+        return 0.0
+    return (1.0 - unwrapped / _SETTLE_PHASE) ** 3
+
+
+def _ansi(rgb: tuple[int, int, int]) -> str:
+    return f"\x1b[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+
+
+def _paint_art(chars: str, y: int, phase: float, shine: float, shine_pos: float, settle: float = 0.0) -> str:
     """给一行图标上渐变；`t` 由格子坐标归一：列除以「图标宽−1」、行除以「总高−1」后对角平均。"""
     out = []
     x_span = max(1, _ICON_WIDTH - 1)
@@ -73,17 +91,24 @@ def _paint_art(chars: str, y: int, phase: float, shine: float, shine_pos: float)
             out.append(char)
             continue
         base = (x / x_span + y / y_span) / 2
-        # 静止帧（phase == 0）不取模：右下落点保持渐变终点（青）而不是跳回起点。
-        t = base if phase == 0 else (base + phase) % 1.0
-        out.append(_gradient(t, shine, shine_pos) + char + _RESET)
+        if phase == 0:
+            # 静止帧不取模：右下落点保持渐变终点（青）而不是跳回起点。
+            rgb = _rgb(base, shine, shine_pos)
+        else:
+            rgb = _rgb((base + phase) % 1.0, shine, shine_pos)
+            if settle:
+                # 尾段落定：整幅配色按权重压回静止渐变，回绕格终帧不再跳变。
+                target = _rgb(base)
+                rgb = tuple(round(c + (s - c) * settle) for c, s in zip(rgb, target))
+        out.append(_ansi(rgb) + char + _RESET)
     return "".join(out)
 
 
-def _render(version: str, columns: int, phase: float, shine: float = 0.0, shine_pos: float = 0.0) -> str:
+def _render(version: str, columns: int, phase: float, shine: float = 0.0, shine_pos: float = 0.0, settle: float = 0.0) -> str:
     margin = " " * max(0, (columns - _WIDTH) // 2)
     lines = []
     for row, icon in enumerate(_MARK):
-        left = _paint_art(icon, row, phase, shine, shine_pos)
+        left = _paint_art(icon, row, phase, shine, shine_pos, settle)
         right = ""
         if _WORDMARK_TOP <= row < _WORDMARK_TOP + len(_WORDMARK):
             # 只有图标走渐变，字标用加粗的终端前景色。
@@ -99,13 +124,13 @@ def _eased(progress: float) -> float:
     return 1 - (1 - progress) ** 3
 
 
-def _pose(progress: float) -> tuple[float, float, float]:
-    """(渐变相位, 高光强度, 高光位置)；进度 1 恰好落回静止帧。"""
+def _pose(progress: float) -> tuple[float, float, float, float]:
+    """(渐变相位, 高光强度, 高光位置, 落定权重)；进度 1 恰好落回静止帧。落定权重按未取模的剩余相位计算。"""
     eased = _eased(max(0.0, min(1.0, progress)))
-    phase = (((1 - eased) * 2.5) % 1 + 1) % 1
+    unwrapped = (1 - eased) * 2.5
     shine_pos = ((progress * 3) % 1 + 1) % 1
     shine = (1 - eased) ** 1.5
-    return phase, shine, shine_pos
+    return unwrapped % 1, shine, shine_pos, _settle_weight(unwrapped)
 
 
 class _DefaultAnimation:
@@ -117,11 +142,11 @@ class _DefaultAnimation:
         delay = ctx.duration / count
         for index in range(count):
             progress = (index + 1) / count
-            phase, shine, shine_pos = _pose(progress)
+            phase, shine, shine_pos, settle = _pose(progress)
             yield Frame(
                 delay,
-                lambda columns, phase=phase, shine=shine, pos=shine_pos: _render(
-                    ctx.version, columns, phase, shine, pos
+                lambda columns, phase=phase, shine=shine, pos=shine_pos, settle=settle: _render(
+                    ctx.version, columns, phase, shine, pos, settle
                 ),
             )
 

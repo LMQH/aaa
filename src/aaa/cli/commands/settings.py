@@ -1,6 +1,6 @@
 """`/config` 设置面板与启动动画选择；设置写入的唯一命令入口。"""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from ... import trust as trust_mod
 from ...config.paths import ANIMATIONS_DIR
@@ -80,12 +80,22 @@ def _animation_dirs(state: Optional[AppState] = None) -> tuple:
     return tuple(dirs)
 
 
+_ANIMATION_DESCRIPTIONS = {animations.DEFAULT: "默认", "sharingan": "写轮眼，启动！", "skyblock": "空岛"}
+
+
+def animation_choices(state: Optional[AppState] = None) -> Dict[str, str]:
+    """可切换的启动动画 → 展示名；`/config start` 补全与选择器共用。"""
+    return {
+        name: _ANIMATION_DESCRIPTIONS.get(name, "启动动画")
+        for name in sorted(animations.discover(_animation_dirs(state)))
+    }
+
+
 def _animation_items(state: Optional[AppState] = None) -> List[picker.Item]:
-    names = sorted(animations.discover(_animation_dirs(state)))
-    descriptions = {animations.DEFAULT: "默认", "sharingan": "写轮眼，启动！"}
+    choices = animation_choices(state)
     return [
-        picker.Item(name, name, descriptions.get(name, "启动动画"))
-        for name in names
+        picker.Item(name, name, description)
+        for name, description in choices.items()
     ]
 
 
