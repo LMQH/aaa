@@ -71,6 +71,7 @@ from ..sandbox import Sandbox, default_sandbox
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
 from .errors import display_message, identify_exc
+from .goal import GoalProposal
 from .render import sanitize
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
@@ -280,6 +281,10 @@ class AppState:
     collaboration_mode: str = "default"
     # 当前挂起的计划审查提议；只在产出当轮末尾有效，面板关闭即清空。
     active_plan_proposal: Optional[Any] = None
+    # 当前挂起的 goal 批准提议；面板关闭即清空。
+    active_goal_proposal: Optional[GoalProposal] = None
+    # 已批准的目标：按会话各记一份的内存态，不写 sessions.db；当前会话的那一份注入系统提示词。
+    goals: Dict[str, GoalProposal] = field(default_factory=dict)
     # 当前生效的主对话解析目标（单次 --model 覆盖时与持久化角色分离，不写盘）。
     active_main_target: Optional[ResolvedTarget] = None
 
@@ -465,17 +470,38 @@ class AppState:
         return str(self.settings.get("memory.user_id")), self.session_id
 
     def select_session(self, session: AgentSession | None, *, keep_collaboration: bool = False) -> None:
-        """新建或续接 Agent 会话；除 `/fork` 显式保留外，协作模式重置回 default。"""
+        """新建或续接 Agent 会话；除 `/fork` 显式保留外，协作模式重置回 default。
+
+        已批准的目标按会话各记一份：`/fork` 时随会话走到分叉，原会话自己那一份不动；
+        切换后当前目标变了就重建执行体，让提示词跟上。重建失败时会话切换一并撤回，
+        会话、审批缓存、目标与执行体都保持原样，错误抛给调用方。
+        """
         session_id = session.session_id if session is not None else new_session_id(self.settings)
         if session_id == self.session_id:
             return
-        if self.background_delegation is not None:
-            self.background_delegation.cancel_owner(self.delegation_owner)
+        previous_session = self.session_id
+        previous_goal = self.active_goal
+        approved_before, context_before = set(self.approved), self.context_tokens
         self.session_id = session_id
         self.approved.clear()
         self.context_tokens = None
-        if not keep_collaboration:
-            self.set_collaboration_mode("default")
+        if keep_collaboration and previous_goal is not None:
+            self.goals[session_id] = previous_goal
+        try:
+            if not keep_collaboration and self.collaboration_mode != "default":
+                self.set_collaboration_mode("default")
+            elif self.active_goal is not previous_goal:
+                self.rebuild_runnable()
+        except Exception:
+            if keep_collaboration and previous_goal is not None:
+                self.goals.pop(session_id, None)
+            self.session_id = previous_session
+            self.approved.update(approved_before)
+            self.context_tokens = context_before
+            raise
+        if self.background_delegation is not None:
+            self.background_delegation.cancel_owner(
+                (str(self.settings.get("memory.user_id")), previous_session))
 
     def collaboration_spec(self, mode_id: str) -> Optional[CollaborationModeSpec]:
         """注册表里已启用的模式声明；不存在或已停用返回 None。"""
@@ -515,8 +541,47 @@ class AppState:
             self.collaboration_mode = previous
             raise
 
+    @property
+    def active_goal(self) -> Optional[GoalProposal]:
+        """当前会话已批准的目标；没有则 None。"""
+        return self.goals.get(self.session_id)
+
+    def active_goal_sections(self) -> str:
+        goal = self.active_goal
+        return goal.sections() if goal is not None else ""
+
+    def approve_goal(self, proposal: GoalProposal) -> None:
+        """批准（或替换）当前会话的目标并让提示词生效；失败时目标保持原样，错误抛给调用方。
+
+        不在 default 时借切回 default 的那次重建生效，不重复重建。
+        """
+        previous = self.goals.get(self.session_id)
+        self.goals[self.session_id] = proposal
+        try:
+            if self.collaboration_mode != "default":
+                self.set_collaboration_mode("default")
+            else:
+                self.rebuild_runnable()
+        except Exception:
+            if previous is None:
+                self.goals.pop(self.session_id, None)
+            else:
+                self.goals[self.session_id] = previous
+            raise
+
+    def clear_goal(self) -> None:
+        """解除当前会话的目标并让提示词生效；失败时目标保持原样，错误抛给调用方。"""
+        previous = self.goals.pop(self.session_id, None)
+        if previous is None:
+            return
+        try:
+            self.rebuild_runnable()
+        except Exception:
+            self.goals[self.session_id] = previous
+            raise
+
     def cycle_collaboration_mode(self) -> str:
-        """沿注册表 `(order, id)` 顺序循环到下一个已启用模式；只有内置两个时即 default ↔ plan。"""
+        """沿注册表 `(order, id)` 顺序循环到下一个已启用模式；仅内置时即 default → plan → goal。"""
         ids = [m.id for m in self.collaboration_modes if m.enabled]
         if len(ids) < 2:
             return self.collaboration_mode
@@ -685,6 +750,7 @@ class AppState:
             approval=self.approval,
             collaboration_mode=self.collaboration_mode,
             collaboration_prompt=self.collaboration_prompt(self.collaboration_mode),
+            active_goal=self.active_goal_sections(),
             thinking=main_target.primary.thinking,
             fallback_entries=main_target.fallbacks,
             memory_entry=memory_target.primary if memory_target is not None else None,

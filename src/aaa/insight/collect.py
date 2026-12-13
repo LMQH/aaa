@@ -176,6 +176,17 @@ def _collaboration_prompt(state: Any, collab_mode: str) -> str:
     return ""
 
 
+def _active_goal(state: Any) -> str:
+    """已批准的目标三节；状态对象不提供时为空。"""
+    renderer = getattr(state, "active_goal_sections", None)
+    if not callable(renderer):
+        return ""
+    try:
+        return str(renderer() or "").strip()
+    except Exception:
+        return ""
+
+
 def _memory_tool_names(memory: Any) -> set[str]:
     if not isinstance(memory, MemoryHost):
         return set()
@@ -264,6 +275,7 @@ def _base_prompt_source(
     project_max_chars: int,
     collab_mode: str,
     collab_prompt: str,
+    active_goal: str,
     memory: Any,
     knowledge: Any,
     blocks_text: str,
@@ -275,6 +287,8 @@ def _base_prompt_source(
         parts.append("项目 AGENTS.md")
     if collab_mode != "default" and collab_prompt:
         parts.append(f"协作模式 ({collab_mode})")
+    if active_goal:
+        parts.append("已批准的目标")
     if _has_memory_guidance(memory):
         parts.append("记忆引导")
     if knowledge is not None and _has_knowledge_block(knowledge):
@@ -296,6 +310,7 @@ def collect(state: Any) -> Insight:
     sandbox_ok = _sandbox_available(state)
     collab_mode = getattr(state, "collaboration_mode", "default") or "default"
     collab_prompt = _collaboration_prompt(state, collab_mode)
+    active_goal = _active_goal(state)
 
     instructions = system_instructions(
         state.mode, tools, memory, knowledge,
@@ -304,6 +319,7 @@ def collect(state: Any) -> Insight:
         sandbox_available=sandbox_ok,
         collaboration_mode=collab_mode,
         collaboration_prompt=collab_prompt,
+        active_goal=active_goal,
     )
     base_note = ""
     if callable(instructions):
@@ -400,6 +416,7 @@ def collect(state: Any) -> Insight:
         project_max_chars=project_max_chars,
         collab_mode=collab_mode,
         collab_prompt=collab_prompt,
+        active_goal=active_goal,
         memory=memory,
         knowledge=knowledge,
         blocks_text=blocks_text,

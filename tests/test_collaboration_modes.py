@@ -57,7 +57,7 @@ class ModesTest(unittest.TestCase):
         _write(self.tmp / "modes" / "ask.md",
                "---\nname: 答疑\ndescription: 只答疑\nbadge: ASK\norder: 5\n---\n只答疑不改代码")
         modes, warnings = plugins.discover_modes()
-        self.assertEqual([m.id for m in modes], ["default", "ask", "plan"])
+        self.assertEqual([m.id for m in modes], ["default", "ask", "plan", "goal"])
         ask = modes[1]
         self.assertEqual((ask.name, ask.description, ask.badge, ask.order), ("答疑", "只答疑", "ASK", 5))
         self.assertEqual((ask.source, ask.path), ("user", self.tmp / "modes" / "ask.md"))
@@ -407,7 +407,7 @@ class AppStateModesTest(unittest.TestCase):
 
     def test_registry_sorted_and_completer_lists_modes(self) -> None:
         state = self._start()
-        self.assertEqual([m.id for m in state.collaboration_modes], ["default", "plan", "ask"])
+        self.assertEqual([m.id for m in state.collaboration_modes], ["default", "plan", "goal", "ask"])
         entries = dict(state.completer.extra_commands)
         self.assertIn("/ask", entries)
         self.assertIn("协作模式", entries["/ask"])
@@ -430,6 +430,7 @@ class AppStateModesTest(unittest.TestCase):
     def test_cycle_follows_order(self) -> None:
         state = self._start(interactive=True)
         self.assertEqual(state.cycle_collaboration_mode(), "plan")
+        self.assertEqual(state.cycle_collaboration_mode(), "goal")
         self.assertEqual(state.cycle_collaboration_mode(), "ask")
         self.assertEqual(state.cycle_collaboration_mode(), "default")
 

@@ -126,7 +126,7 @@ def discover_commands(dirs) -> List[CustomCommand]:
 
 # ---------------------------------------------------------------- 协作模式
 
-# 内置保留名：内置协作模式（default、plan）与内置系统命令；同名模式文件拒绝加载。
+# 内置保留名：内置协作模式（default、plan、goal）与内置系统命令；同名模式文件拒绝加载。
 # 命令名与 cli.ui.COMMANDS 保持一致，测试钉住两者。
 BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
@@ -134,20 +134,22 @@ BUILTIN_COMMAND_NAMES = frozenset({
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
     "session", "new", "restart", "exit", "q",
 })
-RESERVED_MODE_IDS = frozenset({"default", "plan"})
+RESERVED_MODE_IDS = frozenset({"default", "plan", "goal"})
 PLAN_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "plan-mode.md"
+GOAL_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "goal-mode.md"
 
 
-def _plan_instructions() -> str:
+def _builtin_mode_prompt(path: Path, name: str) -> str:
+    """读内置协作模式的提示词；不可读时告警并回退空提示词（模式仍注册）。"""
     try:
-        return PLAN_MODE_PROMPT_FILE.read_text(encoding="utf-8").strip()
+        return path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as exc:
-        logger.warning("内置 plan 提示词不可读：%s", exc)
+        logger.warning("内置 %s 提示词不可读：%s", name, exc)
         return ""
 
 
 def builtin_collaboration_modes() -> List[CollaborationModeSpec]:
-    """内置协作模式：default（空提示词）与 plan（提示词随包文件）。"""
+    """内置协作模式：default（空提示词）、plan 与 goal（提示词随包文件）。"""
     return [
         CollaborationModeSpec(
             id="default", name="default", description="默认协作模式", badge="",
@@ -155,7 +157,13 @@ def builtin_collaboration_modes() -> List[CollaborationModeSpec]:
         ),
         CollaborationModeSpec(
             id="plan", name="plan", description="规划模式：先调研讨论，产出计划确认后再执行",
-            badge="PLAN", order=10, instructions=_plan_instructions(), source="builtin",
+            badge="PLAN", order=10, instructions=_builtin_mode_prompt(PLAN_MODE_PROMPT_FILE, "plan"),
+            source="builtin",
+        ),
+        CollaborationModeSpec(
+            id="goal", name="goal", description="目标模式：先给出目标、交付物、验收，批准后再执行",
+            badge="GOAL", order=15, instructions=_builtin_mode_prompt(GOAL_MODE_PROMPT_FILE, "goal"),
+            source="builtin",
         ),
     ]
 
@@ -880,7 +888,7 @@ def make_create_tools(settings: Optional["SettingsLike"] = None):
             kind: "command"（自定义斜杠命令）、"extension"（MCP 插件）或
                 "mode"（协作模式：可选 frontmatter + Markdown 正文提示词）。
             name: 插件名；须为 [a-z0-9][a-z0-9_-]*，且不与内置命令或内置
-                协作模式（default、plan）重名。
+                协作模式（default、plan、goal）重名。
             content: 文件全文——command 是提示词模板；extension 是含 [mcp]
                 段的 TOML；mode 是协作模式文件全文。
         """

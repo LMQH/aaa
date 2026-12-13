@@ -93,7 +93,7 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 **协作模式（第三正交维度）**
 
-执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与协作模式（`CollaborationMode`，对话的工作姿态）。协作模式只把一段提示词注入系统提示词：进入、切换或退出不改变权限与审批，不增删、不隐藏任何工具，工具装配与权限判定对它零感知；仅限交互主会话（REPL），非交互与委派子代理固定 `default`。内置 `default` 与 `plan`，自定义经 `~/.aaa/modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_collaboration_mode` 开放；机制见 [`collaboration-mode-design.md`](collaboration-mode-design.md)。
+执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与协作模式（`CollaborationMode`，对话的工作姿态）。协作模式只把一段提示词注入系统提示词：进入、切换或退出不改变权限与审批，不增删、不隐藏任何工具，工具装配与权限判定对它零感知；仅限交互主会话（REPL），非交互与委派子代理固定 `default`。内置 `default`、`plan` 与 `goal`，自定义经 `~/.aaa/modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_collaboration_mode` 开放。goal 模式批准的「目标 / 交付物 / 验收」三行以 `<active_goal>` 块注入系统提示词，不属于任何协作模式，同样不改权限与工具面；机制见 [`collaboration-mode-design.md`](collaboration-mode-design.md)。
 
 **隔离能力**
 

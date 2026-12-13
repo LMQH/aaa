@@ -722,6 +722,265 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         repl.close()
 
 
+def goal_case(record) -> None:
+    """P2.16：goal 模式闭环——`/goal` 切入、缺节提示、批准面板各分支、目标注入、验收对照与解除。
+
+    核验：授权门拦下未批准的修改且拒绝后文件原样、模型改出三行；三行缺节只提示不弹面板、
+    Esc 留在 goal 模式、批准后切回 default 且系统提示词带 `<active_goal>`、执行中重新提出是三项面板
+    且 Esc 保留原目标、`<goal_check>` 渲染验收对照、`<goal_close>` 后提示词与角标一并撤掉、
+    「清空上下文并执行」的新会话首条消息带三行全文。
+    """
+    name = "P2.16 goal 模式闭环（PTY）"
+    home = _home()
+    work = _tempdir("aaa-goal-")
+    (work / "calc.py").write_text("x = 1\n", encoding="utf-8")
+    secret = home / ".aaa" / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    secret.chmod(0o600)
+    bootstrap = """
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text, tool_call
+
+def proposal(goal, deliverables):
+    return ("<goal_proposal>\\n<goal>" + goal + "</goal>\\n<deliverables>\\n- " + deliverables
+            + "\\n</deliverables>\\n<acceptance>\\n- 输入 /se 能筛出 /session\\n</acceptance>\\n</goal_proposal>")
+
+class Model(FakeModel):
+    def __init__(self):
+        super().__init__([])
+        self.count = 0
+        self.tried = False
+
+    def _reply(self, kwargs):
+        msg = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        system = "".join(str(m.content) for m in kwargs["messages"] if m.role == "system")
+        self.count += 1
+        has_goal = "<active_goal>" in system
+        if "直接把" in msg:
+            if not self.tried:
+                self.tried = True
+                return tool_call("edit_file", {"path": "calc.py", "old_str": "x = 1", "new_str": "x = 2"})
+            return text(proposal("给命令清单加搜索", "改 src/ui.py 的 COMMANDS"))
+        if "扩面" in msg:
+            return text(proposal("加搜索并补文档", "新增 docs/search.md"))
+        if "缺验收" in msg:
+            return text("<goal_proposal>\\n<goal>缺验收</goal>\\n<deliverables>\\n- 某文件\\n</deliverables>\\n</goal_proposal>")
+        if "提目标" in msg:
+            return text(proposal("给命令清单加搜索", "改 src/ui.py 的 COMMANDS"))
+        if "做完" in msg:
+            return text("<goal_check>\\n- 输入 /se 能筛出 /session：已验证\\n</goal_check>")
+        if "同意" in msg:
+            return text("<goal_close>") if has_goal else text("no-goal")
+        if "已批准的目标" in msg and "COMMANDS" in msg and "/session" in msg:
+            return text("exec-fresh" if has_goal else "fresh-missing")
+        if "目标已批准" in msg:
+            return text("exec-goal" if has_goal else "exec-missing")
+        if "再聊聊" in msg:
+            return text("still-goal" if has_goal else "no-goal")
+        return text(f"reply-{self.count}")
+
+    def invoke(self, **kwargs):
+        return self._reply(kwargs)
+
+    async def ainvoke(self, **kwargs):
+        return self._reply(kwargs)
+
+Catalog.build = lambda *args, **kwargs: Model()
+import aaa.sessions.query as _session_query
+_session_query.generate_title = lambda *args, **kwargs: "GOAL"
+"""
+    repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
+
+    def wait_idle(timeout: float = 20.0) -> bool:
+        """等控制器空闲（运行与标题生成结束后），再继续下一步输入。"""
+        return repl.wait_for("⇧Tab 切换协作模式", timeout)
+
+    def goal_badge_shown() -> bool | None:
+        """按一次 Shift+Tab 切到 plan：角标行随模式变化重绘，此时看 GOAL 是否与 PLAN 同行。
+
+        看完再循环两步回 default；切换失败返回 None，不算「没显示」。
+        """
+        repl.buffer = ""
+        repl.send("\x1b[Z")
+        # 状态栏是差量重绘：从「只有 GOAL」变成「PLAN 与 GOAL 同行」时终端只补写后半截，
+        # 所以等一定会出现的那截文字，再读完整行。
+        if not repl.wait_for("协作模式：plan", 10) or not repl.wait_for("PLAN", 5):
+            return None
+        repl.wait_for("\x00", 0.4)  # 把同行后续输出读完，避免同一行的两枚角标被读成两段
+        shown = "▸ GOAL" in repl.buffer
+        for target in ("goal", "default"):
+            repl.buffer = ""
+            repl.send("\x1b[Z")
+            if not repl.wait_for(f"协作模式：{target}", 10):
+                return None
+        return shown
+
+    try:
+        if not wait_idle(10):
+            record(name, "FAIL", f"REPL 未就绪；尾部：{repl.buffer[-300:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/goal\r")
+        if not repl.wait_for("协作模式：goal", 10):
+            record(name, "FAIL", f"/goal 未切入；尾部：{repl.buffer[-400:]!r}")
+            return
+        # 授权门：goal 模式下模型想直接改文件 → 弹审批；拒绝后文件原样，模型改出三行。
+        repl.buffer = ""
+        repl.send("直接把 subtract 加上\r")
+        if not repl.wait_for("审批待处理", 15) or not repl.wait_for("goal 模式尚未批准目标", 5):
+            record(name, "FAIL", f"goal 模式下改文件没有经过审批；尾部：{repl.buffer[-800:]!r}")
+            return
+        time.sleep(0.6)
+        repl.send("\x1b")
+        if not repl.wait_for("已拒绝", 10):
+            record(name, "FAIL", f"拒绝后未留下提示；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not repl.wait_for("批准 · 当前会话执行", 15):
+            record(name, "FAIL", f"拒绝后模型没有改出目标三行；尾部：{repl.buffer[-800:]!r}")
+            return
+        if (work / "calc.py").read_text(encoding="utf-8") != "x = 1\n":
+            record(name, "FAIL", "审批前 calc.py 已被修改")
+            return
+        time.sleep(0.6)
+        repl.send("\x1b")
+        time.sleep(0.5)
+        if not wait_idle(20):
+            record(name, "FAIL", f"授权门一段结束后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # 三行缺验收：只提示，不弹批准面板。
+        repl.buffer = ""
+        repl.send("提个缺验收的目标\r")
+        if not repl.wait_for("目标三行缺少验收", 15):
+            record(name, "FAIL", f"缺节未给出提示；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"缺节提示后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        if "交付物（批准对象）" in repl.buffer:
+            record(name, "FAIL", f"缺节仍弹出了批准面板；尾部：{repl.buffer[-800:]!r}")
+            return
+        # 有效三行 → 四项批准面板；Esc（第 3 项）留在 goal 模式。
+        repl.buffer = ""
+        repl.send("提目标\r")
+        if not repl.wait_for("批准 · 当前会话执行", 15):
+            record(name, "FAIL", f"goal 批准面板未渲染；尾部：{repl.buffer[-800:]!r}")
+            return
+        if "交付物（批准对象）" not in repl.buffer or "留在 goal 模式继续修改" not in repl.buffer:
+            record(name, "FAIL", f"四项面板内容缺失；尾部：{repl.buffer[-800:]!r}")
+            return
+        time.sleep(0.6)
+        repl.send("\x1b")
+        time.sleep(0.5)
+        if not wait_idle(20):
+            record(name, "FAIL", f"Esc 关闭面板后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # 第 1 项：批准并当前会话执行——切回 default，系统提示词带上已批准的目标，角标保留。
+        repl.buffer = ""
+        repl.send("提目标\r")
+        if not repl.wait_for("批准 · 当前会话执行", 15):
+            record(name, "FAIL", f"goal 批准面板未再次出现；尾部：{repl.buffer[-600:]!r}")
+            return
+        time.sleep(0.6)
+        repl.send("\r")
+        if not repl.wait_for("已批准目标并切回 default", 10):
+            record(name, "FAIL", f"批准后未切回 default；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not repl.wait_for("exec-goal", 15):
+            record(name, "FAIL", f"开工指令未发送，或系统提示词缺少已批准的目标；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"执行轮结束后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        if goal_badge_shown() is not True:
+            record(name, "FAIL", f"default 下有已批准的目标却未显示 GOAL 角标；尾部：{repl.buffer[-800:]!r}")
+            return
+        # 执行中重新提出：三项面板；Esc 保留当前目标，原目标继续生效。
+        repl.buffer = ""
+        repl.send("要扩面\r")
+        if not repl.wait_for("替换 · 当前会话继续执行", 15):
+            record(name, "FAIL", f"执行中重新提出未弹出面板；尾部：{repl.buffer[-800:]!r}")
+            return
+        if "保留当前目标" not in repl.buffer or "留在 goal 模式" in repl.buffer:
+            record(name, "FAIL", f"执行中的面板应为三项；尾部：{repl.buffer[-800:]!r}")
+            return
+        time.sleep(0.6)
+        repl.send("\x1b")
+        time.sleep(0.5)
+        if not wait_idle(20):
+            record(name, "FAIL", f"保留当前目标后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("再聊聊\r")
+        if not repl.wait_for("still-goal", 15):
+            record(name, "FAIL", f"保留当前目标后原目标丢失；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"再聊聊后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # 验收对照卡片 → 用户同意 → 模型解除目标，提示词与角标一并撤掉。
+        repl.buffer = ""
+        repl.send("做完了\r")
+        if not repl.wait_for("验收对照", 15) or not repl.wait_for("由助手解除目标", 5):
+            record(name, "FAIL", f"验收对照卡片未渲染；尾部：{repl.buffer[-800:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"验收对照后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("同意\r")
+        if not repl.wait_for("目标已解除", 15):
+            record(name, "FAIL", f"同意后未解除目标；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"解除后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        if goal_badge_shown() is not False:
+            record(name, "FAIL", f"目标解除后 GOAL 角标仍在；尾部：{repl.buffer[-800:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("再聊聊\r")
+        if not repl.wait_for("no-goal", 15):
+            record(name, "FAIL", f"目标解除后系统提示词仍带已批准的目标；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"解除后的对话未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        # 第 2 项：清空上下文并执行——新会话首条消息带三行全文，提示词同样带上目标。
+        repl.buffer = ""
+        repl.send("/goal\r")
+        if not repl.wait_for("协作模式：goal", 10):
+            record(name, "FAIL", f"/goal 未再切入；尾部：{repl.buffer[-400:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("提目标\r")
+        if not repl.wait_for("批准 · 清空上下文并执行", 15):
+            record(name, "FAIL", f"goal 批准面板未出现；尾部：{repl.buffer[-600:]!r}")
+            return
+        repl.send("\x1b[B")
+        time.sleep(0.6)
+        repl.send("\r")
+        if not repl.wait_for("仅携带已批准的目标", 10):
+            record(name, "FAIL", f"清空上下文并执行未新建会话；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not repl.wait_for("exec-fresh", 15):
+            record(name, "FAIL", f"新会话未收到三行全文，或提示词缺少目标；尾部：{repl.buffer[-600:]!r}")
+            return
+        if not wait_idle(20):
+            record(name, "FAIL", f"新会话执行轮结束后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        record(name, "PASS", "授权门拦下未批准的修改、拒绝后改出三行；/goal 切入；缺节只提示；四项与三项面板的 Esc 分支；批准注入并保留角标；验收对照与解除；清空执行带三行全文")
+    finally:
+        repl.close()
+
+
 def model_governance_case(record):
     """P5 真实终端主路径：/provide 标嵌入模型与维度、/model list 交互编表、/model deep 持久化跨重启、清空在用 deep 自动回退。"""
     name = "P5.1 四层模型治理与 /provide + /model 交互（PTY）"

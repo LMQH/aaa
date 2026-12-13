@@ -221,6 +221,7 @@ def system_instructions(
     sandbox_available: bool = True,
     collaboration_mode: str = "default",
     collaboration_prompt: str = "",
+    active_goal: str = "",
 ) -> str:
     """系统提示词正文（技能索引由 Agno skills 注入，不在这里）；build_agent 与 /insight 同源。"""
     instructions = instructions_for(
@@ -231,6 +232,7 @@ def system_instructions(
         sandbox_available=sandbox_available,
         collaboration_mode=collaboration_mode,
         collaboration_prompt=collaboration_prompt,
+        active_goal=active_goal,
     )
     if isinstance(memory, MemoryHost):
         instructions = _host_instructions(memory, instructions)
@@ -293,6 +295,7 @@ def build_agent(
     approval: str = APPROVAL_ON_REQUEST,
     collaboration_mode: str = "default",
     collaboration_prompt: str = "",
+    active_goal: str = "",
     thinking: str = THINKING_DEFAULT,
     fallback_entries: Sequence[TableEntry] = (),
     memory_entry: Optional[TableEntry] = None,
@@ -301,7 +304,7 @@ def build_agent(
 ) -> Agent:
     """构造 Agent 实例：Provider + Tools + 会话持久化 + 原生压缩 + 记忆。
 
-    切换模型、权限模式、交互偏好、协作模式或相关配置都重建 Agent，不做原地改：
+    切换模型、权限模式、交互偏好、协作模式、已批准的目标或相关配置都重建 Agent，不做原地改：
     Agno 只在构造时把 fallback_models 转成 fallback_config，原地改两个字段迟早漏掉一个。
     """
     model = catalog.require(provider, model_id)[1]
@@ -355,6 +358,7 @@ def build_agent(
         sandbox_available=sandbox_ok,
         collaboration_mode=collaboration_mode,
         collaboration_prompt=collaboration_prompt,
+        active_goal=active_goal,
     )
     blocks_text = extension_prompt_blocks(
         extensions, mode, cap=int(settings.get("project.instructions_max_chars")),

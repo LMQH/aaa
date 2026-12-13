@@ -1,6 +1,6 @@
 # 协作模式与显式技能调用设计
 
-状态：**已实现（2026-12-06）**。本文件维护协作模式、内置 `plan` 闭环、内置工程技能与 `$<name>` 显式技能调用的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/collaboration-mode-spec.md`（留存用于审核与校对）。
+状态：**已实现**（`plan` 闭环 2026-12-06，`goal` 闭环 2026-12-14）。本文件维护协作模式、内置 `plan` 与 `goal` 闭环、内置工程技能与 `$<name>` 显式技能调用的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/collaboration-mode-spec.md` 与 `docs/plans/goal-mode-spec.md`（留存用于审核与校对）。
 
 关联：`docs/architecture.md`、`docs/sandbox-design.md`、`src/aaa/cli/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/extensions/DESIGN.md`、`src/aaa/boundary/DESIGN.md`。
 
@@ -12,13 +12,13 @@
 
 1. **权限约束轴（`SandboxPolicy`）**：`read-only` / `workspace-write`（默认）/ `danger-full-access`，由 `/permissions` 与 `--permission` 控制，是物理文件写底线。
 2. **交互偏好轴（`ApprovalPolicy`）**：`hitl` / `on-request` / `never`，由 `/permissions` 与 `--approval` 控制，决定何时打断用户确认。
-3. **协作模式（`CollaborationMode`）**：内置 `default` 与 `plan`，并向用户和扩展开放自定义协作模式（如 `/ask`、`/review`），决定当前对话的工作姿态与协作引导。
+3. **协作模式（`CollaborationMode`）**：内置 `default`、`plan` 与 `goal`，并向用户和扩展开放自定义协作模式（如 `/ask`、`/review`），决定当前对话的工作姿态与协作引导。
 
 硬边界：
 
 - 进入、切换或退出任何协作模式**不改变**当前 `SandboxPolicy` 与 `ApprovalPolicy`。
 - 协作模式**不增删、不隐藏、不禁用**任何内置或外部工具；工具装配与权限判定对协作模式零感知。
-- 规划期「不修改仓库」属于提示词层行为引导，物理防写由用户自行通过 `/permissions` 决定。
+- 规划期「不修改仓库」属于提示词层行为引导，物理防写由用户自行通过 `/permissions` 决定。唯一例外是 goal 模式的授权门（owner 2026-12-14 决定）：目标获批前，审批偏好为 `hitl` 或 `on-request` 时，写文件、跑命令与派子任务逐次询问用户，`never` 下不问、照常运行；它不增删工具、不改权限档，只在既有审批通道里多问一次。
 - 协作模式**仅限交互式主会话（REPL）**；非交互模式（`-p` / `--mode json`）与后台委派子代理固定运行在 `default` 模式。
 
 ### 1.2 输入三符号分工
@@ -39,11 +39,11 @@
 
 每个协作模式由不可变声明 `CollaborationModeSpec` 描述：
 
-- `id`：唯一标识，匹配 `[a-z0-9][a-z0-9_-]*`；内置保留 `default`、`plan`。
+- `id`：唯一标识，匹配 `[a-z0-9][a-z0-9_-]*`；内置保留 `default`、`plan`、`goal`。
 - `name`：可读展示名（缺省取 `id`）。
 - `description`：补全菜单与 `/plugin` 列表中的单行说明。
 - `badge`：状态栏角标短标（`plan` 默认为 `PLAN`，自定义模式缺省取 `id.upper()`）。
-- `order`：整数排序权重，决定 `Shift+Tab` 循环顺序；默认 `default = 0`、`plan = 10`、未指定 `order` 的自定义模式取 `100`，同权重按 `id` 字母序排列。
+- `order`：整数排序权重，决定 `Shift+Tab` 循环顺序；默认 `default = 0`、`plan = 10`、`goal = 15`、未指定 `order` 的自定义模式取 `100`，同权重按 `id` 字母序排列。
 - `instructions`：协作模式提示词文本或按上下文求值的渲染函数（`default` 为空）。
 - `source`：来源标记（`builtin` / `user` / `project` / `extension`）。
 
@@ -90,7 +90,7 @@
 
 ### 3.2 快捷键 `Shift+Tab`
 
-- 空闲时按 `Shift+Tab` 按注册表 `order`（同权按 `id` 字母序）循环切换**全部已注册协作模式**（仅内置时即 `default ↔ plan`；装有自定义模式时按序轮换）。
+- 空闲时按 `Shift+Tab` 按注册表 `order`（同权按 `id` 字母序）循环切换**全部已注册协作模式**（仅内置时即 `default → plan → goal`；装有自定义模式时按序轮换）。
 - 沙箱权限与审批偏好统一由 `/permissions` 切换并写盘，`Shift+Tab` 不再变更权限档。
 - 运行、审批或停止期间按 `Shift+Tab` 或执行协作模式切换命令均拒绝，并提示空闲后重试。
 
@@ -147,9 +147,31 @@
 
 执行跳转若因重建 Agent 失败则保留报错可见，不伪造执行成功。
 
-## 五、内置工程技能与 `$<name>` 显式调用
+## 五、内置 `goal` 模式闭环
 
-### 5.1 新增内置技能
+goal 与 plan 并存：plan 负责完整设计，goal 只确认「目标 / 交付物 / 验收」三行，批准交付物清单即开工许可。实施规格见 `docs/plans/goal-mode-spec.md`（留存用于审核与校对）。
+
+### 5.1 识别条件与有效性
+
+- `<goal_proposal>`、`<goal_check>`、`<goal_close>` 三个标签统一识别：处于 goal 模式，或当前会话有已批准的目标；其余情况按普通文本。与 `<proposed_plan>` 共用 `cli/plan.py` 的 `tagged_blocks` 容错（回合正常结束后解析一次、多块取最后、未闭合只提示、空块忽略、被打断或失败的回合不触发）。
+- `<goal_proposal>` 的 `<goal>`、`<deliverables>`、`<acceptance>` 三节各至少一条非空内容才有效，顺序不限，重复的节取最后一个；缺节或为空不弹面板，只提示缺了什么。交付物清单是批准对象。
+- 授权门：`cli/app.py` 的 `_goal_gate` 在「goal 模式 + `on-request`」时给出授权门说明，经 `stream_run` / `stream_continue` 传到 `approve_requirements`；判定原本放行的写文件、跑命令与派子任务改为先问用户（声明为只读的外部工具除外），审批框里显示「goal 模式尚未批准目标，修改前需要你准许」，拒绝后回填模型「用户拒绝：goal 模式尚未批准目标，不能修改；请先按约定输出 `<goal_proposal>`」。`hitl` 本就逐次询问，`never` 不问。
+
+### 5.2 卡片、批准面板与已批准的目标
+
+- 卡片：目标一行暗色作背景，交付物清单为主体并标注「批准对象」，验收清单随其后；当前会话已有目标时标注「将替换当前目标」。
+- 批准面板与 plan 的审查面板共用选择状态与键位（挂载保护、优先于排队消息、挂起期间直接输入即关闭）。处于 goal 模式时四项：批准 · 当前会话执行 / 批准 · 清空上下文并执行 / 留在 goal 模式继续修改（`Esc`）/ 退出不执行；执行中重新提出时三项：替换 · 当前会话继续执行 / 替换 · 清空上下文并执行 / 保留当前目标（`Esc`）。重新提出被拒，原目标不变。
+- 已批准的目标按会话各记一份内存态，不写 `sessions.db`：`/fork` 带到新会话，`/new` 的新会话没有，切走再切回恢复，重启与 `-c`/`-r` 续接后没有。它不属于任何协作模式，所有模式下都以 `<active_goal>` 块注入系统提示词（协作模式之后；在 plan 等只规划模式下只作背景、不构成动手许可，这条规则随块注入），注入文本计入 `/insight` 的基础提示词段；批准、替换、解除、切会话使当前目标改变都重建执行体，重建失败则目标保持原样（切会话时重建失败，会话切换一并撤回）。非交互与委派子代理不注入。
+- 角标：处于 goal 模式，或当前会话有已批准的目标时，状态栏显示 `GOAL`；两者同时成立只显示一枚。
+
+### 5.3 验收对照与解除
+
+- 模型宣布完成时输出 `<goal_check>`（自由 Markdown，逐条验收项给结论与证据），界面渲染非模态的「验收对照」卡片，不解析逐条状态、不拦截；下一条输入即让位。
+- 用户确认验收无误后，模型输出 `<goal_close>`（须独占一行，正文里顺带提到不算）：清除该会话的目标、重建执行体并显示「目标已解除」。不设专用解除命令。
+
+## 六、内置工程技能与 `$<name>` 显式调用
+
+### 6.1 新增内置技能
 
 在 `src/aaa/builtin_skills/` 下新增三个通用工程方法论技能（与既有 4 个创建向导技能并列；遵循 `project > user > builtin` 既有优先级，用户同名技能可覆盖）：
 
@@ -161,22 +183,22 @@
 
 三份 `SKILL.md` 均以中文编写、只引用 `aaa` 实际装配的工具面，正文自足描述机制。同时更新 `create-extension` 技能，补充自定义协作模式的创建指引。
 
-### 5.2 `$<name>` 显式技能调用协议
+### 6.2 `$<name>` 显式技能调用协议
 
 - **复用发送前消息展开管线**：与现有 `@文件` 展开同层，**同时在交互 REPL 与非交互模式（`-p` / `--mode json`）生效**。
 - **白名单精确匹配与原始输入隔离**：与 `@文件` 一样**只扫描用户原始输入文本**（绝不扫描 `@文件` 展开后的附件正文，防止文件内容里的 `$code-review` 等文本误触发）。匹配位于行首或空白之后的 `$<token>`（`(?<!\S)\$([a-z0-9][a-z0-9_-]*)`），仅当 `<token>` 精确命中当前已发现技能表时触发展开；单条消息允许引用多个技能（重复引用去重保序）；未命中任何已发现技能的 `$HOME`、`$100`、`$PATH` 等静默原样保留，不报错、不提示。
 - **消息尾部一次性正文注入**：将每个命中的技能 `SKILL.md` 正文以 `<skill name="<name>">…</skill>` 块与 `@文件` 块一起追加到本轮用户消息尾部。技能正文只在当轮展开一次（随该条用户消息正常进入会话历史），不修改系统提示词、不重建 Agent、不在后续轮次重复注入；技能附带的 `references/` 资料不自动递归展开，仍由模型按需通过 `get_skill_reference` 读取。
 - **补全体验**：交互输入区键入 `$` 时像 `@` 一样触发已发现技能名的自动补全菜单（展示技能名与首行描述）。
 
-## 六、模块职责与依赖
+## 七、模块职责与依赖
 
 维持既有单向依赖，不引入反向引用：
 
 | 模块 | 本次职责 |
 |---|---|
 | `config/paths` | 新增 `MODES_DIR = HOME_DIR / "modes"` |
-| `plugins` / `trust` | 新增协作模式发现（用户级 + 项目级 `.aaa/modes/*.md`）、`trust.KINDS` 新增 `modes` 仓库信任门控、frontmatter 解析、冲突告警与 `create_plugin(kind="mode")` |
+| `plugins` / `trust` | 新增协作模式发现（内置 `goal` 与用户级 + 项目级 `.aaa/modes/*.md`）、`trust.KINDS` 新增 `modes` 仓库信任门控、frontmatter 解析、冲突告警与 `create_plugin(kind="mode")` |
 | `extensions` | `ExtensionContext.register_collaboration_mode`、注册表合并与 `Event`/`ToolCall`/`RenderInfo` 透传 `collaboration_mode` |
-| `runtime` | `instructions_for` / `system_instructions` / `build_agent` 接入 `<collaboration_mode>` 注入；新增 `runtime/prompts/plan-mode.md`；新增三份内置技能与 `create-extension` 引用 |
-| `cli` | `CollaborationMode` 运行态管理与 `set_collaboration_mode`、顶层 `/<id>` 与 `/default` 分派、`Shift+Tab` 改绑、状态栏角标、`cli/plan.py` `<proposed_plan>` 解析与四选一审查面板、`$` 显式技能展开与补全 |
+| `runtime` | `instructions_for` / `system_instructions` / `build_agent` 接入 `<collaboration_mode>` 与 `<active_goal>` 注入；新增 `runtime/prompts/plan-mode.md`、`goal-mode.md` 与 `active-goal.md`；新增三份内置技能与 `create-extension` 引用 |
+| `cli` | `CollaborationMode` 运行态管理与 `set_collaboration_mode`、顶层 `/<id>` 与 `/default` 分派、`Shift+Tab` 改绑、状态栏角标、`cli/plan.py` 的标签扫描核心与 `<proposed_plan>` 解析、`cli/goal.py` 三个标签的解析与回合末判定、已批准目标的会话级内存态、两种审查面板共用的键位、验收对照卡片、授权门（`_goal_gate` 与 `approve_requirements` 的逐次询问）、`$` 显式技能展开与补全 |
 | `boundary` / `sandbox` / `tools` | **零改动**（对协作模式完全无感知） |

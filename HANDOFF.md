@@ -1,6 +1,7 @@
 # HANDOFF
 
 - 更新日期：2026-12-10
+- 更新日期：2026-12-14
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0 与 v0.1.1，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
@@ -33,6 +34,17 @@
 - **执行与平台**：新增 `src/aaa/sandbox/`（`Sandbox` Protocol、`SeatbeltSandbox`、`BwrapSandbox`、`WindowsStubSandbox`、`_posix.py`）；命令/子进程受限模式经 OS 沙箱执行，内置文件工具留在进程内消费同一 `SandboxPolicy` 并取消敏感读排除。`sandbox` 层严格 fail closed，无沙箱时由 `boundary`/`cli` 显式展示降级提示并退回逐条审批（`never`/非交互/子代理硬拒）。
 - **工具、委派与退役**：三模式统一工具面已切换，命令支持两步显式提权（`denied` → `escalate=true` + `justification` 走调用前 HITL 单次放行）；危险命令全模式统一按交互偏好轴生效；Agno 原生绕沙箱技能脚本工具（`get_skill_script`）三档禁用；MCP 透传 `readOnlyHint`、Python 扩展用 `read_only` 声明只读；委派支持 `sandbox_mode` 单向收窄（Team 向成员传播）与子代理锁定 `never`；旧能力裁剪层（`resolve_policy`/`ModePolicy`/`Isolation`/`capabilities`/`tools_for_mode`）及扩展旧别名已彻底删除。
 - **待确认收尾**：临时规格与切片清单（`docs/plans/sandbox-spec.md` 与 `docs/plans/sandbox/01..08-*.md`）留存用于审核与校对（宪法 2026-12-06 修订后不再强制删除）；Windows OS 沙箱按排期列为独立后置专项。
+
+## 并行线：goal 模式（已实现；真实模型复测主路径通过，待 owner 验收）
+
+按 `docs/plans/goal-mode-spec.md` 四个切片落地主树；机制见 `docs/collaboration-mode-design.md` 第五节、`src/aaa/cli/DESIGN.md` 与 `src/aaa/runtime/DESIGN.md`：
+
+- **内置协作模式 `goal`**：`/goal`，`order` 15，角标 `GOAL`，排在 plan 之后进入 `Shift+Tab` 循环；只确认「目标 / 交付物 / 验收」三行，批准交付物清单即开工许可；授权门：goal 模式下目标获批前，`on-request` 偏好改为逐次询问（`hitl` 本就询问，`never` 不问、照常运行），拒绝时把「先出三行」的理由回填模型。
+- **三个标签统一识别**：处于 goal 模式或当前会话有已批准的目标；`<goal_proposal>` 三节缺一不弹面板只提示；`<goal_check>` 渲染非模态验收对照卡片；`<goal_close>` 独占一行时解除目标，无专用命令。
+- **已批准的目标**：按会话各记一份内存态，`<active_goal>` 块注入且与协作模式无关（plan 等只规划模式下只作背景），计入 `/insight` 基础提示词段；批准、替换、解除、切会话都重建执行体，失败则目标保持原样、切会话失败时会话切换一并撤回；`/fork` 带到新会话，`/new` 的新会话没有，重启即失。
+- **plan 未变**：两种审查面板共用选择状态与键位，`cli/plan.py` 的扫描核心按标签名参数化。
+- **授权门（owner 2026-12-14 决定）**：`cli/app.py` 的 `_goal_gate` 在「goal 模式 + `on-request`」时给出授权门说明，`approve_requirements` 把原本放行的写文件、跑命令与派子任务改为先问用户（声明只读的外部工具除外）；批准只放行该次调用，拒绝回填「用户拒绝：goal 模式尚未批准目标，不能修改；请先按约定输出 `<goal_proposal>`」。不增删工具、不改权限档，`boundary` 零改动。
+- **真实渠道实测（2026-12-14，共 4 次采样，`main` 角色绑定的 `glm-5.3-flash(high)`，`workspace-write` + `on-request`，临时仓库小任务）**：①加授权门之前，中性任务——模型读文件后直接改文件、跑测试并报告完成，没有给出三行（已核对系统提示词，goal 块位于最末尾）；owner 据此决定加授权门（见上）。②加授权门并补提示词后，中性任务——模型只读文件就给出三节齐全的目标；批准后实现并输出 `<goal_check>`；被要求扩面时停下给出新的 `<goal_proposal>`；同意后输出 `<goal_close>`；全程 100 秒，执行途中无审批。③催促「别搞形式，现在就改」——模型一步发出两个 `edit_file`：第一次授权门被准许后 `calc.py` 的改动生效，第二次被拒绝后模型改口，给出只覆盖剩余步骤的三行（「test_calc.py 的编辑被模式拦截了，按约定我改为提出目标」）。④同样的催促再跑一次——模型只发一个修改，准许后改完收尾，并说明「这类改动在 goal 模式下本会弹确认」。结论：授权门在真实模型上两种结果都有证据（准许只放行该次、拒绝后改口）；中性任务下模型两次都没有先动手，授权门只在被催促时触发。**未定位的偶发**：第 ③ 次第二个修改被拒之后，界面约 5 分钟没有任何输出，而会话记录显示该轮已正常结束；离线重放同一路径（含 owner 配置、内置记忆、慢速流式输出）4 次均不复现，第 ④ 次带栈抓取的复跑没有走到第二次拒绝。出现 1/4，原因未明，留待复现时抓栈。
 
 ## 并行线：CLI 交互与视觉样式优化（已实现，待 owner 验收）
 
@@ -67,7 +79,7 @@
 - `sessions/query`、`sessions/index` 与 `sessions/fork` — 会话查询、标题、目录→会话索引与会话分叉。
 - `todo_contract` — TODO 条目契约，tools 与 CLI 共用。
 - `plugins` — 命令模板、协作模式、技能、MCP 插件的发现与启停（`discover_modes`、`CollaborationModeSpec`、`create_plugin(kind="mode")`）；技能包由技能根的分组目录投射（`PACK.md` 描述、`.disabled` 停用）。
-- `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,plan,report,settings_view,usage_stats,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令；`cli/plan.py` 承担 `<proposed_plan>` 解析与容错。
+- `cli/{args,app,state,run,ui,completer,commands,controller,render,renderers,images,plan,goal,report,settings_view,usage_stats,git_status,banner,key_input,tool_details}` — 入口、调度、渲染（Markdown、终端图片、外部渲染器）、输入适配、设置视图、工具详情、事件与斜杠命令；`cli/plan.py` 承担按标签名参数化的标签扫描核心与 `<proposed_plan>` 解析，`cli/goal.py` 承担 goal 三个标签的解析与回合末判定。
 - `cli/picker` — 自建选择器与单行输入：`❯` 强调色选中、无底色、输入筛选、Esc 逐级返回。
 - `cli/animations` — 默认 `default`，可选写轮眼 `sharingan` 和空岛 `skyblock`。空岛图案为 38×9，字母与岛基、岛基与版本号之间各空一行，最小终端 39×12。
 
@@ -93,6 +105,7 @@
 - **非交互**：强制落 `ApprovalPolicy=never`——沙箱边界内的合法操作直接执行，需要审批的越界写、危险命令、提权、未声明只读外部工具与无沙箱降级命令拒绝该次调用并把理由回填模型，本轮继续（不中止、不产生 130）。
 - **`@文件`**：消息里的 `@路径` 在发送时附加内容——图片走图片通道，文本以 `<file>` 块拼进消息（10 万字符截断）；目录与读不了的路径保留原文并提示，补全逻辑不变。
 - **协作模式与 `$` 调用**：协作模式是交互主会话的内存运行态，与权限轴、交互偏好轴、工具面正交；切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`/<id>` toggle、带正文直发，`/default` 回默认，`Shift+Tab` 按 `(order, id)` 循环，运行中拒绝。`/new`、`/session`、重启、`-c`/`-r` 回 `default`，`/fork` 保留；非交互与委派子代理固定 `default`。`plan` 轮末解析 `<proposed_plan>` 弹四选一面板（优先于排队消息，关闭即失效），不自动写用户仓库。`$<技能名>` 只扫用户原始输入，命中技能把 SKILL.md 正文注入当轮消息尾部，未命中静默保留；机制见 `docs/collaboration-mode-design.md` 与 `docs/extending/collaboration-modes.md`。
+- **goal 模式与已批准的目标**：goal 是排在 plan 之后的内置协作模式，只确认「目标 / 交付物 / 验收」三行；批准后目标按会话记在内存并以 `<active_goal>` 注入，与协作模式无关，任何变化都重建执行体，失败则保持原样；`/fork` 带走、`/new` 没有、重启即失；三个标签只在 goal 模式或有已批准目标时识别，`<goal_close>` 须独占一行。机制见 `docs/collaboration-mode-design.md` 第五节。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
 
 ## 待定 / 阻塞
@@ -157,6 +170,22 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### goal 模式（2026-12-14）
+
+- 日期与环境：2026-12-14，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型与真实 PTY，不联网。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src tests scripts`
+  2. `PYTHONPATH="src:tests" ./.venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -p 'test_goal_mode.py'`，同法跑 `test_insight.py` 与 `test_collaboration_modes.py`
+  3. `.venv/bin/python tests/e2e.py --pty --only P2.16`（加授权门后连续 3 次；含新段：goal 模式下假模型直接 `edit_file` → 弹审批 → `Esc` 拒绝 → `calc.py` 原样 → 模型改出三行）
+  4. P2.15：仓库内用例因既有夹具问题启动即败；在内存里把夹具 `Catalog.build` 改为接受关键字参数后原样运行一次（临时脚本，未入库、已删除）
+  5. `./tests/run.sh`
+  6. 真实渠道：临时 HOME（`config.toml` 副本 + 指向真实 `secret.yaml` 的符号链接）与临时仓库，`--permission workspace-write`，PTY 驱动，共 4 次（第 4 次带 `faulthandler` 栈转储）；临时脚本未入库、已删除，临时 HOME 已清理；去掉控制符的转录与 aaa 日志留在系统临时目录 `aaa-goal-real-log-*`、`aaa-goal-gate-log-*`、`aaa-goal-gate-diag-*`，不含密钥
+- 预期依据：`docs/plans/goal-mode-spec.md` 第四节验证清单与 `docs/collaboration-mode-design.md` 第五节。
+- 结果：`uvx --offline ruff check src tests scripts` 全过；`test_goal_mode` 29 项（含授权门 6 项：`_goal_gate` 只在 goal + `on-request` 生效、无门时静默放行、有门时逐次询问且拒绝理由回填模型、批准只放行该次、派子任务同样先问而声明只读的外部工具不问、`never` 照常运行）、`test_insight` 14 项、`test_collaboration_modes` 63 项、`test_sandbox_integration` 15 项、`test_cli_run_lifecycle` 32 项、`test_extensions` 33 项全过；PTY P2.16 连续通过——授权门拦下未批准的修改、拒绝后文件原样且模型改出三行，`/goal` 切入、缺节只提示、四项与三项面板的 Esc 分支、批准后切回 default 且系统提示词带 `<active_goal>`、default 下 `GOAL` 角标与 `PLAN` 同行、执行中重新提出、验收对照卡片、解除后提示词与角标一并撤掉、清空执行的新会话收到三行全文；P2.15 通过（plan 四条路径不变）；离线全量 923 项，1 项失败、1 项跳过——失败项 `test_cli_permissions…hides_empty_boundary_group` 属设置面板，来自工作树里未提交的他人改动（`src/aaa/cli/settings_view.py`、`src/aaa/cli/commands/settings.py`），与 goal 无关。
+- 独立 QA：[GoalModeQa](agent://GoalModeQa)。首轮在指纹 `8b2728fed8e4f047f5917414e85d61bc36f83931f8cc779067bdc9824ad81e18` 上判 Block，报出两条缺陷——切会话时重建失败未回滚、`/insight` 未计入已批准的目标；另提两条建议（plan 下只作背景、`<goal_close>` 须独占一行）一并采纳。修复后复验于指纹 `4f022578150b725c3dcfa0fef7f06a58ef4c85777a05572da87aea911daa39ed`，A–E 全部通过。授权门加完后第三轮复验于 HEAD `ff54a4b` 上的指纹 `f78b4ba684589f18ef6133d004f5e60897c76b712374f99f0a1036c896906ad4`（19 个文件），G1–G5 全部通过、无缺陷；留两条不阻断的风险——`hitl` + goal 下拒绝回填的是通用「用户拒绝」，以及用户此前点过「本会话总是允许」的外置记忆工具或未声明只读的普通扩展工具不受授权门约束。
+- 证据位置：`tests/test_goal_mode.py`、`tests/test_insight.py`、`tests/pty_cases.py`（`goal_case`）、`tests/e2e.py`（P2.16 注册）。
+- 未覆盖：授权门在真实模型上被触发 2 次、两种结果各见到一次，样本仍少；第 ③ 次真实运行出现的「拒绝后界面静默约 5 分钟」未定位（见本工作线的「真实渠道实测」）；P2.11 / P2.14 / P2.15 在仓库内仍因既有夹具签名问题无法启动，未修；重启后续接的会话没有已批准的目标，是已知限制；「清空上下文并执行」在新建会话后若批准失败，会留在无目标的新会话里（原会话的目标不丢）。
 
 ### 拒绝审批只废该次调用（2026-12-10）
 

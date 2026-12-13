@@ -810,6 +810,11 @@ class JsonEmitter:
 ALWAYS_ALLOW = "always"  # 审批第三档：本会话不再询问此工具（按工具名，不落盘）
 
 
+# 授权门（goal 模式、目标获批前、`on-request` 偏好）：审批框里的说明与拒绝后回填模型的理由。
+GOAL_GATE_NOTE = "goal 模式尚未批准目标，修改前需要你准许"
+GOAL_GATE_REJECTED = "用户拒绝：goal 模式尚未批准目标，不能修改；请先按约定输出 <goal_proposal>"
+
+
 def _describer_for(agent: Agent, name: str):
     """委派批确认的概览/详情描述器。它由委派装配挂在工具函数上；Agno 的暂停要求不带它，
     所以从装配好的工具上按名取。"""
@@ -843,6 +848,7 @@ def approve_requirements(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     tool_meta_lookup=None,
+    gate_note: Optional[str] = None,
 ) -> None:
     """逐个处理暂停的要求；拒绝只废掉该次调用，本轮继续。
 
@@ -850,6 +856,8 @@ def approve_requirements(
     - `allow`：自动放行；
     - `deny`：拒绝该次调用并把理由回填模型，本轮继续（非交互、子代理与静默档都无审批通道）；
     - `confirm`：询问用户，批准后对越界写/提权/降级命令颁发单次覆盖令牌。
+    - 授权门（`gate_note` 非空）：goal 模式下目标获批前，读类之外原本放行的调用改为逐次询问，
+      拒绝时把「先出三行」的理由回填模型。
     """
 
     def ask(name, args, description=None, allow_always=True, mandatory=False) -> bool:
@@ -920,17 +928,23 @@ def approve_requirements(
                 name, args, effective_base, judge_mode or MODE_READ,
                 approval=approval, sandbox_available=sandbox_available, policy=sandbox_policy_obj,
             )
-            if verdict == JUDGE_ALLOW:
+            gate_ask = verdict == JUDGE_ALLOW and gate_note is not None
+            if verdict == JUDGE_ALLOW and not gate_ask:
                 settle(True)
                 continue
             if verdict == JUDGE_DENY:
                 deny_req(reason or "策略拒绝")
                 continue
+            if gate_ask:
+                # 授权门：子代理没有审批通道，派发前同样先问，免得绕过授权门。
+                reason = gate_note
             description = delegate_describer(args, confirm_detail) if delegate_describer else None
+            if gate_ask:
+                description = "\n".join(part for part in (gate_note, description) if part)
             if ask(name, args, description=description, allow_always=False):
                 settle(True)
             else:
-                reject()
+                reject(GOAL_GATE_REJECTED if gate_ask else "用户拒绝")
             continue
         if name in ALWAYS_ASK_TOOLS:
             if approval == APPROVAL_NEVER:
@@ -970,23 +984,27 @@ def approve_requirements(
                     read_only_tool=read_only_tool,
                     always_ask=always_ask,
                 )
-                if verdict == JUDGE_ALLOW:
-                    settle(True)
-                    continue
                 if verdict == JUDGE_DENY:
                     deny_req(reason or "策略拒绝")
                     continue
+                gate_ask = verdict == JUDGE_ALLOW
+                if gate_ask:
+                    if gate_note is None or read_only_tool is True:
+                        settle(True)
+                        continue
+                    # 授权门：goal 模式下目标获批前，读类之外原本放行的调用改为先问用户。
+                    reason = gate_note
                 desc = f"{name}：{reason}"
                 if name in SHELL_TOOLS and isinstance(args, dict) and args.get("escalate"):
                     desc = f"{name}（提权 · 本次将在沙箱外执行）：{reason}"
                 elif name in SHELL_TOOLS and judge_mode != MODE_FULL and not sandbox_available:
                     desc = f"{name}（无沙箱降级 · 本次将直接运行）：{reason}"
                 if ask(name, args, description=desc, allow_always=False, mandatory=True):
-                    if name in JUDGED_TOOLS:
+                    if name in JUDGED_TOOLS and not gate_ask:
                         grant_override(override_key(name, args, effective_base))
                     settle(True)
                 else:
-                    reject()
+                    reject(GOAL_GATE_REJECTED if gate_ask else "用户拒绝")
                 continue
         if approval == APPROVAL_NEVER:
             deny_req("需要用户确认")
@@ -1054,6 +1072,7 @@ def stream_run(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    gate_note: Optional[str] = None,
 ) -> Dict:
     """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。"""
     render = emitter or HumanEmitter()
@@ -1083,6 +1102,7 @@ def stream_run(
         sandbox_available=sandbox_available,
         sandbox_policy_obj=sandbox_policy_obj,
         on_usage=on_usage,
+        gate_note=gate_note,
     )
 
 
@@ -1127,6 +1147,7 @@ def stream_continue(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    gate_note: Optional[str] = None,
 ) -> Dict:
     """从某个既有 run 分叉/重生成：`/edit`（fork+新文本）与 `/redo`（regenerate）共用。
 
@@ -1161,6 +1182,7 @@ def stream_continue(
         sandbox_available=sandbox_available,
         sandbox_policy_obj=sandbox_policy_obj,
         on_usage=on_usage,
+        gate_note=gate_note,
     )
 
 
@@ -1182,6 +1204,7 @@ def _drain(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    gate_note: Optional[str] = None,
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
     tool_start: Dict[str, float] = {}
@@ -1553,6 +1576,7 @@ def _drain(
                 sandbox_available=sandbox_available,
                 sandbox_policy_obj=sandbox_policy_obj,
                 tool_meta_lookup=lambda tool_name: _tool_meta_for(agent, tool_name),
+                gate_note=gate_note,
             )
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True

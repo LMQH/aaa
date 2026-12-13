@@ -538,6 +538,10 @@ def main() -> int:
                 print("--- P2.15 协作模式与 plan 闭环（PTY）")
                 from pty_cases import collaboration_case
                 collaboration_case(record)
+            if not selected or "P2.16" in selected:
+                print("--- P2.16 goal 模式闭环（PTY）")
+                from pty_cases import goal_case
+                goal_case(record)
 
         failed = [r for r in RESULTS if r[1] == "FAIL"]
         print("\n=== 汇总 ===")

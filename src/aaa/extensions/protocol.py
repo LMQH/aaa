@@ -229,13 +229,13 @@ class ExtensionContext:
     ) -> None:
         """注册协作模式：与声明式文件汇聚到同一份注册表；同 id 时文件声明优先。
 
-        名称须为 `[a-z0-9][a-z0-9_-]*` 且不是内置保留名（default、plan）；
+        名称须为 `[a-z0-9][a-z0-9_-]*` 且不是内置保留名（default、plan、goal）；
         `instructions` 为非空字符串或接收 `RenderInfo` 的渲染函数；`badge`
         缺省取 `id.upper()`。协作模式只影响系统提示词，不改权限与工具面。
         """
         if not COMMAND_NAME_RE.fullmatch(id or ""):
             raise ValueError(f"协作模式名不合法：{id!r}（须为 [a-z0-9][a-z0-9_-]*）")
-        if id in ("default", "plan"):
+        if id in ("default", "plan", "goal"):
             raise ValueError(f"协作模式名是内置保留名：{id}")
         if isinstance(instructions, str):
             if not instructions.strip():

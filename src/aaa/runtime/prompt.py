@@ -67,8 +67,9 @@ def instructions_for(
     sandbox_available: bool = True,
     collaboration_mode: str = "default",
     collaboration_prompt: str = "",
+    active_goal: str = "",
 ) -> str:
-    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引 → 协作模式。"""
+    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引 → 协作模式 → 已批准的目标。"""
     parts = [_optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM.md")]
     append = _optional(APPEND_SYSTEM_PROMPT_FILE)
     if append:
@@ -97,4 +98,8 @@ def instructions_for(
             f"{collaboration_prompt.strip()}\n"
             "</collaboration_mode>"
         )
+    # 已批准的目标放在协作模式之后：它不属于任何模式，切换模式不影响它。
+    if active_goal.strip():
+        rules = _builtin("active-goal.md")
+        parts.append(f"<active_goal>\n{active_goal.strip()}\n{rules}\n</active_goal>")
     return "\n\n".join(parts)

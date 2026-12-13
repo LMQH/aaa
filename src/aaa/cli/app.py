@@ -82,6 +82,7 @@ from .commands import (
 from .controller import Controller
 from .errors import display_message, identify_exc
 from .git_status import read_status
+from .goal import review_goal_turn
 from .key_input import (
     create_cli_input,
     extended_keys,
@@ -93,6 +94,7 @@ from .plan import parse_plan
 from .render import render_markdown, sanitize
 from .run import (
     ALWAYS_ALLOW,
+    GOAL_GATE_NOTE,
     HumanEmitter,
     JsonEmitter,
     PlainEmitter,
@@ -204,6 +206,17 @@ def _judge_scope(state: AppState) -> tuple:
     sb = getattr(state, "sandbox", None)
     sandbox_available = bool(sb.probe().available) if sb is not None else True
     return base, mode, approval, sandbox_available, sandbox_policy(mode, base)
+
+
+def _goal_gate(state: AppState) -> Optional[str]:
+    """授权门：goal 模式下目标获批前，`on-request` 偏好改为逐次询问。
+
+    `hitl` 本就对写类动作与命令逐次询问，`never` 不问、照常运行；这两种偏好不启用。
+    """
+    if (getattr(state, "collaboration_mode", "default") == "goal"
+            and getattr(state, "approval", APPROVAL_ON_REQUEST) == APPROVAL_ON_REQUEST):
+        return GOAL_GATE_NOTE
+    return None
 
 
 def _fail(
@@ -895,6 +908,29 @@ def _run_application(
         def sync_plan_selection() -> None:
             plan_ui.sync(controller.plan_proposal)
 
+        # goal 批准面板：与计划审查面板同一套选择状态与键位；验收对照是非模态卡片，不接按键。
+        def goal_active() -> bool:
+            return controller is not None and controller.goal_proposal is not None
+
+        goal_filter = Condition(goal_active)
+        goal_ui = ApprovalSelection()
+
+        def sync_goal_selection() -> None:
+            goal_ui.sync(controller.goal_proposal)
+
+        def goal_choices() -> tuple:
+            """前两项恒为批准（已有目标时为替换）；处于 goal 模式另有后两项，执行中重新提出只剩「保留当前目标」。"""
+            if controller.goal_proposal is None:
+                return ()
+            verb = "替换" if state.active_goal is not None else "批准"
+            if state.collaboration_mode == "goal":
+                return (f"{verb} · 当前会话执行", f"{verb} · 清空上下文并执行",
+                        "留在 goal 模式继续修改", "退出不执行")
+            return (f"{verb} · 当前会话继续执行", f"{verb} · 清空上下文并执行", "保留当前目标")
+
+        def goal_check_active() -> bool:
+            return controller is not None and controller.goal_check is not None
+
         def sync_approval() -> None:
             approval_ui.sync(controller.approval if controller is not None else None)
 
@@ -981,35 +1017,46 @@ def _run_application(
         def _(event) -> None:
             """审批期间不把 PageUp/PageDown 交给历史，避免替换草稿。"""
 
-        @kb.add("up", filter=plan_filter & ~approval_filter, eager=True)
-        def _(event) -> None:
-            sync_plan_selection()
-            plan_ui.move(-1, len(PLAN_CHOICES))
+        review_filter = plan_filter | goal_filter
 
-        @kb.add("down", filter=plan_filter & ~approval_filter, eager=True)
-        def _(event) -> None:
-            sync_plan_selection()
-            plan_ui.move(1, len(PLAN_CHOICES))
+        # 两种审查面板（plan 计划 / goal 目标）共用同一套选择状态与键位；选项与动作各自给出。
+        for attribute, panel_filter, panel_ui, choices_of, choose in (
+            ("plan_proposal", plan_filter, plan_ui, lambda: PLAN_CHOICES,
+             lambda index: plan_choice(index)),
+            ("goal_proposal", goal_filter, goal_ui, goal_choices, lambda index: goal_choice(index)),
+        ):
+            def sync_selection(ui=panel_ui, name=attribute) -> None:
+                ui.sync(getattr(controller, name))
 
-        @kb.add("enter", filter=plan_filter & ~approval_filter, eager=True)
-        def _(event) -> None:
-            data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
-            if is_shift_enter(data):
-                event.current_buffer.insert_text("\n")
-                return
-            buffer = event.current_buffer
-            if buffer.text.strip():
-                # 草稿非空：按普通提交处理；dispatch 会先关闭面板并清除待确认计划。
-                buffer.validate_and_handle()
-                return
-            if not plan_ui.ready():
-                return
-            plan_choice(plan_ui.index)
+            @kb.add("up", filter=panel_filter & ~approval_filter, eager=True)
+            def _(event, ui=panel_ui, choices=choices_of, sync=sync_selection) -> None:
+                sync()
+                ui.move(-1, len(choices()))
 
-        @kb.add("escape", filter=plan_filter & ~approval_filter, eager=True)
-        def _(event) -> None:
-            # Esc 等同第 3 项：留在 Plan 模式继续规划。
-            plan_choice(2)
+            @kb.add("down", filter=panel_filter & ~approval_filter, eager=True)
+            def _(event, ui=panel_ui, choices=choices_of, sync=sync_selection) -> None:
+                sync()
+                ui.move(1, len(choices()))
+
+            @kb.add("enter", filter=panel_filter & ~approval_filter, eager=True)
+            def _(event, ui=panel_ui, pick=choose) -> None:
+                data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
+                if is_shift_enter(data):
+                    event.current_buffer.insert_text("\n")
+                    return
+                buffer = event.current_buffer
+                if buffer.text.strip():
+                    # 草稿非空：按普通提交处理；dispatch 会先关闭面板并清除待确认提议。
+                    buffer.validate_and_handle()
+                    return
+                if not ui.ready():
+                    return
+                pick(ui.index)
+
+            @kb.add("escape", filter=panel_filter & ~approval_filter, eager=True)
+            def _(event, pick=choose) -> None:
+                # Esc 等同第 3 项：留在当前模式继续修改 / 保留当前目标。
+                pick(2)
 
         SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         motion_state = {"frame": 0, "task": None}
@@ -1127,22 +1174,22 @@ def _run_application(
 
         details_open = Condition(lambda: tool_details.expanded)
 
-        @kb.add("up", filter=details_open & ~approval_filter & ~plan_filter, eager=True)
+        @kb.add("up", filter=details_open & ~approval_filter & ~review_filter, eager=True)
         def _(event) -> None:
             tool_details.scroll_lines(-1)
             event.app.invalidate()
 
-        @kb.add("down", filter=details_open & ~approval_filter & ~plan_filter, eager=True)
+        @kb.add("down", filter=details_open & ~approval_filter & ~review_filter, eager=True)
         def _(event) -> None:
             tool_details.scroll_lines(1)
             event.app.invalidate()
 
-        @kb.add("left", filter=details_open & ~plan_filter, eager=True)
+        @kb.add("left", filter=details_open & ~review_filter, eager=True)
         def _(event) -> None:
             tool_details.step(-1)
             event.app.invalidate()
 
-        @kb.add("right", filter=details_open & ~plan_filter, eager=True)
+        @kb.add("right", filter=details_open & ~review_filter, eager=True)
         def _(event) -> None:
             tool_details.step(1)
             event.app.invalidate()
@@ -1157,7 +1204,7 @@ def _run_application(
             tool_details.scroll(1)
             event.app.invalidate()
 
-        @kb.add("escape", filter=~approval_filter & ~plan_filter)
+        @kb.add("escape", filter=~approval_filter & ~review_filter)
         def _(event) -> None:
             if event.current_buffer.complete_state:
                 event.current_buffer.cancel_completion()
@@ -1203,7 +1250,7 @@ def _run_application(
         def _(event) -> None:
             event.current_buffer.insert_text("\n")
 
-        @kb.add("enter", filter=~approval_filter & ~plan_filter)
+        @kb.add("enter", filter=~approval_filter & ~review_filter)
         def _(event) -> None:
             data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
             known = {item[0][1:] for item in COMMANDS} | set(state.plugin_commands)
@@ -1230,7 +1277,7 @@ def _run_application(
             last_interrupt[0] = now
             print(f"{GLYPH['dot']} 再按一次 Ctrl-C 退出")
 
-        @kb.add("up", filter=~approval_filter & ~plan_filter & ~details_open)
+        @kb.add("up", filter=~approval_filter & ~review_filter & ~details_open)
         def _(event) -> None:
             buffer = event.current_buffer
             if buffer.complete_state:
@@ -1373,6 +1420,8 @@ def _run_application(
             above = (2 + bool(activity())
                      + (approval_size["rows"] if controller and controller.approval else 0)
                      + (len(plan_lines()) if plan_active() else 0)
+                     + (len(goal_lines()) if goal_active() else 0)
+                     + (len(goal_check_lines()) if goal_check_active() else 0)
                      + (1 if bool(collaboration_badge()) else 0))
             # Leave a terminal line outside the active area; long drafts scroll in the editor.
             available = max(1, size.rows - above - 1 - len(menu_rows()))
@@ -1383,7 +1432,7 @@ def _run_application(
 
         session.app.before_render += lambda app: (
             sync_approval(), approval_rows() if approval_active() else None,
-            sync_plan_selection(), sync_motion()
+            sync_plan_selection(), sync_goal_selection(), sync_motion()
         )
 
         def pane_rows() -> int:
@@ -1450,11 +1499,19 @@ def _run_application(
         )
 
         def collaboration_badge() -> FormattedText:
-            """非 default 协作模式的角标行：default 态隐藏不占位。"""
+            """角标行：非 default 协作模式的角标；其他模式下有已批准的目标时另显示 GOAL。
+
+            处于 goal 模式时不叠加第二枚：模式角标已经是 GOAL。
+            """
+            parts = []
             spec = state.collaboration_spec(state.collaboration_mode)
-            if spec is None or state.collaboration_mode == "default" or not spec.badge:
-                return FormattedText([])
-            return FormattedText([("class:picker.selected", f" {GLYPH['title']} {spec.badge}")])
+            if spec is not None and state.collaboration_mode != "default" and spec.badge:
+                parts.append(("class:picker.selected", f" {GLYPH['title']} {spec.badge}"))
+            if state.active_goal is not None and state.collaboration_mode != "goal":
+                if parts:
+                    parts.append(("", "  "))
+                parts.append(("class:picker.selected", f" {GLYPH['title']} GOAL"))
+            return FormattedText(parts)
 
         badge_view = ConditionalContainer(
             Window(FormattedTextControl(collaboration_badge), height=1, wrap_lines=False),
@@ -1489,6 +1546,61 @@ def _run_application(
         plan_view = ConditionalContainer(
             Window(FormattedTextControl(plan_rows), height=lambda: len(plan_lines()), wrap_lines=False),
             filter=~is_done & plan_filter,
+        )
+
+        def goal_lines() -> list:
+            """goal 批准面板的行：标题 + 目标（暗色）+ 交付物（批准对象）+ 验收 + 选项 + 操作提示。"""
+            sync_goal_selection()
+            proposal = controller.goal_proposal
+            columns = max(20, session.app.output.get_size().columns)
+            replacing = state.active_goal is not None
+            lines = [[("class:picker.title", "goal · 将替换当前目标" if replacing else "goal")]]
+            goal_line = next((item.strip() for item in proposal.goal.splitlines() if item.strip()), "")
+            lines.append([("class:picker.hint", ellipsize(sanitize(goal_line), columns))])
+            for heading, block in (("交付物（批准对象）", proposal.deliverables), ("验收", proposal.acceptance)):
+                lines.append([("class:picker.title", heading)])
+                items = [item for item in block.splitlines() if item.strip()]
+                for item in items[:4]:
+                    lines.append([("class:picker.description", ellipsize(sanitize(item), columns))])
+                if len(items) > 4:
+                    lines.append([("class:picker.hint", f"…另有 {len(items) - 4} 条，全文见上方回复")])
+            for index, label in enumerate(goal_choices()):
+                selected = index == goal_ui.index
+                lines.append([
+                    ("class:picker.pointer" if selected else "", GLYPH["pointer"] + " " if selected else "  "),
+                    ("class:picker.selected" if selected else "class:picker.description", label),
+                ])
+            esc = "继续修改" if state.collaboration_mode == "goal" else "保留当前目标"
+            lines.append([("class:picker.hint", f"↑↓ 选择 · Enter 确认 · Esc {esc} · 直接输入可放弃本面板")])
+            return lines
+
+        def goal_check_lines() -> list:
+            """验收对照卡片：标题 + 两行预览 + 提示；非模态，不接按键，下一条输入即让位。"""
+            columns = max(20, session.app.output.get_size().columns)
+            body = controller.goal_check or ""
+            lines = [[("class:picker.title", "验收对照")]]
+            for item in [item for item in body.splitlines() if item.strip()][:2]:
+                lines.append([("class:picker.description", ellipsize(sanitize(item), columns))])
+            lines.append([("class:picker.hint", "逐条结论与证据见上方回复 · 确认无误后回复同意，由助手解除目标")])
+            return lines
+
+        def goal_rows(lines_of) -> FormattedText:
+            fragments = []
+            for index, line in enumerate(lines_of()):
+                if index:
+                    fragments.append(("", "\n"))
+                fragments.extend(line)
+            return FormattedText(fragments)
+
+        goal_view = ConditionalContainer(
+            Window(FormattedTextControl(lambda: goal_rows(goal_lines)), height=lambda: len(goal_lines()),
+                   wrap_lines=False),
+            filter=~is_done & goal_filter,
+        )
+        goal_check_view = ConditionalContainer(
+            Window(FormattedTextControl(lambda: goal_rows(goal_check_lines)),
+                   height=lambda: len(goal_check_lines()), wrap_lines=False),
+            filter=~is_done & Condition(goal_check_active),
         )
         panel_height = Condition(lambda: bool(panel_lines()))
         panel_view = ConditionalContainer(
@@ -1525,7 +1637,8 @@ def _run_application(
         )
         session.layout.container = HSplit(
             [
-                todo_view, detail_view, approval_view, plan_view, activity_view, panel_view,
+                todo_view, detail_view, approval_view, plan_view, goal_view, goal_check_view,
+                activity_view, panel_view,
                 badge_view, rule_view, status_view,
                 session.layout.container, menu_view,
             ],
@@ -1570,6 +1683,7 @@ def _run_application(
                     delegation_results=background_results, background_wake=background_wake,
                     approval=approval, sandbox_available=sandbox_available,
                     sandbox_policy_obj=policy_obj, on_usage=on_usage,
+                    gate_note=_goal_gate(state),
                 )
                 if (not background_wake and not summary.get("error") and not summary.get("cancelled")
                         and not handle["cancel_requested"]):
@@ -1611,6 +1725,7 @@ def _run_application(
                     tool_allows=getattr(state, "tool_allows", None),
                     approval=approval, sandbox_available=sandbox_available,
                     sandbox_policy_obj=policy_obj, on_usage=on_usage,
+                    gate_note=_goal_gate(state),
                 )
 
             tool_details.clear()
@@ -1701,6 +1816,15 @@ def _run_application(
             state.active_plan_proposal = None
             invalidate()
 
+        GOAL_START = "目标已批准，请按交付物清单开始执行。"
+
+        def close_goal_panel() -> None:
+            """关闭 goal 批准面板与验收对照卡片：面板一关，本次待批准的三行立即清除失效。"""
+            controller.goal_proposal = None
+            controller.goal_check = None
+            state.active_goal_proposal = None
+            invalidate()
+
         def plan_choice(index: int) -> None:
             """执行四选一审查面板的选择；只有第 1、2 项算确认执行。"""
             proposal = controller.plan_proposal
@@ -1726,6 +1850,48 @@ def _run_application(
                 session.completer = state.completer
                 print(f"{GLYPH['ok']} 已退出 Plan 模式；未发送的排队消息保留在队列（Alt+Up 取回）。")
                 controller.redraw()
+
+        def goal_choice(index: int) -> None:
+            """执行 goal 批准面板的选择；只有第 1、2 项算批准。"""
+            proposal = controller.goal_proposal
+            if proposal is None:
+                return
+            in_goal_mode = state.collaboration_mode == "goal"
+            replacing = state.active_goal is not None
+            close_goal_panel()
+            if index == 0:
+                try:
+                    state.approve_goal(proposal)
+                except Exception as exc:
+                    logger.exception("approving goal failed")
+                    print(f"{GLYPH['fail']} 目标未生效：{exc}")
+                    return
+                session.completer = state.completer
+                print(f"{GLYPH['ok']} 已{'替换' if replacing else '批准'}目标并切回 default，开始执行。")
+                start_turn(GOAL_START)
+            elif index == 1:
+                state.select_session(None)
+                session.completer = state.completer
+                clear_terminal()
+                try:
+                    state.approve_goal(proposal)
+                except Exception as exc:
+                    logger.exception("approving goal failed")
+                    print(f"{GLYPH['fail']} 目标未生效：{exc}")
+                    return
+                print(f"{GLYPH['ok']} 已新建会话 {state.session_id} 并切回 default，仅携带已批准的目标。")
+                start_turn(proposal.as_message())
+            elif index == 2 and in_goal_mode:
+                # 留在 goal 模式：不重建 Agent；队列若有待发消息则恢复 FIFO 派发。
+                controller.resume_queue()
+            elif in_goal_mode:
+                state.set_collaboration_mode("default")
+                session.completer = state.completer
+                print(f"{GLYPH['ok']} 已退出 goal 模式；未发送的排队消息保留在队列（Alt+Up 取回）。")
+                controller.redraw()
+            else:
+                # 执行中重新提出被拒：原目标不变，恢复排队派发。
+                controller.resume_queue()
 
         def send_user_message(text: str, images: Optional[List] = None) -> None:
             """按普通用户消息通道发送：发送前做 `@文件` 与 `$技能` 展开。"""
@@ -1765,9 +1931,11 @@ def _run_application(
             name = text[1:].split(None, 1)[0] if text.startswith("/") and text[1:].strip() else ""
             builtin = {item[0][1:] for item in COMMANDS}
             mode_ids = {m.id for m in state.collaboration_modes if m.enabled and m.id != "default"}
-            if controller.plan_proposal is not None and not from_queue:
-                # 面板挂起期间提交普通消息或斜杠命令：面板立即失效，按当前输入处理。
+            if not from_queue and (controller.plan_proposal is not None or controller.goal_proposal is not None
+                                   or controller.goal_check is not None):
+                # 面板挂起期间提交普通消息或斜杠命令：面板立即失效、验收对照卡片让位，按当前输入处理。
                 close_plan_panel()
+                close_goal_panel()
             if text in ("/exit!", "/q!"):
                 force_exit(state)
                 return
@@ -2048,6 +2216,31 @@ def _run_application(
             return result.proposal
 
         controller.plan_review = plan_from_summary
+
+        def goal_from_summary(summary: Dict):
+            """处于 goal 模式或当前会话有已批准的目标时，识别回合末文本里的 goal 三个标签。"""
+            review = review_goal_turn(
+                str(summary.get("content") or ""),
+                in_goal_mode=state.collaboration_mode == "goal",
+                has_goal=state.active_goal is not None,
+            )
+            if review.notice:
+                print(f"{GLYPH['dot']} {review.notice}")
+                return None
+            if review.close:
+                try:
+                    state.clear_goal()
+                except Exception as exc:
+                    logger.exception("clearing goal failed")
+                    print(f"{GLYPH['fail']} 解除目标失败：{exc}；目标保持不变")
+                    return None
+                session.completer = state.completer
+                print(f"{GLYPH['ok']} 目标已解除")
+            if review.proposal is not None or review.check:
+                return review
+            return None
+
+        controller.goal_review = goal_from_summary
         background = state.background_delegation
         if background is not None:
             background.attach(

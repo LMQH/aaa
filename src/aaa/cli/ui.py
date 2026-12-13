@@ -80,6 +80,7 @@ ICONS = {
     "/permissions": "▣",
     "/default": "◇",
     "/plan": "◈",
+    "/goal": "◉",
     "/redo": "↻",
     "/edit": "✎",
     "/fork": "⑂",

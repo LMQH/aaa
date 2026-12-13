@@ -103,6 +103,11 @@ class Controller:
         # plan_proposal 是当前挂起的四选一面板内容，关闭即清空。
         self.plan_review = None
         self.plan_proposal = None
+        # goal 审查：goal_review 由 REPL 注入（轮末摘要 → GoalReview 或 None）；goal_proposal 是
+        # 当前挂起的批准面板内容，关闭即清空；goal_check 是轮末的非模态验收对照卡片。
+        self.goal_review = None
+        self.goal_proposal = None
+        self.goal_check = None
 
     def elapsed_seconds(self) -> int:
         """本轮已耗时的整数秒；空闲为 0。"""
@@ -184,6 +189,7 @@ class Controller:
         self.current_activity = None
         self.thinking_tokens = 0
         self.reply_done = False
+        self.goal_check = None
         self.handle = handle
         self.session_id = self.state.session_id
         self.phase = "starting"
@@ -244,10 +250,10 @@ class Controller:
             if self.queue:
                 print(f"{GLYPH['dot']} 队列已暂停；切回所属会话后用 Alt+Up 取回。")
             return
-        if (self.plan_review is not None and token == self.token
-                and self.state.session_id == self.session_id
-                and not summary.get("error") and not summary.get("cancelled")
-                and not summary.get("interrupted") and not handle["cancel_requested"]):
+        reviewable = (token == self.token and self.state.session_id == self.session_id
+                      and not summary.get("error") and not summary.get("cancelled")
+                      and not summary.get("interrupted") and not handle["cancel_requested"])
+        if self.plan_review is not None and reviewable:
             try:
                 proposal = self.plan_review(summary)
             except Exception:
@@ -260,6 +266,23 @@ class Controller:
                 self.state.active_plan_proposal = proposal
                 self.redraw()
                 return
+        if self.goal_review is not None and reviewable:
+            try:
+                review = self.goal_review(summary)
+            except Exception:
+                logger.exception("goal review parsing failed")
+                review = None
+            if review is not None:
+                if review.check:
+                    self.goal_check = review.check
+                    self.redraw()
+                if review.proposal is not None:
+                    self.queue_paused = True
+                    self.goal_check = None
+                    self.goal_proposal = review.proposal
+                    self.state.active_goal_proposal = review.proposal
+                    self.redraw()
+                    return
         if not self.shutdown and not self.queue_paused and self.queue:
             self._dispatch_queue_head()
             self.redraw()

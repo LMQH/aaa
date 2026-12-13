@@ -32,7 +32,7 @@ aaa 负责翻译到装配点（Agno 公开接口 + aaa 自有层）。Agno 升�
 - **事件语义（v1）**：`run.started`/`message.user` 在轮前派发（run 前钩子）；`tool.*`/`message.assistant`/`run.completed` 在轮末统一回放（run 后钩子扫描本轮产物）；`run.failed` 由 CLI 运行路径派发。自定义事件走 `ext/<扩展名>/<事件>`。
 - **工具调用前拦截（阶段 5）**：`intercept_tool(handler)` 在每次工具执行前收到 `ToolCall`，返回 `None`/`True`/`ToolDecision.allow()` 放行，`False`/`ToolDecision.deny(理由)` 拒绝——拒绝以说明作为工具结果返回给模型。**只能收紧**：不能放行需要确认的调用，不支持改参（Agno 的确认暂停在钩子之前，改参会绕过用户已确认的内容）。异常或超时（`extensions.hook_timeout`，默认 5 秒）视为拒绝并写日志；同一扩展累计 3 次失败后会话内挂起，其拦截器随之跳过。钩子只覆盖主 Agent，委派子 Agent 的工具调用不经拦截（子 Agent 本就不执行需确认的动作）。
 - **审批第三档**：交互审批提供「批准 / 本会话总是允许 / 拒绝」；「总是允许」按工具名在当前会话放行，文件改动类工具不提供（每次改动都要过目）。
-- **协作模式注册**：`register_collaboration_mode(id, *, instructions, name="", description="", badge="", order=100)`——名称须为 `[a-z0-9][a-z0-9_-]*` 且不是内置保留名（`default`、`plan`），`instructions` 为非空字符串或接收 `RenderInfo` 的渲染函数，`badge` 缺省取 `id.upper()`；同一扩展内同 id 重复即加载失败。文件声明与扩展注册汇聚同一注册表，同 id 时文件声明优先（`AppState` 合并）。当前协作模式透传给既有回调对象：`Event.payload["collaboration_mode"]`、`ToolCall.collaboration_mode`、`RenderInfo.collaboration_mode`；不另造通用轮末弹窗或审查回调框架。
+- **协作模式注册**：`register_collaboration_mode(id, *, instructions, name="", description="", badge="", order=100)`——名称须为 `[a-z0-9][a-z0-9_-]*` 且不是内置保留名（`default`、`plan`、`goal`），`instructions` 为非空字符串或接收 `RenderInfo` 的渲染函数，`badge` 缺省取 `id.upper()`；同一扩展内同 id 重复即加载失败。文件声明与扩展注册汇聚同一注册表，同 id 时文件声明优先（`AppState` 合并）。当前协作模式透传给既有回调对象：`Event.payload["collaboration_mode"]`、`ToolCall.collaboration_mode`、`RenderInfo.collaboration_mode`；不另造通用轮末弹窗或审查回调框架。
 - **不开放**：扩展不接触 Agent 实例、不注入两次模型请求之间、不改运行中上下文与压缩；`ExtensionContext` 是能力收窄的唯一句柄。
 
 ## 对外接口

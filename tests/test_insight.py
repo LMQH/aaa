@@ -243,6 +243,22 @@ class CollectTest(unittest.TestCase):
         by = {seg.en_name: seg for seg in data.segments}
         self.assertIn("协作模式 (plan)", by["Base Prompt"].source)
 
+    def test_base_prompt_forwards_approved_goal(self) -> None:
+        captured = {}
+
+        def fake_sys(*args, **kwargs):
+            captured.update(kwargs)
+            return "系统提示"
+
+        state = _fake_state()
+        _patched_collect(state, instructions_mock=fake_sys)
+        self.assertEqual(captured["active_goal"], "")
+        state.active_goal_sections = lambda: "<goal>给命令清单加搜索</goal>"
+        data = _patched_collect(state, instructions_mock=fake_sys)
+        self.assertEqual(captured["active_goal"], "<goal>给命令清单加搜索</goal>")
+        by = {seg.en_name: seg for seg in data.segments}
+        self.assertIn("已批准的目标", by["Base Prompt"].source)
+
     def test_base_prompt_resolves_external_memory_callable(self) -> None:
         render_calls: list = []
 
