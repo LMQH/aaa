@@ -502,7 +502,6 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
             model=f"{model.id} ({channel.name or channel.id})",
             cwd=cwd,
             git=None,
-            cost=None,
             usage=(12345, 678, 234567, 0) if settings.get("ui.token_counters") else None,
             tokens=None,
             window=state.window(),

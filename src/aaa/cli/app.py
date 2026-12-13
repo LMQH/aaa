@@ -34,6 +34,7 @@ from prompt_toolkit.layout import (
     Window,
 )
 from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output import create_output
 from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -260,8 +261,68 @@ def load_images(paths: List[str]) -> Optional[List]:
 
 AT_FILE_TOKEN = re.compile(r'(?<!\S)@(?:"([^"\n]+)"|([^\s"@]+))')
 AT_FILE_CHAR_CAP = 100_000
-# `$技能名` 显式调用：只匹配行首或空白之后的 `$<token>`，未命中技能时静默原样保留。
-SKILL_MENTION_TOKEN = re.compile(r"(?<!\S)\$([a-z0-9][a-z0-9_-]*)")
+# `$技能名` 显式调用：只匹配行首或空白之后的 `$<token>`（全角人民币符 ¥ 等价），未命中技能时静默原样保留。
+SKILL_MENTION_TOKEN = re.compile(r"(?<!\S)[\$¥]([a-z0-9][a-z0-9_-]*)")
+# 行首命令：完整 token 命中命令表才着色（别名不含符号变体时不色，属边缘形态）。
+INPUT_COMMAND_TOKEN = re.compile(r"^/([a-z][a-z0-9_-]*)")
+
+
+class InputTokenLexer(Lexer):
+    """输入行 token 着色（A 版配色）：$技能 accent、@文件 暖黄、行首命令 accent。
+
+    匹配正则与展开逻辑（SKILL_MENTION_TOKEN / AT_FILE_TOKEN）同源；$技能仅在命中
+    已启用技能时着色，与「未命中静默保留」语义一致。技能名集合构造时缓存一次
+    （插件与技能面重启生效），打字扫描只做集合查询。
+    """
+
+    def __init__(self, completer) -> None:
+        self._completer = completer
+        try:
+            self._skill_names = {name for name, _ in completer._skill_entries()}
+        except Exception:
+            self._skill_names = set()
+        self._command_names = {name for name, *_ in COMMANDS}
+
+    def lex_document(self, document):
+        text = document.text
+        # (起, 止, 样式, 显示文本)：display 非 None 时以等宽字符替换显示（$→✦、@→▤），
+        # 源文本不变，光标与选区安全；其余段落按原文着色。
+        spans: list = [[] for _ in text.split("\n")]
+
+        def line_col(index: int) -> tuple[int, int]:
+            line = text.count("\n", 0, index)
+            return line, index - (text.rfind("\n", 0, index) + 1)
+
+        def mark(start: int, length: int, cls: str, display: str = "") -> None:
+            line, col = line_col(start)
+            if display:
+                spans[line].append((col, col + 1, cls, display))
+                if length > 1:
+                    spans[line].append((col + 1, col + length, cls, ""))
+            else:
+                spans[line].append((col, col + length, cls, ""))
+
+        for match in SKILL_MENTION_TOKEN.finditer(text):
+            if match.group(1) in self._skill_names:
+                mark(match.start(), len(match.group(0)), "class:input.skill", "✦")
+        for match in AT_FILE_TOKEN.finditer(text):
+            mark(match.start(), len(match.group(0)), "class:input.file", "▤")
+        command = INPUT_COMMAND_TOKEN.match(text)
+        if command and f"/{command.group(1)}" in self._command_names:
+            spans[0].append((0, len(command.group(0)), "class:input.command", ""))
+
+        def get_line(lineno: int):
+            result, pos, source = [], 0, text.split("\n")[lineno]
+            for start, end, cls, display in sorted(spans[lineno]):
+                if start > pos:
+                    result.append(("", source[pos:start]))
+                result.append((cls, source[start:end] if not display else display))
+                pos = end
+            if pos < len(source):
+                result.append(("", source[pos:]))
+            return result
+
+        return get_line
 
 
 def collect_skill_blocks(text: str, skills) -> List[str]:
@@ -270,7 +331,7 @@ def collect_skill_blocks(text: str, skills) -> List[str]:
     只扫原始输入，绝不扫 `@文件` 展开后的附件正文；`$HOME`、`$100` 等
     未命中任何技能的 token 不产生块、不告警。`references/` 不自动展开。
     """
-    if skills is None or "$" not in text:
+    if skills is None or ("$" not in text and "¥" not in text):
         return []
     blocks: List[str] = []
     seen: set = set()
@@ -743,7 +804,6 @@ def _run_application(
             model=model_text,
             cwd=ellipsize(cwd, int(settings.get("ui.toolbar_width"))),
             git=hud["git"],
-            cost=hud["cost"],
             usage=hud["usage"] if settings.get("ui.token_counters") else None,
             tokens=state.context_tokens,
             window=window,
@@ -783,11 +843,15 @@ def _run_application(
             banner_view.animate(duration=duration, dirs=animation_dirs)
         except Exception:
             logger.exception("banner rendering failed")
+    # 启动信息与提示行是辅助信息，按主题 muted 置淡（NO_COLOR 时保持纯文本）。
+    dim = "" if os.environ.get("NO_COLOR") else token_ansi("muted", str(settings.get("ui.theme")))
+    reset = "\x1b[0m" if dim else ""
     if settings.get("ui.startup_info"):
         print()
         for line in state.startup_lines():
-            print(line)
-    print("输入 /help 查看命令。")
+            print(f"{dim}{line}{reset}" if dim else line)
+    hint = "输入 /help 查看命令。"
+    print(f"{dim}{hint}{reset}" if dim else hint)
     theme_state = {"current": str(settings.get("ui.theme")), "low": False}
 
     def apply_cursor(theme: str) -> None:
@@ -963,18 +1027,21 @@ def _run_application(
             if controller.phase == "stopping":
                 parts.append(f"{_motion_glyph(motion)} 正在停止… · {controller.elapsed_seconds()}s")
             elif controller.busy and controller.approval is None:
-                if controller.current_tool:
-                    label = controller.current_tool
-                elif getattr(controller, "current_activity", None):
-                    label = controller.current_activity
-                elif getattr(controller, "thinking_active", False):
-                    chars = int(getattr(controller, "thinking_chars", 0) or 0)
-                    if str(settings.get("ui.thinking_detail")) == "summary" and chars > 0:
-                        label = f"思考中… · 已思考 {chars} 字"
-                    else:
-                        label = "思考中…"
-                else:
-                    label = "思考中…" if controller.phase == "running" else "启动中…"
+                # stage 由事件显式迁移（controller._track_tools），这里只做状态名到文案的映射。
+                stage_labels = {
+                    "starting": "启动中…", "prefill": "等待模型响应…", "thinking": "思考中…",
+                    "streaming": "流式输出中…", "wrapping": "正在收尾…",
+                }
+                label = stage_labels.get(controller.stage)
+                if controller.stage == "tooling":
+                    label = controller.current_tool or "执行工具…"
+                elif controller.stage == "activity":
+                    # 轮末活动标签（会话消息压缩中 / 记忆整理记录中 / 钩子名）
+                    label = controller.current_activity or "正在收尾…"
+                elif label == "思考中…" and str(settings.get("ui.thinking_detail")) == "summary":
+                    tokens = int(getattr(controller, "thinking_tokens", 0) or 0)
+                    if tokens > 0:
+                        label = f"思考中… · 已思考 {tokens} 词元"
                 parts.append(f"{_motion_glyph(motion)} {label} · {controller.elapsed_seconds()}s")
             if controller.queue:
                 parts.append(f"排队 {len(controller.queue)}")
@@ -1104,14 +1171,17 @@ def _run_application(
 
         @kb.add("tab", filter=~approval_filter)
         def _(event) -> None:
-            # 本次新增的唯一行为：尚未选择任何候选的初始态，Tab 补灰色建议。
-            # 其余情况维持改动前原状（Tab 无操作），不触碰候选循环等既有设计。
+            # 初始未选态补全：优先补历史灰色建议（buffer.suggestion）；有补全菜单但尚未
+            # 选中任何项（complete_index is None）且无历史建议时，插入当前候选的命令名。
+            # 已进入候选循环（↓ 选择过）后 Tab 仍无操作，候选循环等既有设计不动。
             buffer = event.current_buffer
             state = buffer.complete_state
             suggestion = buffer.suggestion
             if (suggestion and buffer.cursor_position == len(buffer.text)
                     and (state is None or state.complete_index is None)):
                 buffer.insert_text(suggestion.text)
+            elif state and state.complete_index is None and state.completions:
+                buffer.apply_completion(state.completions[0])
 
         @kb.add("s-tab", filter=~approval_filter)
         def _(event) -> None:
@@ -1255,6 +1325,7 @@ def _run_application(
             history=FileHistory(str(HISTORY_FILE)),
             auto_suggest=AutoSuggestFromHistory(),
             completer=state.completer,
+            lexer=InputTokenLexer(state.completer),
             complete_while_typing=True,
             reserve_space_for_menu=0,
             style=style_for(theme_state["current"], low_color=theme_state["low"]),
@@ -1507,10 +1578,14 @@ def _run_application(
                         selected_channel, model = state.catalog.require(tiny.provider, tiny.model_id)
                     else:
                         selected_channel, model = state.selection()
-                    ensure_session_name(
-                        agent, selected_channel, model, session_id, text, named,
-                        GLYPH["title"], state.settings,
-                    )
+                    # 标题生成是一次完整的模型请求（tiny 角色）：挪后台线程执行，
+                    # 不占收尾窗口（busy）；防重靠 named 与函数内 get_session_name 双检。
+                    threading.Thread(
+                        target=ensure_session_name,
+                        args=(agent, selected_channel, model, session_id, text, named,
+                              GLYPH["title"], state.settings),
+                        name="aaa-title", daemon=True,
+                    ).start()
                 return summary
 
             tool_details.clear()

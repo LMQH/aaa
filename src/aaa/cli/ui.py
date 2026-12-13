@@ -63,7 +63,7 @@ GLYPH = {
     "warn": "!",
     "title": "▸",
     "pointer": "❯",
-    "mode": "▶",
+    "mode": "▣",
     "tok_in": "↓",
     "tok_read": "≡",
     "tok_out": "↑",
@@ -210,6 +210,9 @@ CLASS_TEMPLATES = {
     "composer.rule": "{border}",
     "composer.rule.alert": "{warning}",
     "composer.band": "bg:{band_bg}",
+    "input.skill": "{c2} bold",
+    "input.file": "{c2} bold",
+    "input.command": "{accent}",
     # 状态条权限风险分级：只读中性、工作区可写强调、全权限与无沙箱降级暖警。
     "status.mode": "{muted}",
     "status.mode.read": "{muted}",
@@ -357,19 +360,19 @@ def fmt_tokens(value: int) -> str:
 
 
 def context_bar(used: int, total: int, width: int, compact_at: int = 0) -> str:
-    """在给定列宽内标出占用位置、压缩阈值和右端容量。"""
+    """在给定列宽内画格子进度条：■ 已用 / □ 未用 / ▧ 压缩区间，右端百分比与容量；格子数随宽度缩放。"""
     capacity = fmt_window(total)
     ratio = max(0.0, min(used / total, 1.0)) if total else 0.0
     label = f"{ratio:.0%}"
-    room = width - len(capacity) - 1
-    if room <= len(label):
+    room = width - len(capacity) - 2 - len(label)
+    if room <= 0:
         return f"{label} {capacity}"
-    chars = [GLYPH["bar"]] * room
-    if compact_at and total:
-        chars[min(room - 1, int(compact_at / total * room))] = GLYPH["mark"]
-    pos = min(int(ratio * room), room - len(label))
-    chars[pos:pos + len(label)] = label
-    return "".join(chars) + " " + capacity
+    boundary = room
+    if compact_at and total and compact_at < total:
+        boundary = min(room - 1, max(1, round(compact_at / total * room)))
+    filled = min(round(ratio * room), boundary)
+    bar = "■" * filled + "□" * (boundary - filled) + "▧" * (room - boundary)
+    return f"{bar} {label} {capacity}"
 
 
 def _mode_variant(label: str) -> str:
@@ -403,17 +406,16 @@ def counter_parts(usage):
 
 
 def editor_status(
-    width, *, logo, model, cwd, git, cost, tokens, window, compact_at, bar_min, bar_max, mode="", usage=None,
+    width, *, logo, model, cwd, git, tokens, window, compact_at, bar_min, bar_max, mode="", usage=None,
 ):
-    """按可见列排版一行状态；窄屏依次让出：缩目录、Git 降级、花费、用量四段、Git、权限、上下文条。"""
+    """按可见列排版一行状态；权限段最后让位：缩目录 → git 降级 → 用量四段 → 撤上下文条 → 隐路径/logo → 权限段。"""
     if width < 1:
         return []
-    sep = " › "
+    sep = " · "
     parts = {
         "logo": logo, "model": model, "path": cwd, "git": git.display() if git else "",
-        **counter_parts(usage),
-        "cost": f"${cost:.4f}" if cost is not None else "",
         "mode": f"{GLYPH['mode']} {mode}" if mode else "",
+        **counter_parts(usage),
     }
     for key in parts:
         parts[key] = sanitize(parts[key]).replace("\n", " ").replace("\t", " ")
@@ -432,18 +434,15 @@ def editor_status(
     if required() > width and git:
         parts["git"] = git.branch
     if required() > width:
-        parts.pop("cost", None)
-    if required() > width:
         for key in COUNTERS:
             parts.pop(key, None)
-    for key in ("git", "mode"):
+    if required() > width:
+        context = ""
+    for key in ("git", "path", "logo"):
         if required() > width:
             parts[key] = ""
     if required() > width:
-        context = ""
-    for key in ("path", "logo"):
-        if required() > width:
-            parts[key] = ""
+        parts["mode"] = ""
     parts["model"] = ellipsize(parts["model"], width)
 
     fragments = []

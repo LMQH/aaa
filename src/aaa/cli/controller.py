@@ -89,11 +89,13 @@ class Controller:
         self.current_text: Optional[str] = None
         self.tool_calls: list = []
         # 运行态摘要：本轮启动单调时间戳、活跃工具、思考进度与系统活动标签（活动行显示用）。
+        # stage 是轮内展示状态机：互斥、由事件显式迁移（见 _track_tools），活动行只读状态名。
         self.started_at: Optional[float] = None
+        self.stage: str = "idle"
         self.current_tool: Optional[str] = None
         self.current_activity: Optional[str] = None
-        self.thinking_active: bool = False
-        self.thinking_chars: int = 0
+        self.thinking_tokens: int = 0
+        self.reply_done: bool = False
         self.background = getattr(state, "background_delegation", None)
         self.background_paused = False
         self.start_background = None
@@ -177,10 +179,11 @@ class Controller:
         self.current_text = text
         self.tool_calls = []
         self.started_at = time.monotonic()
+        self.stage = "starting"
         self.current_tool = None
         self.current_activity = None
-        self.thinking_active = False
-        self.thinking_chars = 0
+        self.thinking_tokens = 0
+        self.reply_done = False
         self.handle = handle
         self.session_id = self.state.session_id
         self.phase = "starting"
@@ -215,10 +218,11 @@ class Controller:
                     self.background_paused = False
                 self.answer(False)
                 self.handle = None
+                self.stage = "idle"
                 self.current_tool = None
                 self.current_activity = None
-                self.thinking_active = False
-                self.thinking_chars = 0
+                self.thinking_tokens = 0
+                self.reply_done = False
                 self.phase = "idle"
                 self.done.set()
         held, self.after_stop = self.after_stop, None
@@ -392,37 +396,43 @@ class Controller:
         self.cancel()
 
     def _track_tools(self, kind, data):
-        """记录本轮已发生的工具调用、思考进度与系统活动状态，供活动行与打断续发使用。"""
-        if kind == "reasoning_start":
-            self.thinking_active = True
-            self.thinking_chars = 0
+        """事件显式驱动轮内阶段迁移（stage），活动行只读状态名；thinking_tokens 为服务端口径轮级累计。"""
+        if kind == "model_start":
+            # 请求已发出、尚无任何流式块：上游预填充（含服务端排队），TTFT 窗口。
+            self.stage = "prefill"
+            self.current_activity = None
+        elif kind == "reasoning_start":
+            self.stage = "thinking"
             self.current_activity = None
         elif kind == "reasoning_delta":
-            self.thinking_active = True
-            chars = data.get("chars")
-            if isinstance(chars, int):
-                self.thinking_chars = chars
-        elif kind == "reasoning_done":
-            self.thinking_active = False
-            self.thinking_chars = 0
+            if self.stage != "streaming":
+                self.stage = "thinking"
+        elif kind == "reasoning_tokens":
+            # 服务端口径的推理词元数（ModelRequestCompletedEvent 逐请求上报），轮内累计。
+            tokens = data.get("tokens")
+            if isinstance(tokens, int):
+                self.thinking_tokens += tokens
         elif kind == "activity_start":
+            self.stage = "activity"
             self.current_activity = str(data.get("label") or "") or None
         elif kind == "activity_done":
             self.current_activity = None
+            # 轮末活动（压缩/记忆/hook）结束后：回复已流出过则进入收尾，否则回到模型处理。
+            self.stage = "wrapping" if self.reply_done else "thinking"
         elif kind == "content":
-            self.thinking_active = False
-            self.thinking_chars = 0
+            self.stage = "streaming"
             self.current_activity = None
+            self.reply_done = True
         elif kind == "tool_start":
-            self.thinking_active = False
-            self.thinking_chars = 0
-            self.current_activity = None
+            self.stage = "tooling"
             self.current_tool = str(data.get("tool", "")) or None
             self.tool_calls.append({
                 "name": str(data.get("tool", "")), "args": data.get("args"),
                 "call_id": data.get("call_id"), "status": "未完成",
             })
         elif kind in ("tool_done", "tool_error"):
+            # 工具结果已回传：模型进入下一响应处理（思考或正文），等事件显式迁移。
+            self.stage = "thinking"
             self.current_tool = None
             call_id = data.get("call_id")
             for call in reversed(self.tool_calls):

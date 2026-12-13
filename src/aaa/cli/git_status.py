@@ -18,7 +18,7 @@ class GitStatus:
     def display(self) -> str:
         flag = f"*{self.changed}" if self.changed else ""
         extra = f" ?{self.untracked}" if self.untracked else ""
-        return f"⑂ {self.branch}{(' ' + flag) if flag else ''}{extra}"
+        return f"⎇ {self.branch}{(' ' + flag) if flag else ''}{extra}"
 
 
 def _parse(data: bytes) -> Optional[GitStatus]:

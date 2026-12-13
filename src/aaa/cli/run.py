@@ -1224,16 +1224,10 @@ def _drain(
             render.event("reasoning_start")
         if redacted:
             reasoning_redacted = True
-            render.event(
-                "reasoning_delta", text="", redacted=True,
-                chars=sum(len(part) for part in reasoning_buf),
-            )
+            render.event("reasoning_delta", text="", redacted=True)
         elif chunk:
             reasoning_buf.append(chunk)
-            render.event(
-                "reasoning_delta", text=chunk, redacted=False,
-                chars=sum(len(part) for part in reasoning_buf),
-            )
+            render.event("reasoning_delta", text=chunk, redacted=False)
 
     def _close_reasoning() -> None:
         nonlocal reasoning_active, reasoning_started, reasoning_redacted
@@ -1381,6 +1375,8 @@ def _drain(
                                 render.event("warning", message=batch_note)
                 elif isinstance(event, agent_events.ModelRequestCompletedEvent):
                     _close_reasoning()
+                    if interactive_render and getattr(event, "reasoning_tokens", None):
+                        render.event("reasoning_tokens", tokens=event.reasoning_tokens)
                     if getattr(event, "input_tokens", None):
                         summary["context_tokens"] = event.input_tokens
                     if on_usage is not None:
@@ -1410,7 +1406,7 @@ def _drain(
                 elif isinstance(event, agent_events.CompactionStartedEvent):
                     _close_reasoning()
                     if interactive_render:
-                        render.event("activity_start", category="compaction", label="压缩上下文中…")
+                        render.event("activity_start", category="compaction", label="会话消息压缩中…")
                 elif isinstance(event, agent_events.CompactionCompletedEvent):
                     if interactive_render:
                         render.event(
@@ -1424,7 +1420,7 @@ def _drain(
                 elif isinstance(event, agent_events.MemoryUpdateStartedEvent):
                     _close_reasoning()
                     if interactive_render:
-                        render.event("activity_start", category="memory", label="更新记忆中…")
+                        render.event("activity_start", category="memory", label="记忆整理记录中…")
                 elif isinstance(event, agent_events.MemoryUpdateCompletedEvent):
                     if interactive_render:
                         memories = getattr(event, "memories", None) or []

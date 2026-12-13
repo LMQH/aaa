@@ -55,7 +55,7 @@ class GitParseTest(unittest.TestCase):
         raw = b"## main...origin/main\x00 M a.py\x00?? b.py\x00?? c.txt\x00"
         status = _parse(raw)
         self.assertEqual((status.branch, status.changed, status.untracked), ("main", 1, 2))
-        self.assertEqual(status.display(), "⑂ main *1 ?2")
+        self.assertEqual(status.display(), "⎇ main *1 ?2")
 
     def test_rename_counts_once_and_skips_original_path(self) -> None:
         raw = b"## main\x00R  new.py\x00old.py\x00"
@@ -76,51 +76,47 @@ class EditorStatusTest(unittest.TestCase):
             bar_min=24, bar_max=60,
         )
 
-        def row(width, cost, tokens):
-            return "".join(text for _, text in editor_status(width, cost=cost, tokens=tokens, **common))
+        def row(width, tokens):
+            return "".join(text for _, text in editor_status(width, tokens=tokens, **common))
 
-        wide = row(130, 0.0234, 32000)
+        wide = row(130, 32000)
         self.assertEqual(display_width(wide), 130)
         self.assertLess(wide.index("工作区"), wide.index("release *4 ?9"))
-        self.assertIn("$0.0234", wide)
         self.assertIn("25%", wide)
         self.assertTrue(wide.endswith("128k"))
-        unknown = row(130, None, None)
+        unknown = row(130, None)
         self.assertTrue(unknown.endswith("128k"))
         self.assertIn("0%", unknown)  # 上下文条常显，未测量时按 0% 画
-        self.assertNotIn("$", unknown)
-        narrow = row(38, 0.0234, 32000)
+        narrow = row(38, 32000)
         self.assertLessEqual(display_width(narrow), 38)
         self.assertIn("Flash (Offline)", narrow)
         self.assertNotIn("*4 ?9", narrow)
 
-    def test_usage_counters_sit_before_cost_and_drop_as_one_group(self) -> None:
+    def test_usage_counters_sit_after_mode_and_drop_as_one_group(self) -> None:
         common = dict(
             logo="α", model="Flash (Offline)", cwd="~/code_space/aaa", git=GitStatus("main", 0, 0),
-            window=128000, compact_at=96000, bar_min=24, bar_max=60, mode="",
+            window=128000, compact_at=96000, bar_min=24, bar_max=60, mode="workspace-write",
         )
 
         def row(width, usage):
             return "".join(text for _, text in editor_status(
-                width, cost=0.5, tokens=32000, usage=usage, **common))
+                width, tokens=32000, usage=usage, **common))
 
         wide = row(150, (94085, 1628, 93120, 0))
-        # ↓ 只报新输入（输入 − 缓存读，因为输入里已含缓存命中）；Σ = ↓ + ≡ + ↑。
-        self.assertIn("↓ 965 › ≡ 93.1k › ↑ 1.6k › Σ 95.7k › $0.5000", wide)
+        # 段序：权限 → 用量 → 上下文；↓ 只报新输入（输入 − 缓存读），Σ = ↓ + ≡ + ↑。
+        self.assertLess(wide.index("▣ workspace-write"), wide.index("↓ 965"))
+        self.assertIn("↓ 965 · ≡ 93.1k · ↑ 1.6k · Σ 95.7k", wide)
         self.assertNotIn("↓", row(150, None))
         self.assertNotIn("↓", row(150, (0, 0, 0, 0)))  # 会话还没有用量时整组不出
 
-        # 窄屏：先让出花费，四段仍整组保留；再窄才整组让出，上下文条留到最后。
+        # 窄屏：用量四段整组让出，上下文条留到最后，权限段最后让位。
         usage = (94085, 1628, 93120, 0)
-        without_cost = next(w for w in range(150, 40, -1) if "$" not in row(w, usage))
-        kept = row(without_cost, usage)
-        for glyph in ("↓", "≡", "↑", "Σ"):
-            self.assertIn(glyph, kept)
-        without_usage = next(w for w in range(without_cost, 40, -1) if "↓" not in row(w, usage))
+        without_usage = next(w for w in range(150, 40, -1) if "↓" not in row(w, usage))
         gone = row(without_usage, usage)
         for glyph in ("↓", "≡", "↑", "Σ"):
             self.assertNotIn(glyph, gone)
         self.assertTrue(gone.endswith("128k"))
+        self.assertIn("▣ workspace-write", gone)
 
 
 if __name__ == "__main__":
@@ -164,3 +160,21 @@ class TodoViewTest(unittest.TestCase):
         self.assertEqual(text.count("  B "), 1)
         self.assertIn("[x] 1. A1", text)
         self.assertIn("[>] 3. A2", text)
+
+    def test_todos_command_says_empty_when_session_not_found(self) -> None:
+        import contextlib
+        import io
+        from types import SimpleNamespace
+
+        from aaa.cli.commands import _todos_command
+
+        def boom(session_id=None):
+            raise Exception("Session not found")
+
+        state = SimpleNamespace(session_id="s", runnable=SimpleNamespace(get_session_state=boom))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _todos_command(state)
+        text = out.getvalue()
+        self.assertIn("暂无任务清单", text)
+        self.assertNotIn("命令失败", text)

@@ -241,12 +241,12 @@ class SlashCompleter(Completer):
                         yield _prefix_completion(value, prefix, description, command=True)
             return
 
-        # $引用：补全已发现的技能名（显式技能调用，与 @文件 同层）。
-        dollar = text.rfind("$")
-        if dollar >= 0:
-            prefix = text[dollar + 1:]
+        # $引用：补全已发现的技能名（显式技能调用，与 @文件 同层）；¥ 与 $ 等价。
+        trigger = max(text.rfind("$"), text.rfind("¥"))
+        if trigger >= 0:
+            prefix = text[trigger + 1:]
             if (not prefix or (" " not in prefix and "\n" not in prefix)
-                    and (dollar == 0 or text[dollar - 1] in " \t\n")):
+                    and (trigger == 0 or text[trigger - 1] in " \t\n")):
                 for name, description in self._skill_entries():
                     if _score(name, prefix.lower()) is not None:
                         yield _prefix_completion(name, prefix, description)
@@ -281,13 +281,7 @@ class SlashCompleter(Completer):
                 except Exception:
                     status = {}
             active_collab = status.get("collaboration_mode", "")
-            perm_live = (
-                f"{status['mode']} · {status['approval']}"
-                if status.get("mode") and status.get("approval")
-                else status.get("mode") or status.get("approval")
-            )
             status_map = {
-                "/permissions": perm_live,
                 "/memory": status.get("memory"),
                 "/knowledge": status.get("knowledge"),
             }
@@ -295,7 +289,8 @@ class SlashCompleter(Completer):
             counts = usage_stats.read_counts()
             query = text.lower()
             matched = []
-            for command, description in entries:
+            for entry in entries:
+                command, description = entry[0], entry[1]
                 if _score(command, query) is None:
                     continue
                 is_prefix = command.lower().startswith(query)

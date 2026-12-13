@@ -362,27 +362,37 @@ class TimelineDetailsDrawerTest(unittest.TestCase):
 
 
 class ControllerActivityTrackingTest(unittest.TestCase):
-    """RunController 实时追踪思考字数与系统活动标签，结束后复位。"""
+    """RunController 实时追踪思考词元与系统活动标签，结束后复位。"""
 
-    def test_tracks_thinking_chars_and_activity_label(self) -> None:
+    def test_tracks_thinking_tokens_and_activity_label(self) -> None:
         state = SimpleNamespace(session_id="s1", background_delegation=None, delegation_owner=("u1", "s1"))
         ctrl = Controller(state, None, None, lambda *a: None, lambda *a: None, lambda: None)
         ctrl._track_tools("reasoning_start", {})
-        self.assertTrue(ctrl.thinking_active)
-        self.assertEqual(ctrl.thinking_chars, 0)
+        self.assertEqual(ctrl.stage, "thinking")
+        self.assertEqual(ctrl.thinking_tokens, 0)
 
-        ctrl._track_tools("reasoning_delta", {"text": "abc", "chars": 128})
-        self.assertEqual(ctrl.thinking_chars, 128)
+        ctrl._track_tools("reasoning_delta", {"text": "abc"})
+        self.assertEqual(ctrl.stage, "thinking")
 
-        ctrl._track_tools("activity_start", {"category": "compaction", "label": "压缩上下文中…"})
-        self.assertEqual(ctrl.current_activity, "压缩上下文中…")
+        # 服务端口径：ModelRequestCompletedEvent 逐请求上报词元数，轮内累计。
+        ctrl._track_tools("reasoning_tokens", {"tokens": 128})
+        ctrl._track_tools("reasoning_tokens", {"tokens": 64})
+        self.assertEqual(ctrl.thinking_tokens, 192)
 
-        ctrl._track_tools("activity_done", {"category": "compaction"})
-        self.assertIsNone(ctrl.current_activity)
+        ctrl._track_tools("activity_start", {"category": "compaction", "label": "会话消息压缩中…"})
+        self.assertEqual(ctrl.stage, "activity")
+        self.assertEqual(ctrl.current_activity, "会话消息压缩中…")
 
-        ctrl._track_tools("reasoning_done", {})
-        self.assertFalse(ctrl.thinking_active)
-        self.assertEqual(ctrl.thinking_chars, 0)
+        ctrl._track_tools("content", {})
+        self.assertEqual(ctrl.stage, "streaming")
+
+        ctrl._track_tools("activity_start", {"category": "memory", "label": "记忆整理记录中…"})
+        self.assertEqual(ctrl.stage, "activity")
+        ctrl._track_tools("activity_done", {"category": "memory"})
+        self.assertEqual(ctrl.stage, "wrapping")  # 回复已流出：轮末活动结束进入收尾
+
+        # 轮级累计：思考段落与收尾都不清零，仅新轮次归零。
+        self.assertEqual(ctrl.thinking_tokens, 192)
 
 
 if __name__ == "__main__":
