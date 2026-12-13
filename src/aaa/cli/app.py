@@ -1102,6 +1102,17 @@ def _run_application(
                 controller.cancel()
 
 
+        @kb.add("tab", filter=~approval_filter)
+        def _(event) -> None:
+            # 本次新增的唯一行为：尚未选择任何候选的初始态，Tab 补灰色建议。
+            # 其余情况维持改动前原状（Tab 无操作），不触碰候选循环等既有设计。
+            buffer = event.current_buffer
+            state = buffer.complete_state
+            suggestion = buffer.suggestion
+            if (suggestion and buffer.cursor_position == len(buffer.text)
+                    and (state is None or state.complete_index is None)):
+                buffer.insert_text(suggestion.text)
+
         @kb.add("s-tab", filter=~approval_filter)
         def _(event) -> None:
             if controller.busy:
