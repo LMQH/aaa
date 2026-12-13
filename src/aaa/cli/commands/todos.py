@@ -9,10 +9,14 @@ from ..ui import emit
 
 def _todos_command(state: AppState) -> None:
     """按阶段展示完整任务清单；编号沿用全局编号。"""
-    data = state.runnable.get_session_state(session_id=state.session_id)
+    try:
+        data = state.runnable.get_session_state(session_id=state.session_id)
+    except Exception:
+        # 新会话尚未产生任何轮次时，Agno 库里还没有该 session 记录，会抛 "Session not found"。
+        data = None
     todos = normalize((data or {}).get("todos"))
     if not todos:
-        emit(state, "任务清单为空。")
+        emit(state, "暂无任务清单（会话开始后，模型规划的任务会显示在这里）", "class:picker.description")
         return
     done = sum(1 for item in todos if item.get("status") == "completed")
     emit(state, f"TODO {done}/{len(todos)}", "bold")
