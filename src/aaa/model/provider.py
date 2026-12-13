@@ -307,6 +307,7 @@ class ThinkingSupport:
     supported: bool
     params: Dict[str, Any]
     note: Optional[str] = None
+    uncertain: bool = False
 
 
 def describe_thinking_support(
@@ -418,13 +419,15 @@ def describe_thinking_support(
         return ThinkingSupport(
             supported=False,
             params=params,
-            note=f"兼容端点 {api} 对思考档位 {level} 的支持取决于具体模型，若端点返回 400 请调回 default",
+            note=f"兼容端点 {api} 思考载荷未逐档验证，若端点返回 400 请调回 default",
+            uncertain=True,
         )
 
     return ThinkingSupport(
         supported=False,
         params={},
-        note=f"协议 {api} 暂未验证思考档位 {level}，已保持默认零注入",
+        note=f"协议 {api} 思考档位暂未验证，当前零注入",
+        uncertain=True,
     )
 
 

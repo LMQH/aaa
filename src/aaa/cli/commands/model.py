@@ -9,7 +9,6 @@ from ...model.governance import (
     CHAT_TABLES,
     EMBED_TABLES,
     ROLE_BY_ID,
-    ROLE_MAIN,
     ROLE_MEMORY_EMBED,
     ROLE_SPECS,
     TABLE_KINDS,
@@ -37,9 +36,27 @@ from .shared import _menu
 
 _PICK_MANAGE_LIST = "__manage_list__"
 _PICK_MANAGE_ROLES = "__manage_roles__"
-_TABLE_PREFIX = "__table__:"
+_DIRECT_NOTE = "直绑单模型"
+
+
+def _print_switch_feedback(target) -> None:
+    """直绑切换完成反馈：模型、思考档。"""
+    think = f"（{target.primary.thinking}）" if target.primary.thinking != THINKING_DEFAULT else ""
+    print(f"{GLYPH['ok']} Model: {target.primary.display}{think} · {_DIRECT_NOTE}")
 
 _ROLE_LABELS = {spec.id: spec.label for spec in ROLE_SPECS}
+
+
+_THINKING_LABELS = {
+    "default": "不干预，模型自定",
+    "off": "不思考，最快",
+    "minimal": "最浅思考",
+    "low": "浅思考",
+    "medium": "中等思考",
+    "high": "深思考",
+    "xhigh": "更深思考",
+    "max": "最深思考",
+}
 
 
 def _ask_thinking(state: AppState, provider: str, model_id: str, default: str = THINKING_DEFAULT) -> Optional[str]:
@@ -47,20 +64,23 @@ def _ask_thinking(state: AppState, provider: str, model_id: str, default: str = 
     ch, mod = state.catalog.require(provider, model_id)
     api = ch.api_for(mod)
     items = []
+    channel_note = ""
     for level in THINKING_LEVELS:
-        if level == THINKING_DEFAULT:
-            label = "default（不干预，沿用模型原生默认）"
-        else:
+        label = f"{level:<8}{_THINKING_LABELS[level]}"
+        if level != THINKING_DEFAULT:
             sup = describe_thinking_support(api, model_id, level)
-            tag = "已验证载荷" if sup.supported else "未验证/兼容透传"
-            label = f"{level:<8} [{tag}]" + (f" {sup.note}" if sup.note else "")
+            if sup.uncertain:
+                if not channel_note:
+                    channel_note = sup.note or ""
+            elif sup.note:
+                label = f"{label}（{sup.note}）"
         items.append(picker.Item(level, label))
     picked = _menu(
         state,
         f"选择 {provider}/{model_id} 的思考强度",
         items,
         default=default if default in THINKING_LEVELS else THINKING_DEFAULT,
-        subtitle="Enter 确认 · Esc 返回",
+        subtitle=channel_note,
     )
     if picked in (picker.BACK, picker.ABORT):
         return None
@@ -156,7 +176,6 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
             state,
             f"管理清单表：{table_name}（{kind}）",
             items,
-            subtitle="Enter 选择 · Esc 返回",
         )
         if picked in (picker.BACK, picker.ABORT):
             return
@@ -173,7 +192,6 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
                 [picker.Item(ref, ref.display,
                              description=_score_suffix(state, ref.provider, ref.model_id))
                  for ref in candidates],
-                subtitle="Enter 选择 · 输入筛选 · Esc 返回",
             )
             if ref_pick in (picker.BACK, picker.ABORT):
                 continue
@@ -211,7 +229,7 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
             if kind == MODEL_KIND_CHAT:
                 ops.append(picker.Item("thinking", f"修改思考强度（当前：{entry.thinking}）"))
             ops.append(picker.Item("delete", "移出此表"))
-            op = _menu(state, f"编辑 {entry.display}", ops, subtitle="Enter 选择 · Esc 返回")
+            op = _menu(state, f"编辑 {entry.display}", ops)
             if op in (picker.BACK, picker.ABORT):
                 continue
             new_entries = list(entries)
@@ -236,16 +254,17 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
                 print(f"{GLYPH['fail']} 保存失败（配置未改动）：{sanitize(str(exc))}")
 
 
-def _model_list_command(state: AppState, arg: str) -> None:
+def _model_list_command(state: AppState, arg: str, interactive: bool = False) -> bool:
+    """返回 True 表示交互路径要求回到 `/model` 主菜单。"""
     if arg == "show":
         _show_tables(state)
-        return
+        return False
     if arg in TABLE_NAMES:
         _edit_single_table(state, arg)
-        return
+        return False
     if arg:
         print("用法：/model list [show | fast | default | deep | embedding]")
-        return
+        return False
     while True:
         gov = state.settings.governance()
         items = [picker.Item(None, "chat 档位表", header=True)]
@@ -254,9 +273,9 @@ def _model_list_command(state: AppState, arg: str) -> None:
         items.append(picker.Item(None, "embedding 表（重启生效，不跨模型 fallback）", header=True))
         for name in EMBED_TABLES:
             items.append(picker.Item(name, f"{name:<10} {_format_table_summary(state, name, gov)}"))
-        picked = _menu(state, "模型清单表（第 2 层）", items, subtitle="Enter 编辑 · Esc 返回")
+        picked = _menu(state, "模型清单表（第 2 层）", items)
         if picked in (picker.BACK, picker.ABORT):
-            return
+            return interactive
         _edit_single_table(state, str(picked))
 
 
@@ -308,7 +327,6 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
         state,
         f"角色绑定：{spec.id}（{spec.label} · {spec.kind}）",
         items,
-        subtitle="Enter 选择 · 输入筛选 · Esc 返回",
     )
     if picked in (picker.BACK, picker.ABORT):
         return
@@ -338,16 +356,17 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
         print(f"{GLYPH['fail']} 保存失败（配置未改动）：{sanitize(str(exc))}")
 
 
-def _model_roles_command(state: AppState, arg: str) -> None:
+def _model_roles_command(state: AppState, arg: str, interactive: bool = False) -> bool:
+    """返回 True 表示交互路径要求回到 `/model` 主菜单。"""
     if arg == "show":
         _show_roles(state)
-        return
+        return False
     if arg in ROLE_BY_ID:
         _edit_single_role(state, arg)
-        return
+        return False
     if arg:
         print("用法：/model roles [show | main | subagent | memory | tiny | knowledge_embed | memory_embed]")
-        return
+        return False
     while True:
         gov = state.settings.governance()
         items = []
@@ -357,63 +376,42 @@ def _model_roles_command(state: AppState, arg: str) -> None:
                 items.append(
                     picker.Item(spec.id, f"{spec.id:<16} {spec.label:<10} {_format_role_binding(state, spec.id, gov)}")
                 )
-        picked = _menu(state, "模型角色绑定（第 3 层）", items, subtitle="Enter 修改绑定 · Esc 返回")
+        picked = _menu(state, "模型角色绑定（第 3 层）", items)
         if picked in (picker.BACK, picker.ABORT):
-            return
+            return interactive
         _edit_single_role(state, str(picked))
 
 
 def _switch_main_interactive(state: AppState) -> None:
-    gov = state.settings.governance()
     scope = state.scope()
-    items = [picker.Item(None, "档位表（含跨渠道容灾链）", header=True)]
-    for tname in CHAT_TABLES:
-        items.append(picker.Item(f"{_TABLE_PREFIX}{tname}", f"{tname:<10} {_format_table_summary(state, tname, gov)}"))
+    items = []
     if scope:
-        items.append(picker.Item(None, "具体模型（选后设置思考强度，持久更新主对话）", header=True))
+        items.append(picker.Item(None, "主对话模型（选后设置思考强度，跨会话持久）", header=True))
         for ref in scope:
             items.append(picker.Item(ref.display, ref.display,
                                      description=_score_suffix(state, ref.provider, ref.model_id)))
-    items.append(picker.Item(None, "模型治理", header=True))
-    items.append(picker.Item(_PICK_MANAGE_LIST, "管理清单表（/model list）"))
+    items.append(picker.Item(None, "模型治理（进阶）", header=True))
+    items.append(picker.Item(_PICK_MANAGE_LIST, "管理模型候选档位与清单表（/model list）"))
     items.append(picker.Item(_PICK_MANAGE_ROLES, "管理角色绑定（/model roles）"))
 
-    binding = gov.role(ROLE_MAIN)
-    default_key = (
-        f"{_TABLE_PREFIX}{binding.table}"
-        if binding.table is not None
-        else (state.model_ref.display if state.model_ref in scope else None)
-    )
+    default_key = state.model_ref.display if state.model_ref in scope else None
 
     while True:
         picked = _menu(
             state,
-            "选择主对话模型或档位表（跨会话持久生效）",
+            "选择主对话模型（跨会话持久生效）",
             items,
             default=default_key,
-            subtitle="Enter 选择 · 输入筛选 · Esc 取消",
         )
         if picked in (picker.BACK, picker.ABORT):
             return
         if picked == _PICK_MANAGE_LIST:
-            _model_list_command(state, "")
+            if _model_list_command(state, "", interactive=True):
+                continue
             return
         if picked == _PICK_MANAGE_ROLES:
-            _model_roles_command(state, "")
-            return
-        if isinstance(picked, str) and picked.startswith(_TABLE_PREFIX):
-            tname = picked.removeprefix(_TABLE_PREFIX)
-            try:
-                target = state.set_model_table(tname, persist=True)
-            except ModelTargetUnavailableError as exc:
-                print(f"{GLYPH['fail']} {exc}")
-                return
-            except Exception as exc:
-                print(f"{GLYPH['fail']} 切换失败：{sanitize(str(exc))}")
-                return
-            think = f"（{target.primary.thinking}）" if target.primary.thinking != THINKING_DEFAULT else ""
-            fb = f"  +{len(target.fallbacks)} 备选" if target.fallbacks else ""
-            print(f"{GLYPH['ok']} Model: {tname} → {target.primary.display}{think}{fb}")
+            if _model_roles_command(state, "", interactive=True):
+                continue
             return
         # 具体模型：进入第二步选思考强度，Esc 回到模型列表
         resolved = state.catalog.resolve(str(picked), scope, kind=MODEL_KIND_CHAT)
@@ -428,8 +426,7 @@ def _switch_main_interactive(state: AppState) -> None:
         except Exception as exc:
             print(f"{GLYPH['fail']} 切换失败：{sanitize(str(exc))}")
             return
-        think_suffix = f"（{target.primary.thinking}）" if target.primary.thinking != THINKING_DEFAULT else ""
-        print(f"{GLYPH['ok']} Model: {target.primary.display}{think_suffix}")
+        _print_switch_feedback(target)
         return
 
 
@@ -482,7 +479,7 @@ def _model_command(state: AppState, argument: str) -> None:
             print("可切换的模型不足两个。")
             return
         state.set_model(target_ref.provider, target_ref.model_id, persist=True)
-        print(f"{GLYPH['ok']} Model: {target_ref.display}")
+        print(f"{GLYPH['ok']} Model: {target_ref.display} · 直绑单模型")
         return
 
     # 具体模型切换：支持 `/model <ref>` 或 `/model <ref> <thinking>`
@@ -507,8 +504,7 @@ def _model_command(state: AppState, argument: str) -> None:
         return
     try:
         target = state.set_model(result.ref.provider, result.ref.model_id, persist=True, thinking=thinking)
+        _print_switch_feedback(target)
     except Exception as exc:
         print(f"{GLYPH['fail']} 切换失败：{sanitize(str(exc))}")
         return
-    think_suffix = f"（{target.primary.thinking}）" if target.primary.thinking != THINKING_DEFAULT else ""
-    print(f"{GLYPH['ok']} Model: {target.primary.display}{think_suffix}")

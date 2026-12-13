@@ -11,7 +11,7 @@
 - `API_CLASSES` 是协议名到模型类加载器的唯一映射（惰性加载，避免启动即导入全部官方 SDK），新增协议只改这张表。
 - `build_model` / `build_title_model` 是唯一构造点。主模型的 `timeout` / `retries` / `retry_delay` 来自配置（`model.timeout`、`model.retries`、`model.retry_delay`），不写在渠道字段里；标题模型不带重试。`ChannelModel` 支持 `kind`（`chat` / `embedding`，缺省 `chat`）与 `dimensions`（嵌入维度）。
 - `Catalog` 复制入参渠道表，渠道只从它枚举；`refs`/`scope`/`resolve` 支持按 `kind` 严格隔离，`build_entry` 透传条目级思考强度。
-- 跨渠道有序容灾与四层解析收敛在 `model/governance.py`（跨模块设计见 `docs/model-governance-design.md`）：`chat` 固定三表（`fast`/`default`/`deep`）+ `embedding` 单表（严禁运行期跨模型 fallback），6 个固定角色显式标注 `Agent` / `AI 服务` 与种类；旧同渠道自动 `fallbacks` 已移除。
+- 跨渠道有序候选与四层解析收敛在 `model/governance.py`（跨模块设计见 `docs/model-governance-design.md`）：`chat` 固定三表（`fast`/`default`/`deep`）+ `embedding` 单表（严禁运行期跨模型 fallback），6 个固定角色显式标注 `Agent` / `AI 服务` 与种类；旧同渠道自动 `fallbacks` 已移除。
 - 思考强度在 `provider.py` 经 `describe_thinking_support` 映射至 Agno 原生字段：`default` 严格零注入，仅将经过实际请求载荷验证的协议与代际标 `supported=True`，兼容端点给出风险提示。
 - `ChannelModel.context_window` 为 0 表示未声明：解析顺序是声明 > 能力字典 > `model.default_context_window`；窗口、最大输出、单价、能否看图都按同一顺序取值。
 
