@@ -131,7 +131,10 @@ class SlashCompleter(Completer):
                     return
             if prefix == "":
                 # 一级：/config 后先给子命令与分组；键名要等分组带出「.」才出现。
+                # boundary 两键归 /permissions 独占（keys_of 已排除），分组列表同步隐藏。
                 for group in self.settings.groups():
+                    if not self.settings.keys_of(group):
+                        continue
                     yield _prefix_completion(f"{group}.", prefix, "配置分组")
                 return
             if prefix.startswith("start ") or prefix == "start":
@@ -152,8 +155,10 @@ class SlashCompleter(Completer):
                     if path.startswith(prefix.lower()):
                         yield _prefix_completion(path, prefix, key.label)
                 return
-            # 未带「.」的一律只补全分组，不再模糊倾泻键名。
+            # 未带「.」的一律只补全分组，不再模糊倾泻键名；空组（boundary）不出现。
             for group in self.settings.groups():
+                if not self.settings.keys_of(group):
+                    continue
                 if group.startswith(prefix.lower()):
                     yield _prefix_completion(f"{group}.", prefix, "配置分组")
             return
