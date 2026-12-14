@@ -296,7 +296,6 @@ class InputTokenLexer(Lexer):
             self._skill_names = {name for name, _ in completer._skill_entries()}
         except Exception:
             self._skill_names = set()
-        self._command_names = {name for name, *_ in COMMANDS}
 
     def follow(self, completer) -> None:
         """补全器被整体替换后同步技能名集合：会话目录迁移会换一批项目技能。"""
@@ -330,9 +329,6 @@ class InputTokenLexer(Lexer):
                 mark(match.start(), len(match.group(0)), "class:input.skill", "✦")
         for match in AT_FILE_TOKEN.finditer(text):
             mark(match.start(), len(match.group(0)), "class:input.file", "▤")
-        command = INPUT_COMMAND_TOKEN.match(text)
-        if command and f"/{command.group(1)}" in self._command_names:
-            spans[0].append((0, len(command.group(0)), "class:input.command", ""))
 
         def get_line(lineno: int):
             result, pos, source = [], 0, text.split("\n")[lineno]
@@ -1816,16 +1812,21 @@ def _run_application(
                     handled = handle_command(state, text)
                 collected = state.report_lines or []
             finally:
+                pages = getattr(state, "report_pages", None)
                 state.report_lines = None
+                state.report_pages = None
             lines = collected or buffer.getvalue().rstrip("\n").split("\n")
-            if handled and lines and lines != [""] and sys.stdout.isatty():
+            if handled and sys.stdout.isatty() and (pages or (lines and lines != [""])):
                 try:
-                    report_panel.show(text, lines, settings.get("ui.theme"))
+                    report_panel.show(text, lines, settings.get("ui.theme"), pages=pages)
                     return handled
                 except Exception:
                     logger.exception("report panel failed")
             for item in lines:
-                print(item[0] if isinstance(item, tuple) else item)
+                if isinstance(item, list):
+                    print("".join(value for _, value in item))
+                else:
+                    print(item[0] if isinstance(item, tuple) else item)
             return handled
 
         prefill: List[str] = []

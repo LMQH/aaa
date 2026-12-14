@@ -330,7 +330,7 @@ class SlashCommandUxTest(unittest.TestCase):
         for prefix, expected in (
             ("/session ", {"rename", "delete", "results"}),
             ("/mcp ", {"add", "remove", "test"}),
-            ("/usage ", {"day", "week", "month"}),
+            ("/usage ", {"day", "3d", "week", "month", "all"}),
         ):
             got = {item.text for item in completer.get_completions(Document(prefix), None)}
             self.assertEqual(got, expected, prefix)

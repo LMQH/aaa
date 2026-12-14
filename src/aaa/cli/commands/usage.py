@@ -1,50 +1,257 @@
-"""`/usage`：同步账本并按周期展示用量与花费。"""
+"""/usage：打开时同步一次账本，切页时按需聚合，终端缩放只重排。"""
+
+import os
+import shutil
+import sqlite3
+import sys
+from datetime import datetime
+from functools import lru_cache, partial
 
 from ...config.paths import DELEGATION_RUNS_FILE
-from ...usage import ledger as usage_ledger
-from ...usage import report as usage_report
+from ...usage import ledger, report
 from ..state import AppState
-from ..ui import GLYPH, emit
-from .shared import _fmt_money, _fmt_tokens, _table
+from ..ui import GLYPH, display_width, ellipsize, emit, pad
+from .shared import _fmt_money
+from .usage_chart import chart, format_tokens
 
-PERIOD_LABELS = {"day": "今天", "week": "本周", "month": "本月"}
+PERIOD_LABELS = {"day": "今天", "3d": "近3天", "week": "近一周", "month": "近30天", "all": "累计"}
+PAGE_ORDER = tuple(PERIOD_LABELS)
+MUTED = "class:picker.description"
+OTHER = MUTED
 
 
 def _usage_command(state: AppState, argument: str) -> None:
-    """同步账本后按周期展示；同步失败只提示，不挡住已有数据。"""
     period = argument or "day"
-    if period not in usage_report.PERIODS:
-        print(f"未知统计周期：{period}（可用：day / week / month）")
+    if period not in PERIOD_LABELS:
+        print(f"未知统计周期：{period}（可用：{' / '.join(PAGE_ORDER)}）")
         return
+    warning = ""
     try:
-        usage_ledger.sync(price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE)
+        ledger.sync(price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE)
     except Exception as exc:
-        print(f"{GLYPH['fail']} 用量同步失败，仅显示已有记录：{exc}")
-    _print_usage(state, usage_report.report(period))
+        warning = f"{GLYPH['fail']} 用量同步失败，仅显示已有记录：{exc}"
+
+    pages = _pages(period, datetime.now(), warning)
+    if getattr(state, "report_lines", None) is not None:
+        state.report_pages = pages
+    size = shutil.get_terminal_size()
+    for row in pages[0](max(20, size.columns - 4), size.lines - 2):
+        emit(state, row)
 
 
-def _print_usage(state: AppState, data) -> None:
-    label = PERIOD_LABELS[data.period]
-    span = f"{data.start:%m-%d} ~ {data.end:%m-%d}" if data.period != "day" else f"{data.start:%Y-%m-%d}"
+def _pages(period: str, now: datetime, warning: str = ""):
+    colors = {}
+    data = {}
+    encoding = getattr(sys.stdout, "encoding", None) or sys.getdefaultencoding()
+    fractional = os.environ.get("TERM") != "dumb" and (os.name != "nt" or "WT_SESSION" in os.environ)
+    if fractional:
+        try:
+            "▁▂▃▄▅▆▇".encode(encoding)
+        except UnicodeEncodeError:
+            fractional = False
+
+    @lru_cache(maxsize=len(PAGE_ORDER))
+    def render(name, width, height):
+        if name not in data:
+            try:
+                data[name] = report.summary_all(now=now) if name == "all" else report.series(name, now=now)
+            except sqlite3.Error as exc:
+                return [_tabs(name, width), [("class:transcript.error", f"读取用量失败：{exc}")]]
+        lines = _page(name, data[name], colors, width, height, now, fractional)
+        if warning:
+            lines.insert(2, [("class:transcript.error", warning)])
+        return lines
+
+    first = PAGE_ORDER.index(period)
+    return [partial(render, name) for name in PAGE_ORDER[first:] + PAGE_ORDER[:first]]
+
+
+def _heading(title, english):
+    return [("bold", title), (MUTED, "  " + english)]
+
+
+def _tabs(period, width):
+    # 为每个页签保留指针位置，切换时文字不跳动。
+    labels = list(PERIOD_LABELS.values())
+    if width < 39:
+        labels = ["今", "3天", "周", "30天", "总"]
+    gap = min(5, max(0, (width - sum(map(display_width, labels)) - 14) // 4))
+    tabs = []
+    for name, label in zip(PAGE_ORDER, labels):
+        selected = name == period
+        marker = "◆" if selected else " "
+        if width >= 39:
+            marker += " "
+        tabs.append(("class:picker.selected" if selected else MUTED, marker + label + " " * gap))
+    tabs[-1] = (tabs[-1][0], tabs[-1][1].rstrip())
+    room = width - sum(display_width(text) for _, text in tabs)
+    if room >= 3:
+        tabs.append((MUTED, "← →".rjust(room)))
+    return tabs
+
+
+def _hit_rate(data):
+    read = data.cache_read_tokens
+    # 旧账本没有区分未上报和零命中；不同协议的原始输入不一定含缓存读。
+    uncached = data.uncached_input
+    if not read or uncached is None:
+        return "—"
+    return f"{read / (read + uncached):.1%}"
+
+
+def _money(value):
+    return f"${value:.2f}" if value is not None and round(value, 2) == value else _fmt_money(value)
+
+
+def _metrics(data, width):
+    labels = ["Σ 总用量", "↓ 输入", "↑ 输出", "≡ 缓存命中率", "$ 费用"]
+    if width < 55:
+        labels[3] = "≡ 命中率"
+    cost = _money(data.cost).removeprefix("$") if data.rows else "0.00"
+    values = [format_tokens(data.tokens), format_tokens(data.input_tokens), format_tokens(data.output_tokens),
+              _hit_rate(data), cost + ("*" if data.unpriced else "")]
+    widths = [max(display_width(k), display_width(v)) for k, v in zip(labels, values)]
+    spare = width - sum(widths)
+    if spare < 4:
+        return [[(MUTED, label), ("bold", pad(value, width - display_width(label), right=True))]
+                for label, value in zip(labels, values)]
+    sizes = [n + (spare // 4 if i < 4 else 0) for i, n in enumerate(widths)]
+    return [[(style, pad(text, n)) for text, n in zip(row, sizes)]
+            for row, style in ((labels, MUTED), (values, "bold"))]
+
+
+def _models(data, colors, width):
+    headers = ["渠道", "模型", "输入", "输出", "缓存命中", "合计", "占比", "费用"]
+    total = data.tokens
+    cells = []
+    for row in data.rows:
+        cells.append([row.channel or "未知渠道", row.model, format_tokens(row.input_tokens),
+                      format_tokens(row.output_tokens), _hit_rate(row), format_tokens(row.tokens),
+                      f"{row.tokens / total:.1%}" if total else "—", _money(row.cost)])
+    sizes = [max(display_width(h), max(display_width(row[i]) for row in cells)) for i, h in enumerate(headers)]
+    columns = list(range(len(headers)))
+    available = width - 2  # 色块与空格
+    gap = 2 if sum(sizes) + 2 * (len(headers) - 1) <= available else 1
+    for drop in ((), (6,), (4,), (2, 3)):
+        for index in drop:
+            columns.remove(index)
+        room = available - sum(sizes[i] for i in columns[1:]) - gap * (len(columns) - 1)
+        if room >= 5:
+            sizes[0] = min(sizes[0], room)
+            break
+    else:
+        lines = []
+        for row, cell in zip(data.rows, cells):
+            style = colors[row.channel, row.model]
+            channel_width = min(display_width(cell[0]), max(4, width // 3))
+            lines.append([(style, "█ "), (MUTED, ellipsize(cell[0], channel_width) + " "),
+                          ("", ellipsize(cell[1], width - channel_width - 3))])
+            lines.append([("bold", "  " + cell[5]), ("", pad(cell[7], available - len(cell[5]), right=True))])
+        return lines
+
+    spare = available - sum(sizes[i] for i in columns)
+    spaces = [0] + [spare * i // (len(columns) - 1) - spare * (i - 1) // (len(columns) - 1)
+                    for i in range(1, len(columns))]
+    lines = []
+    for index, cell in enumerate([headers, *cells]):
+        if index == 0:
+            line = [("", "  ")]
+        else:
+            row = data.rows[index - 1]
+            line = [(colors[row.channel, row.model], "█ ")]
+        for space, i in zip(spaces, columns):
+            style = MUTED if not index or i == 0 else "bold" if i == 5 else ""
+            text = pad(ellipsize(cell[i], sizes[i]), sizes[i], right=i >= 2)
+            line.append((style, " " * space + text))
+        lines.append(line)
+    return lines
+
+
+def _pairs(entries, width):
+    columns = 2 if width >= 66 else 1
+    size = (width - 6) // 2 if columns == 2 else width
+    lines = []
+    for i, (label, value) in enumerate(entries):
+        if i % columns == 0:
+            lines.append([])
+        else:
+            lines[-1].append(("", " " * (width - 2 * size)))
+        room = size - display_width(label)
+        lines[-1].extend([(MUTED, label), ("", pad(ellipsize(value, room - 1), room, right=True))])
+    return lines
+
+
+def _all_lines(data, width):
+    top = max(data.rows, key=lambda row: row.requests)
+    most_used = top.model
+    if any(row.model == top.model and row.channel != top.channel for row in data.rows):
+        most_used = f"{top.channel or '未知渠道'}/{top.model}"
+    overview = [("累计会话", f"{data.sessions:,}"), ("用量记录", f"{data.requests:,}"),
+                ("使用渠道", str(data.channels)), ("使用模型", str(data.models)),
+                ("缓存命中词元", format_tokens(data.cache_read_tokens) if data.cache_read_tokens else "—"),
+                ("未命中输入词元", format_tokens(data.uncached_input) if data.uncached_input is not None else "—"),
+                ("最常使用模型", most_used), ("未定价记录", f"{data.unpriced:,}")]
+    lines = [_heading("使用概况", "Overview"), *_pairs(overview, width)]
+    averages = []
+    for label, count in (("活跃日均", data.active_days), ("单次会话", data.sessions), ("每条记录", data.requests)):
+        if count:
+            averages.append((label + "用量", format_tokens(round(data.tokens / count))))
+            averages.append((label + "费用", _money(data.cost / count) if not data.unpriced else "—"))
+    lines.extend([[], _heading("使用均值", "Averages"), *_pairs(averages, width)])
+    peaks = []
+    dates = []
+    for label, peak, formatter in (("单日最高用量", data.peak_tokens, format_tokens),
+                                   ("单日最高费用", data.peak_cost, _money)):
+        if peak:
+            peaks.append((label, formatter(peak[1])))
+            dates.append((str(peak[0]), ""))
+    if peaks:
+        lines.extend([[], _heading("使用峰值", "Peaks")])
+        if width >= 66:
+            lines.extend(_pairs(peaks, width) + _pairs(dates, width))
+        else:
+            for peak, date in zip(peaks, dates):
+                lines.extend(_pairs([peak, date], width))
+    return lines
+
+
+def _page(period, data, colors, width, height, now, fractional=True):
+    for row in data.rows:
+        key = row.channel, row.model
+        if key not in colors:
+            colors[key] = f"class:usage_chart_{len(colors) + 1}" if len(colors) < 8 else OTHER
+    lines = [_heading("用量统计", "Usage"), _tabs(period, width)]
+    if period == "all" and data.first_used:
+        span = f"{data.first_used:%Y-%m-%d} — {now:%Y-%m-%d}"
+        days = (now.date() - data.first_used.date()).days + 1
+        detail = f"跨度 {days} 天 · 活跃 {data.active_days} 天"
+        if display_width(detail) > width:
+            detail = f"跨度{days}天 活跃{data.active_days}天"
+        if display_width(span + detail) < width:
+            lines.append([(MUTED, pad(span, width - display_width(detail)) + detail)])
+        else:
+            if display_width(span) > width:
+                span = f"{data.first_used:%y/%m/%d} — {now:%y/%m/%d}"
+            lines.extend([[(MUTED, span)], [(MUTED, detail)]])
+    lines.extend([[], *_metrics(data, width), []])
     if not data.rows:
-        emit(state, f"{label} {span} · 暂无记录")
-        return
-
-    show_cache = any(row.cache_read_tokens for row in data.rows)
-    headers = ["渠道", "模型", "输入", "输出"] + (["缓存读"] if show_cache else []) + ["合计", "金额"]
-    cells = [
-        [row.channel or "未知渠道", row.model, _fmt_tokens(row.input_tokens),
-         _fmt_tokens(row.output_tokens)]
-        + ([_fmt_tokens(row.cache_read_tokens)] if show_cache else [])
-        + [_fmt_tokens(row.tokens), _fmt_money(row.cost)]
-        for row in data.rows
-    ]
-    total = ["合计", "", _fmt_tokens(data.input_tokens), _fmt_tokens(data.output_tokens)] \
-        + ([_fmt_tokens(data.cache_read_tokens)] if show_cache else []) \
-        + [_fmt_tokens(data.tokens), _fmt_money(data.cost)]
-
-    emit(state, f"{label} {span} · 用量与花费", "bold")
-    emit(state)
-    _table(state, headers, cells, aligns="ll" + "r" * (len(headers) - 2), total=total)
+        lines.append([(MUTED, " " * max(0, (width - 18) // 2) + "该时段暂无用量记录")])
+        return lines
+    if period == "all":
+        lines.extend(_all_lines(data, width))
+    elif isinstance(data, report.TimeSeries):
+        lines.extend(chart(data, width, colors, fractional=fractional))
+    lines.extend([[], _heading("模型明细", "Models"), *_models(data, colors, width)])
+    if any(colors[r.channel, r.model] == OTHER for r in data.rows):
+        lines.append([(OTHER, "█ "), (MUTED, "其他 · 同色模型合并绘制")])
     if data.unpriced:
-        emit(state, f"{data.unpriced} 条未定价（渠道未知或缺价），金额不含这些记录。", "class:picker.hint")
+        note = f"* {data.unpriced:,} 条记录未定价，未计入费用。"
+        if display_width(note) > width:
+            lines.extend([[(MUTED, f"* 未定价 {data.unpriced:,} 条")], [(MUTED, "  未计入费用。")]])
+        else:
+            lines.append([(MUTED, note)])
+    if len(lines) > height:
+        lines.remove([])
+    if len(lines) > height and period != "all":
+        lines.remove([])
+    return lines

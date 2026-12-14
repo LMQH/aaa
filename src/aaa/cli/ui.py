@@ -38,7 +38,7 @@ COMMANDS = [
     ("/edit", "编辑上一条消息重发", "/edit [新消息]，分叉、原轮保留"),
     ("/fork", "分叉新会话", "/fork [轮次] [新消息]，回到某轮之前"),
     ("/compact", "压缩当前会话上下文", ""),
-    ("/usage", "查看用量与花费", "默认今天，可跟 week / month"),
+    ("/usage", "查看用量与花费", "默认今天，可跟 day / 3d / week / month / all"),
     ("/insight", "查看上下文分段占用", "只读估算"),
     ("/trust", "管理项目信任记录", "查看或撤销项目代码扩展的信任"),
     ("/memory", "查看与切换记忆引擎", "空闲时弹菜单，重启生效"),
@@ -113,6 +113,8 @@ TOKENS = (
     "accent", "prompt", "activity", "success", "warning", "error",
     "thinking", "guide",
     "c1", "c2", "c3", "c4", "c5", "c6",
+    "usage_chart_1", "usage_chart_2", "usage_chart_3", "usage_chart_4",
+    "usage_chart_5", "usage_chart_6", "usage_chart_7", "usage_chart_8",
     "band_bg", "cursor",
 )
 
@@ -125,6 +127,9 @@ THEME_TOKENS = {
         "thinking": "#8593a6", "guide": "#576270",
         # c1 上下文条、c2 费用、c3 补全正文、c4 待办标题、c5 进行中、c6 待处理
         "c1": "#42aec9", "c2": "#dec181", "c3": "#cfd6df", "c4": "#8ab4f8", "c5": "#ffd166", "c6": "#9aa0a6",
+        # 用量图表色板（按页内总量降序循环分配；类名避免点号，PT class 解析不含点）
+        "usage_chart_1": "#42aec9", "usage_chart_2": "#8ab4f8", "usage_chart_3": "#dec181", "usage_chart_4": "#7bd88f",
+        "usage_chart_5": "#ffd166", "usage_chart_6": "#b281d6", "usage_chart_7": "#f78fb3", "usage_chart_8": "#9aa0a6",
         "band_bg": "#242a34", "cursor": "#7fd1ff",
     },
     # 高对比：亮色文字、更明显的选中态，适配低对比终端或投影。
@@ -135,6 +140,8 @@ THEME_TOKENS = {
         "success": "#7bd88f", "warning": "ansiyellow", "error": "ansired",
         "thinking": "#cccccc", "guide": "ansiwhite",
         "c1": "ansicyan", "c2": "ansiyellow", "c3": "#ffffff", "c4": "#ffffff", "c5": "#ffff00", "c6": "#aaaaaa",
+        "usage_chart_1": "ansicyan", "usage_chart_2": "ansiyellow", "usage_chart_3": "ansiwhite", "usage_chart_4": "ansigreen",
+        "usage_chart_5": "ansiyellow", "usage_chart_6": "ansimagenta", "usage_chart_7": "ansired", "usage_chart_8": "ansibrightblack",
         "band_bg": "default", "cursor": "#ffffff",
     },
     # 霓虹：品红/青色点缀，与默认同为深底。
@@ -145,6 +152,8 @@ THEME_TOKENS = {
         "success": "#7bd88f", "warning": "#ffd166", "error": "#ff6b6b",
         "thinking": "#9b96c4", "guide": "#706b9e",
         "c1": "#7ef9ff", "c2": "#f8dc8c", "c3": "#d8d8f0", "c4": "#7ef9ff", "c5": "#ff6ec7", "c6": "#8a8ab0",
+        "usage_chart_1": "#7ef9ff", "usage_chart_2": "#f8dc8c", "usage_chart_3": "#b281d6", "usage_chart_4": "#7bd88f",
+        "usage_chart_5": "#ff6ec7", "usage_chart_6": "#8ab4f8", "usage_chart_7": "#ffd166", "usage_chart_8": "#8a8ab0",
         "band_bg": "#242a34", "cursor": "#ff6ec7",  # 与 default 同灰，中性底不与霓虹点缀抢色。
     },
     # 浅色终端专用：深色文字、高对比柔和配色。
@@ -155,6 +164,8 @@ THEME_TOKENS = {
         "success": "#2f855a", "warning": "#b7791f", "error": "#c53030",
         "thinking": "#64748b", "guide": "#94a3b8",
         "c1": "#0b7ec2", "c2": "#975a16", "c3": "#3d4753", "c4": "#2b6cb0", "c5": "#b7791f", "c6": "#718096",
+        "usage_chart_1": "#0b7ec2", "usage_chart_2": "#2b6cb0", "usage_chart_3": "#975a16", "usage_chart_4": "#2f855a",
+        "usage_chart_5": "#b7791f", "usage_chart_6": "#6b46c1", "usage_chart_7": "#b83280", "usage_chart_8": "#718096",
         "band_bg": "#dcdfe5", "cursor": "#2b6cb0",  # 冷灰，比白终端底暗一档。
     },
     # 终端原生 16 色：全部用 ANSI 名与终端默认色，撤除背景填充与硬编码光标。
@@ -165,6 +176,8 @@ THEME_TOKENS = {
         "success": "ansigreen", "warning": "ansiyellow", "error": "ansired",
         "thinking": "ansibrightblack", "guide": "ansibrightblack",
         "c1": "ansicyan", "c2": "ansiyellow", "c3": "ansiwhite", "c4": "ansiblue", "c5": "ansiyellow", "c6": "ansiwhite",
+        "usage_chart_1": "ansicyan", "usage_chart_2": "ansiblue", "usage_chart_3": "ansiyellow", "usage_chart_4": "ansigreen",
+        "usage_chart_5": "ansiyellow", "usage_chart_6": "ansimagenta", "usage_chart_7": "ansired", "usage_chart_8": "ansiwhite",
         "band_bg": "default", "cursor": "default",
     },
 }
@@ -213,7 +226,6 @@ CLASS_TEMPLATES = {
     "composer.band": "bg:{band_bg}",
     "input.skill": "{c2} bold",
     "input.file": "{c2} bold",
-    "input.command": "{accent}",
     "input.shell": "{warning} bold",
     # 状态条权限风险分级：只读中性、工作区可写强调、全权限与无沙箱降级暖警。
     "status.mode": "{muted}",
@@ -272,7 +284,9 @@ def _styles_for(name: str, band: bool = True) -> Dict[str, str]:
     templates = {**CLASS_TEMPLATES, **THEME_CLASS_OVERRIDES.get(name, {})}
     if not band:
         templates = {**templates, **_NO_BAND_OVERRIDES}
-    return {cls: template.format(**tokens) for cls, template in templates.items()}
+    styles = {cls: template.format(**tokens) for cls, template in templates.items()}
+    styles.update({f"usage_chart_{i}": tokens.get(f"usage_chart_{i}", "") for i in range(1, 9)})
+    return styles
 
 
 PT_STYLES = {name: _styles_for(name) for name in THEME_TOKENS}
@@ -764,11 +778,11 @@ def code_theme_for(theme: str = "default") -> str:
 
 
 
-def report_lines(title, lines, scroll, columns, rows):
+def report_lines(title, lines, scroll, columns, rows, *, footer_hint=True):
     """只读报告面板：边框、标题、滚动正文与页脚；每行是 (style, text) 片段。"""
     width = max(24, columns)
     inner = width - 4
-    body_rows = max(1, rows - 4)
+    body_rows = max(1, rows - (4 if footer_hint else 2))
     total = len(lines)
     scroll = max(0, min(scroll, max(0, total - body_rows)))
     head = f" {title} "
@@ -802,6 +816,9 @@ def report_lines(title, lines, scroll, columns, rows):
             (style, pad(ellipsize(text, inner), inner)),
             ("class:status.sep", " │"),
         ])
+    if not footer_hint:
+        out.append([("class:status.sep", "╰" + "─" * (width - 2) + "╯")])
+        return out
     out.append([("class:status.sep", "├" + "─" * (width - 2) + "┤")])
     out.append([
         ("class:status.sep", "│ "),

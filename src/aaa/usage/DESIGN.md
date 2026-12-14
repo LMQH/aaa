@@ -72,16 +72,15 @@ Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型�
   全部未定价返回 `None`。
 - `ledger.record_base(session_id, usage, cost, usage_db)`：记下分叉会话继承的累计，
   只供该会话回填，不进周期报表。
-- `report.report(period, now, usage_db) -> Report`：按天/周/月聚合，行按
-  `输入 + 输出` 降序；`Report` 自带合计与未定价计数。
-- 呈现归 `cli`：`/usage`（今天）、`/usage week`、`/usage month`。
+- `report.report` 与 `report.series`：按本地自然日窗口读取明细，按 `输入 + 输出` 降序；时序桶和明细同源、同截止时刻。命中率分母为缓存读与计费输入之和；无命中信息或旧记录缺少计费输入时不估算。
+- `report.summary_all`：从账本读取累计明细、活跃日、日峰值和按主会话去重的会话数；使用记录数为 `(run_id, model_type)` 行数，不代表模型请求次数。
 
 ## 已定口径
 
 - **金额单位**：美元。网关按人民币报价时由用户换算后填入。
 - **合计 token**：`输入 + 输出`（与 Agno `total_tokens` 同义）；缓存读单列，
   不并入合计，避免与「prompt_tokens 已含缓存」的厂商口径重复计数。
-- **周期**：自然日 / 自然周（周一起）/ 自然月，本地时区。
+- **周期**：本地时区，今天、含今天的近 3 / 7 / 30 个自然日、累计，均截至打开时刻。
 - **峰谷价**：`cost.off_peak.{multiplier, windows}`，窗口写本地 `HH:MM`，允许跨午夜；
   窗口由用户按渠道声明，不内置任何厂商规则。
 - **角色**：不单独成行，合并进 `(渠道, 模型)`；`model_type` 留在账本里，将来要分

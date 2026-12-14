@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List
@@ -53,7 +53,7 @@ from aaa.cli import usage_stats
 from aaa.cli.commands import export as export_mod
 from aaa.cli.commands import handle_command
 from aaa.cli.commands import session as session_mod
-from aaa.cli.commands.usage import _print_usage
+from aaa.cli.commands.usage import _page, _pages
 from aaa.cli.completer import SlashCompleter
 from aaa.cli.run import approve_requirements, stream_continue, stream_run
 from aaa.cli.state import AppState
@@ -83,9 +83,8 @@ from aaa.usage.cost import cost_of, multiplier
 
 
 def output_of_usage(data) -> str:
-    state = SimpleNamespace(report_lines=[])
-    _print_usage(state, data)
-    return "\n".join(text for text, _style in state.report_lines) + "\n"
+    lines = _page("day", data, {}, 100, 40, data.end)
+    return "\n".join("".join(text for _, text in line) for line in lines)
 
 
 def tools_for_test(mode: str) -> list:
@@ -1496,9 +1495,10 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(day.tokens, 12_200)
 
         start, end = report.window("week", base)
-        self.assertEqual((start.weekday(), start.hour), (0, 0))
+        # 近一周：起点为六天前的 0 点（滚动窗口），不再是自然周。
+        self.assertEqual(start, base.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6))
         start, _ = report.window("month", base)
-        self.assertEqual(start.day, 1)
+        self.assertEqual(start, base.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=29))
 
         older = int(datetime(2026, 11, 10, 12, 0).timestamp())
         self._add_run("r4", older, channel="a", model="old", inp=5000, out=0)
@@ -1514,17 +1514,20 @@ class UsageTest(unittest.TestCase):
             rows=[
                 report.Row(channel="deepseek", model="deepseek-flash",
                            input_tokens=128_000, output_tokens=42_000,
-                           cache_read_tokens=980_000, cost=0.09468, requests=2),
+                           cache_read_tokens=96_000, uncached_input=32_000, cost=0.09468, requests=2),
                 report.Row(channel=None, model="mystery", input_tokens=900,
                            output_tokens=100, unpriced=1, requests=1),
             ],
         )
         lines = [line for line in output_of_usage(data).splitlines() if line.strip()]
-        table = lines[1:-1]  # 去掉标题与「未定价」提示
+        header_index = next(i for i, line in enumerate(lines) if "输入" in line and "合计" in line)
+        table = lines[header_index:header_index + 1 + len(data.rows)]
+        self.assertIn("75.0%", table[1])
+        self.assertEqual(sum("mystery" in line for line in lines), 1)
         widths = {display_width(line) for line in table}
         self.assertEqual(len(widths), 1, output_of_usage(data))
 
-    def test_usage_renderer_hides_zero_cache_column(self) -> None:
+    def test_usage_unknown_cache_is_not_a_zero_rate(self) -> None:
         data = report.Report(
             period="day",
             start=datetime(2026, 11, 18, 0, 0),
@@ -1534,7 +1537,7 @@ class UsageTest(unittest.TestCase):
                              cost=0.087, requests=3)],
         )
         self.assertIn("deepseek", output_of_usage(data))
-        self.assertNotIn("缓存读", output_of_usage(data))
+        self.assertIn("—", output_of_usage(data))
         self.assertIn("$0.087", output_of_usage(data))
 
     def test_usage_table_drops_rules_and_marks_unknown_price(self) -> None:
@@ -1545,14 +1548,120 @@ class UsageTest(unittest.TestCase):
             rows=[report.Row(channel=None, model="mystery", input_tokens=900,
                              output_tokens=100, unpriced=1, requests=1)],
         )
-        state = SimpleNamespace(report_lines=[])
-        _print_usage(state, data)
-        text = "\n".join(value for value, _style in state.report_lines)
+        text = output_of_usage(data)
         self.assertNotIn("----", text)
         self.assertIn("—", text)
-        styles = [style for _value, style in state.report_lines]
-        self.assertIn("class:table.header", styles)
-        self.assertIn("class:table.total", styles)
+        self.assertIn("* 1 条记录未定价", text)
+        self.assertNotIn("─", text)
+        self.assertEqual(text.count("合计"), 1)
+
+    def test_usage_panel_fragment_styles_are_renderable(self) -> None:
+        """面板每个 fragment 的样式串都必须能被 prompt_toolkit 解析。
+
+        裸类名（缺 `class:` 前缀）会被当成颜色名，直到终端渲染时才抛错，
+        继而触发兜底逐行 print 出 fragments 的 repr。
+        """
+        from datetime import datetime as _dt
+
+        from prompt_toolkit.styles import Style
+
+        from aaa.cli.commands.usage import _usage_command
+        from aaa.cli.ui import PT_STYLES
+
+        now = _dt(2026, 11, 18, 9, 0)
+        series = report.TimeSeries(
+            period="day", start=now.replace(hour=0), end=now,
+            labels=[f"{h:02d}-{h + 4:02d}" for h in range(0, 24, 4)],
+            buckets=[[report.BucketEntry("a", "m1", 3000), report.BucketEntry("b", "m2", 1200)],
+                     [], [], [], [], [report.BucketEntry("a", "m1", 800)]],
+            rows=[report.Row(channel="a", model="m1", input_tokens=3800, output_tokens=0, cost=0.3, requests=2),
+                  report.Row(channel="b", model="m2", input_tokens=1200, output_tokens=0, requests=1)],
+        )
+        rows = _page("day", series, {}, 100, 40, now)
+
+        state = SimpleNamespace(catalog=SimpleNamespace(cost=None), report_lines=[], report_pages=None)
+        with mock.patch.object(ledger, "sync"), mock.patch.object(report, "series", return_value=series) as load, \
+                mock.patch.object(report, "summary_all", return_value=report.AllSummary()) as summary:
+            _usage_command(state, "week")
+            self.assertEqual([c.args[0] for c in load.call_args_list], ["week"])
+            summary.assert_not_called()
+            for page in state.report_pages:
+                rows.extend(page(100, 40))
+                page(48, 24)
+            self.assertEqual([c.args[0] for c in load.call_args_list], ["week", "month", "day", "3d"])
+            summary.assert_called_once()
+
+        style = Style.from_dict(PT_STYLES["default"])
+        seen = set()
+        for row in rows:
+            if not isinstance(row, list):
+                continue
+            for style_str, _text in row:
+                style.get_attrs_for_style_str(style_str)
+                seen.add(style_str)
+        self.assertIn("class:usage_chart_1", seen)
+        self.assertIn("class:usage_chart_2", seen)
+
+    def test_usage_panel_dates_totals_and_cache(self) -> None:
+        now = datetime(2026, 11, 18, 12)
+        ts = int(now.timestamp())
+        self._add_run("current", ts, inp=800, out=200, read=600)
+        self._add_run("earlier", ts - 2 * 86400, inp=3000, out=200, session_id="s2", channel=None)
+        self._add_run("future", ts + 1, inp=5000)
+        ledger.sync(price=self._price, sessions_db=self.sessions, usage_db=self.usage)
+        for period, count in (("day", 6), ("3d", 6), ("week", 7), ("month", 30)):
+            data = report.series(period, now, self.usage)
+            self.assertEqual(len(data.buckets), count)
+            self.assertEqual(data.tokens, 1000 if period == "day" else 4200)
+            self.assertEqual(data.tokens, sum(e.tokens for b in data.buckets for e in b))
+        summary = report.summary_all(self.usage, now=now)
+        self.assertEqual((summary.active_days, summary.sessions, summary.unpriced), (2, 2, 1))
+        self.assertEqual(summary.peak_tokens, ((now - timedelta(days=2)).date(), 3200))
+        self.assertEqual(summary.peak_cost[0], now.date())
+        self.assertEqual(summary.uncached_input, 3200)
+        self.assertEqual(summary.tokens, 4200)
+        text = "\n".join("".join(t for _, t in row) for row in _page("all", summary, {}, 100, 40, now))
+        self.assertIn("跨度 3 天 · 活跃 2 天", text)
+        self.assertIn("2.10K", text)
+        self.assertIn("2026-11-16", text)
+
+    def test_usage_equal_daily_cost_and_same_model_across_channels(self) -> None:
+        now = datetime(2026, 11, 18, 12)
+        ts = int(now.timestamp())
+        self._add_run("first", ts - 86400, channel="a", model="shared")
+        self._add_run("next", ts, channel="b", model="shared")
+        self._add_run("last", ts, channel="b", model="shared")
+        ledger.sync(price=self._price, sessions_db=self.sessions, usage_db=self.usage)
+        with contextlib.closing(sqlite3.connect(self.usage)) as db, db:
+            db.executemany("UPDATE usage_events SET cost_total=? WHERE run_id=?",
+                           [(0.3, "first"), (0.1, "next"), (0.2, "last")])
+        summary = report.summary_all(self.usage, now=now)
+        self.assertEqual(summary.peak_cost[0], (now - timedelta(days=1)).date())
+        self.assertEqual(summary.models, 2)
+        text = "\n".join("".join(t for _, t in row) for row in _page("all", summary, {}, 100, 40, now))
+        self.assertIn("b/shared", text)
+
+    def test_usage_empty_and_resized_pages(self) -> None:
+        now = datetime(2026, 11, 18, 12)
+        with mock.patch.object(report, "series", return_value=report.series("day", now, self.usage)):
+            lines = _pages("day", now)[0](48, 22)
+            self.assertIn("该时段暂无用量记录", "".join(t for line in lines for _, t in line))
+        for day in range(30):
+            self._add_run(str(day), int((now - timedelta(days=day)).timestamp()), model="长模型名" * 4)
+        ledger.sync(price=self._price, sessions_db=self.sessions, usage_db=self.usage)
+        data = report.series("month", now, self.usage)
+        summary = report.summary_all(self.usage, now=now)
+        narrow = _page("all", summary, {}, 20, 12, now)
+        visible = ["".join(t for _, t in line) for line in narrow]
+        self.assertTrue(all(display_width(line) <= 20 for line in visible), visible)
+        self.assertIn("活跃30天", "".join(visible).replace(" ", ""))
+        for width in (20, 30, 48, 76, 120, 220):
+            lines = _page("month", data, {}, width, 22, now, fractional=False)
+            visible = ["".join(t for _, t in line) for line in lines]
+            self.assertTrue(all(display_width(line) <= width for line in visible), visible)
+            self.assertGreaterEqual(sum(line.count("█") for line in visible if "┤" in line or "│" in line
+                                        or line.strip().startswith("██")), 30)
+            self.assertIn("$", visible[-1])
 
 
 class UsageStatsTest(unittest.TestCase):

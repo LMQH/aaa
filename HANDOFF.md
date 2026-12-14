@@ -172,6 +172,13 @@
 
 ## 当前验证证据
 
+### `/usage` 五页用量面板（2026-12-14）
+
+- 环境：macOS arm64，项目 `.venv`，隔离 HOME、临时 SQLite 用量账本、prompt_toolkit PTY。依据 `docs/commands.md` 用量与花费、`src/aaa/cli/DESIGN.md` 用量面板。
+- 命令：`PYTHONPATH=src:tests AGNO_TELEMETRY=false .venv/bin/python -B -m unittest test_units.UsageTest test_cli_menu test_cli_run_lifecycle test_insight`，90 项通过；`uvx --offline ruff check` 本次涉及的 10 个 Python 文件通过。
+- 主路径：90 条临时账本记录，110×38 终端打开今天、右切四页、缩至 24 列核对累计页、左切、滚动、Esc 关闭。五页可见，跨度与活跃日完整。另验证纽约夏令时切换日、10 个模型跨页颜色、5 套主题与旧记录缺少计费输入。未覆盖 Windows 真机与真实大账本。
+- 证据：`tests/test_units.py` 的 `UsageTest`、`tests/test_cli_menu.py` 与本轮 PTY 输出，受验文件指纹 `d9d9caea0401adb6e46523d88e8765468a0a99f5dd13deea0bbb75b275b2affc`。
+
 ### `>` 透传命令（2026-12-14）
 
 - 日期与环境：2026-12-14，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型与真实带控制终端 PTY；全量回归中 Agno telemetry 有对外 POST（套件既有行为），未调用模型渠道。

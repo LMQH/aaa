@@ -14,18 +14,33 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from .ui import report_lines, style_for
 
 
-def show(title: str, lines, theme: str = "default") -> None:
-    """全屏显示一段只读文本；`Esc` 或 `Ctrl-C` 关闭。"""
-    if not lines:
+def show(title: str, lines, theme: str = "default", pages=None) -> None:
+    """全屏显示一段只读文本；`Esc` 或 `Ctrl-C` 关闭。
+
+    多页按当前可用宽高生成内容，第一项为命令指定的起始页。
+    """
+    if not pages and not lines:
         return
+    page_index = [0]
     scroll = [0]
 
     def body_rows() -> int:
-        return max(1, get_app().output.get_size().rows - 4)
+        return max(1, get_app().output.get_size().rows - (2 if pages else 4))
+
+    def content():
+        if not pages:
+            return lines
+        width = max(24, get_app().output.get_size().columns) - 4
+        return pages[page_index[0]](width, body_rows())
 
     def move(delta: int) -> None:
-        limit = max(0, len(lines) - body_rows())
+        limit = max(0, len(content()) - body_rows())
         scroll[0] = max(0, min(scroll[0] + delta, limit))
+        get_app().invalidate()
+
+    def switch(delta: int) -> None:
+        page_index[0] = (page_index[0] + delta) % len(pages)
+        scroll[0] = 0
         get_app().invalidate()
 
     kb = KeyBindings()
@@ -51,9 +66,20 @@ def show(title: str, lines, theme: str = "default") -> None:
     def _(event) -> None:
         move(body_rows())
 
+    if pages:
+        @kb.add("left", eager=True)
+        def _(event) -> None:
+            switch(-1)
+
+        @kb.add("right", eager=True)
+        def _(event) -> None:
+            switch(1)
+
     def text() -> FormattedText:
         size = get_app().output.get_size()
-        rows = report_lines(title, lines, scroll[0], size.columns, size.rows)
+        body = content()
+        scroll[0] = min(scroll[0], max(0, len(body) - body_rows()))
+        rows = report_lines(title, body, scroll[0], size.columns, size.rows, footer_hint=not pages)
         fragments = []
         for index, row in enumerate(rows):
             fragments.extend(row)

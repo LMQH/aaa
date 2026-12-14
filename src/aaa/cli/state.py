@@ -5,7 +5,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from agno.agent import Agent
 from agno.session import AgentSession
@@ -308,6 +308,8 @@ class AppState:
     sandbox: Sandbox = field(default_factory=default_sandbox)
     # 交互报告收集器：非 None 时命令把（文本, 样式）追加到这里而不是打印。
     report_lines: Optional[List] = None
+    # 页内容按可用宽高生成，首项为打开时的选中页。
+    report_pages: Optional[List[Callable[[int, int], list]]] = None
     # 协作模式注册表（已按 (order, id) 排序）与当前协作模式：交互主会话的内存运行态，
     # 非交互固定 default；不写入 sessions.db。
     collaboration_modes: Tuple[CollaborationModeSpec, ...] = ()
