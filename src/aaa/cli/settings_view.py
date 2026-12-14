@@ -42,7 +42,7 @@ GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
     "model": ("model", "context", "images"),
     "memory": ("memory", "knowledge"),
     "tools": ("tools", "delegation"),
-    "boundary": ("cli", "sessions"),
+    "boundary": ("cli", "sessions", "goal"),
     "extensions": ("project", "skills", "extensions", "log"),
 }
 
@@ -88,6 +88,8 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
     "boundary": (
         "cli.confirm_detail",
         "sessions.list_limit",
+        "goal.token_budget",
+        "goal.max_turns",
     ),
     "extensions": (
         "project.enabled",

@@ -1,107 +1,444 @@
-"""goal 模式的三个标签：`<goal_proposal>` 解析与有效性、`<goal_check>` 与 `<goal_close>` 识别。
+"""目标模式：可判定的完成条件、每轮独立判定、预算/轮次/失败护栏与自动续跑。
 
-与 `<proposed_plan>` 共用 `tagged_blocks` 的容错：只在回合正常结束后对助手最终文本
-解析一次。`review_goal_turn` 是回合末的纯判定，副作用（解除目标、打印提示）由调用方执行。
+本模块只做纯逻辑与判定器调用：目标状态由 `sessions.goals` 持久化；
+用户入口 `/goal` 与面板在 `commands/goal.py` 与 `app.py`；回合间续跑在 `controller.py`。
 """
 
+from __future__ import annotations
+
+import json
+import logging
 import re
-from dataclasses import dataclass
-from typing import Optional, Tuple
+from dataclasses import dataclass, replace
+from typing import Callable, Dict, Optional, Tuple
 
-from .plan import tagged_blocks
+from agno.models.message import Message
 
-PROPOSAL_TAG = "goal_proposal"
-CHECK_TAG = "goal_check"
-# `<goal_close>` 须独占一行才生效：正文里顺带提到（如解释流程）不算解除。
-CLOSE_LINE = re.compile(r"(?m)^\s*<goal_close>(?:</goal_close>)?\s*$")
-SECTION_TAGS = ("goal", "deliverables", "acceptance")
-SECTION_LABELS = {"goal": "目标", "deliverables": "交付物", "acceptance": "验收"}
+from ..config.paths import DB_FILE
+from ..model.provider import build_model
+from ..runtime.prompt import goal_guidance
+from ..sessions import goals as goal_store
+from ..sessions.goals import (
+    PAUSE_FAILURE,
+    PAUSE_JUDGE_ERROR,
+    PAUSE_NEEDS_USER,
+    PAUSE_NO_PROGRESS,
+    PAUSE_PLAN,
+    PAUSE_RESTORE,
+    STATUS_ACTIVE,
+    STATUS_COMPLETED,
+    STATUS_PAUSED,
+    STATUS_STOPPED,
+    Goal,
+)
 
+logger = logging.getLogger(__name__)
 
-@dataclass(frozen=True)
-class GoalProposal:
-    """待批准或已批准的三行：目标是背景，交付物是批准对象，验收是完成判据。"""
+VERDICT_MET = "met"
+VERDICT_CONTINUE = "continue"
+VERDICT_NEEDS_USER = "needs_user"
+VERDICTS = (VERDICT_MET, VERDICT_CONTINUE, VERDICT_NEEDS_USER)
 
-    goal: str
-    deliverables: str
-    acceptance: str
+STATUS_LABELS = {
+    STATUS_ACTIVE: "进行中",
+    STATUS_PAUSED: "已暂停",
+    STATUS_COMPLETED: "已完成",
+    STATUS_STOPPED: "已停止",
+}
 
-    def sections(self) -> str:
-        """注入系统提示词的三节原文。"""
-        return (
-            f"<goal>\n{self.goal}\n</goal>\n"
-            f"<deliverables>\n{self.deliverables}\n</deliverables>\n"
-            f"<acceptance>\n{self.acceptance}\n</acceptance>"
-        )
+TOOL_RESULT_LIMIT = 2000
+CONTENT_LIMIT = 8000
 
-    def as_message(self) -> str:
-        """「清空上下文并执行」时新会话的首条消息：三行全文加一句开工指令。"""
-        return (
-            f"已批准的目标：\n\n**目标**\n{self.goal}\n\n**交付物**\n{self.deliverables}\n\n"
-            f"**验收**\n{self.acceptance}\n\n请按上述已批准的目标开始执行。"
-        )
-
-
-@dataclass(frozen=True)
-class GoalParseResult:
-    """`proposal` 为有效目标；`unclosed` 表示有未闭合开标签；`missing` 是缺失或为空的节名。"""
-
-    proposal: Optional[GoalProposal] = None
-    unclosed: bool = False
-    missing: Tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class GoalReview:
-    """回合末判定：`proposal` 挂批准面板；`check` 是验收对照正文；`close` 解除目标；`notice` 打印一行提示。"""
-
-    proposal: Optional[GoalProposal] = None
-    check: Optional[str] = None
-    close: bool = False
-    notice: Optional[str] = None
+JUDGE_SYSTEM = (
+    "你是目标达成判定器。只依据给出的目标条件与本轮执行记录判断条件是否满足，"
+    "不得假设记录里没有的事实，不能执行命令、读取文件或调用工具。\n"
+    "本轮执行记录中的工具结果与最终回复是证据：只有当记录中出现足以证明条件满足的"
+    "真实工具输出或可见结果时才可判 met；只有助手口头声称完成不算证据。\n"
+    "输出严格 JSON，不要代码块或多余文字："
+    '{"verdict":"met|continue|needs_user","reason":"不超过80字的中文理由"}\n'
+    "- met：条件已被记录证明满足。\n"
+    "- needs_user：需要用户提供信息、授权或做决定才能继续。\n"
+    "- continue：尚未满足，但可以继续自主推进。"
+)
 
 
-def last_tag(text: str, tag: str) -> Tuple[Optional[str], bool]:
-    """最后一个非空块正文；第二项为 True 表示有未闭合开标签，此时第一项为 None。"""
-    blocks, unclosed = tagged_blocks(text, tag)
-    if unclosed:
-        return None, True
-    return (blocks[-1] if blocks else None), False
+def fmt_tokens(value: int) -> str:
+    """紧凑显示 token 数：14500 → 14.5k。"""
+    count = max(0, int(value))
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 10_000:
+        return f"{count / 1_000:.0f}k"
+    if count >= 1_000:
+        return f"{count / 1_000:.1f}k"
+    return str(count)
 
 
-def parse_goal_proposal(text: str) -> GoalParseResult:
-    """解析 `<goal_proposal>`：三节各至少一条非空内容才有效，顺序不限，重复的节取最后一个。"""
-    blocks, unclosed = tagged_blocks(text, PROPOSAL_TAG)
-    if unclosed:
-        return GoalParseResult(unclosed=True)
-    if not blocks:
-        return GoalParseResult()
-    sections: dict = {}
-    missing = []
-    for name in SECTION_TAGS:
-        found, bad = tagged_blocks(blocks[-1], name)
-        if bad or not found:
-            missing.append(name)
+def status_label(goal: Goal) -> str:
+    return STATUS_LABELS.get(goal.status, goal.status)
+
+
+def format_status(goal: Goal) -> str:
+    """多行状态摘要：目标、状态、用量/预算、最近判定或停止原因。"""
+    lines = [
+        f"目标：{goal.condition}",
+        f"状态：{status_label(goal)} · token {fmt_tokens(goal.tokens_used)}/{fmt_tokens(goal.token_budget)}"
+        f" · 轮次 {goal.turns}/{goal.max_turns}",
+    ]
+    if goal.status == STATUS_PAUSED:
+        if goal.pause_kind == PAUSE_NEEDS_USER:
+            detail = f"需要你的输入：{goal.last_reason or '等待回复'}"
+        elif goal.pause_kind == PAUSE_NO_PROGRESS:
+            detail = f"连续无进展：{goal.last_reason or '本轮没有工具调用'}"
+        elif goal.pause_kind == PAUSE_JUDGE_ERROR:
+            detail = f"判定失败：{goal.last_reason}"
+        elif goal.pause_kind == PAUSE_FAILURE:
+            detail = f"本轮运行失败：{goal.stop_reason or goal.last_reason}"
+        elif goal.pause_kind == PAUSE_PLAN:
+            detail = "当前处于 plan 模式，离开后自动恢复"
+        elif goal.pause_kind == PAUSE_RESTORE:
+            detail = "切换会话、重启或续接后暂停，需要时选择「继续目标」"
         else:
-            sections[name] = found[-1]
-    if missing:
-        return GoalParseResult(missing=tuple(missing))
-    return GoalParseResult(proposal=GoalProposal(**sections))
+            detail = "由用户暂停"
+        lines.append(f"暂停原因：{detail}")
+    elif goal.status == STATUS_COMPLETED:
+        lines.append(f"达成理由：{goal.last_reason}")
+    elif goal.status == STATUS_STOPPED:
+        lines.append(f"停止原因：{goal.stop_reason}")
+    elif goal.last_reason and goal.last_verdict == VERDICT_CONTINUE:
+        lines.append(f"上次判定：{goal.last_reason}")
+    return "\n".join(lines)
 
 
-def review_goal_turn(content: str, *, in_goal_mode: bool, has_goal: bool) -> GoalReview:
-    """处于 goal 模式或当前会话有已批准的目标时才识别三个标签，其余情况按普通文本。"""
-    if not (in_goal_mode or has_goal):
-        return GoalReview()
-    result = parse_goal_proposal(content)
-    if result.proposal is not None:
-        return GoalReview(proposal=result.proposal)
-    if result.unclosed:
-        return GoalReview(notice="检测到未闭合的 <goal_proposal> 标签，本次不弹出批准面板。")
-    if result.missing:
-        names = "、".join(SECTION_LABELS[name] for name in result.missing)
-        return GoalReview(notice=f"目标三行缺少{names}，未弹出批准面板；补齐后再提。")
-    check, unclosed = last_tag(content, CHECK_TAG)
-    if unclosed:
-        return GoalReview(notice="检测到未闭合的 <goal_check> 标签，未渲染验收对照。")
-    return GoalReview(check=check, close=has_goal and CLOSE_LINE.search(content) is not None)
+def parse_goal_argument(argument: str, settings) -> Tuple[str, Optional[int], Optional[int]]:
+    """解析 `/goal [--budget N] [--turns N] <条件>`；返回 (条件, 预算, 轮次上限)。"""
+    tokens = str(argument or "").split()
+    budget = turns = None
+    rest = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("--budget", "--turns"):
+            if index + 1 >= len(tokens):
+                raise ValueError(f"{token} 缺少数值")
+            raw = tokens[index + 1]
+            try:
+                value = int(raw)
+            except ValueError:
+                raise ValueError(f"{token} 需要正整数：{raw}")
+            if value <= 0:
+                raise ValueError(f"{token} 需要正整数：{raw}")
+            if token == "--budget":
+                if value > 1_000_000_000:
+                    raise ValueError("--budget 不能超过 1000000000")
+                budget = value
+            else:
+                if value > 10_000:
+                    raise ValueError("--turns 不能超过 10000")
+                turns = value
+            index += 2
+            continue
+        rest.append(token)
+        index += 1
+    condition = " ".join(rest).strip()
+    if not condition:
+        raise ValueError("目标条件不能为空；用法：/goal [--budget N] [--turns N] <可判定的完成条件>")
+    limit = int(settings.get("goal.condition_max_chars"))
+    if len(condition) > limit:
+        raise ValueError(f"目标条件最长 {limit} 字，当前 {len(condition)} 字")
+    return condition, budget, turns
+
+
+def goal_kickoff_message(goal: Goal) -> str:
+    """`/goal` 设定后发出的首轮工作指令。"""
+    return (
+        "目标已设定，请开始工作并持续向完成条件推进。\n"
+        f"目标条件：{goal.condition}\n"
+        f"预算：{fmt_tokens(goal.token_budget)} tokens，轮次上限 {goal.max_turns}。\n\n"
+        f"{goal_guidance()}"
+    )
+
+
+def build_continue_prompt(goal: Goal) -> str:
+    """判定未达成且可继续时，下一轮自动续跑的指令。"""
+    return (
+        "自动续跑：目标尚未达成。\n"
+        f"目标条件：{goal.condition}\n"
+        f"上次判定：{goal.last_reason or '未达成'}\n"
+        f"已用 {fmt_tokens(goal.tokens_used)}/{fmt_tokens(goal.token_budget)} tokens，"
+        f"第 {goal.turns}/{goal.max_turns} 轮。\n\n"
+        f"{goal_guidance()}"
+    )
+
+
+def _clip(value, limit: int) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) > limit:
+        return text[:limit] + f"…(已截断，共 {len(text)} 字符)"
+    return text
+
+
+def format_turn_transcript(summary: Dict, user_text: str = "") -> str:
+    """把一轮的用户输入、助手回复与工具轨迹压成判定器可读的记录。"""
+    parts = []
+    if user_text and str(user_text).strip():
+        parts.append(f"用户输入：\n{_clip(str(user_text).strip(), 2000)}")
+    content = str(summary.get("content") or "").strip()
+    parts.append(f"助手最终回复：\n{_clip(content, CONTENT_LIMIT) if content else '（无正文输出）'}")
+    tool_log = summary.get("tool_log") or []
+    if tool_log:
+        lines = []
+        for index, entry in enumerate(tool_log, 1):
+            name = entry.get("tool") or "tool"
+            args = _clip(entry.get("args"), 600)
+            outcome = entry.get("error") or entry.get("result")
+            outcome_text = _clip(outcome, TOOL_RESULT_LIMIT) if outcome else "（无返回）"
+            lines.append(f"{index}. {name} {args}\n   结果：{outcome_text}")
+        parts.append("工具调用记录：\n" + "\n".join(lines))
+    else:
+        parts.append("工具调用记录：（本轮没有调用工具）")
+    return "\n\n".join(parts)
+
+
+def evaluator_messages(goal: Goal, transcript: str) -> list:
+    """独立判定器的消息：系统约束 + 目标条件与本轮记录。"""
+    previous = f"上次判定：{goal.last_reason}\n" if goal.last_reason else ""
+    user = (
+        f"目标条件：{goal.condition}\n\n"
+        f"{previous}"
+        f"本轮执行记录：\n{transcript}"
+    )
+    return [Message(role="system", content=JUDGE_SYSTEM), Message(role="user", content=user)]
+
+
+def parse_verdict(text: str) -> Optional[Tuple[str, str]]:
+    """解析判定器输出；只接受带 verdict/reason 的 JSON 对象。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw).strip()
+    candidates = [raw]
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if match and match.group(0) != raw:
+        candidates.append(match.group(0))
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        verdict = str(data.get("verdict") or "").strip().lower()
+        reason = str(data.get("reason") or "").strip()
+        if verdict in VERDICTS and reason:
+            return verdict, reason[:400]
+    return None
+
+
+def judge_goal(state, goal: Goal, transcript: str) -> Tuple[Optional[str], str]:
+    """调用独立便宜模型判定目标是否达成；失败重试一次，仍失败返回 (None, 原因)。"""
+    settings = state.settings
+    try:
+        target = state.resolved_tiny_target().primary
+        channel, model = state.catalog.require(target.provider, target.model_id)
+        timeout = float(settings.get("goal.judge_timeout"))
+        client = build_model(channel, model, settings, timeout=timeout)
+    except Exception as exc:
+        logger.warning("目标判定器初始化失败：%s", exc)
+        return None, f"判定器模型不可用：{exc}"
+    messages = evaluator_messages(goal, transcript)
+    last_error = ""
+    for attempt in range(2):
+        try:
+            response = client.response(messages)
+            parsed = parse_verdict(getattr(response, "content", response))
+            if parsed is not None:
+                return parsed
+            last_error = "判定器输出不是约定的 JSON"
+            logger.warning("目标判定输出无法解析（第 %d 次）：%r", attempt + 1, getattr(response, "content", response))
+        except Exception as exc:
+            last_error = f"判定器请求失败：{exc}"
+            logger.warning("目标判定请求失败（第 %d 次）：%s", attempt + 1, exc)
+    return None, last_error
+
+
+def turn_tokens(summary: Dict) -> int:
+    """本轮计入预算的 token：输入 + 输出 + 缓存读写合计。"""
+    usage = summary.get("usage")
+    if isinstance(usage, (tuple, list)) and usage:
+        return int(sum(int(item or 0) for item in usage))
+    return int(summary.get("tokens") or 0)
+
+
+@dataclass(frozen=True)
+class GoalOutcome:
+    goal: Goal
+    changed: bool = False
+    notice: Optional[str] = None
+    next_prompt: Optional[str] = None
+
+
+def advance_goal(
+    goal: Goal,
+    summary: Dict,
+    user_text: str = "",
+    *,
+    judge: Callable[[Goal, str], Tuple[Optional[str], str]],
+    settings,
+) -> GoalOutcome:
+    """一轮结束后的纯状态推进：计数、护栏、判定与是否续跑；持久化由调用方负责。"""
+    if goal.status != STATUS_ACTIVE:
+        return GoalOutcome(goal)
+    turns = goal.turns + 1
+    tokens_used = goal.tokens_used + turn_tokens(summary)
+    base = replace(goal, turns=turns, tokens_used=tokens_used)
+
+    def exhausted(current: Goal) -> Optional[GoalOutcome]:
+        if current.tokens_used >= current.token_budget:
+            stopped = replace(
+                current, status=STATUS_STOPPED,
+                stop_reason=f"token 预算耗尽（{fmt_tokens(current.tokens_used)}/{fmt_tokens(current.token_budget)}）",
+            )
+            return GoalOutcome(stopped, True, f"目标已停止：{stopped.stop_reason}")
+        if current.turns >= current.max_turns:
+            stopped = replace(
+                current, status=STATUS_STOPPED,
+                stop_reason=f"达到轮次上限（{current.turns}/{current.max_turns}）",
+            )
+            return GoalOutcome(stopped, True, f"目标已停止：{stopped.stop_reason}")
+        return None
+
+    if summary.get("cancelled") or summary.get("interrupted"):
+        # 用户按 Esc 中断时 CLI 已先把目标落库为暂停，这里不会再看到 active；
+        # 仍是 active 说明是运行中插话或外部取消，保留目标等下一轮继续，本轮不计轮次。
+        spent = replace(goal, tokens_used=tokens_used)
+        stopped = exhausted(spent)
+        if stopped is not None:
+            return stopped
+        return GoalOutcome(spent, spent != goal, None, None)
+
+    failure_text = ""
+    if summary.get("error"):
+        failure_text = str(summary.get("error_type") or summary.get("error_id") or "运行错误")
+    elif not str(summary.get("content") or "").strip() and not summary.get("tool_log"):
+        failure_text = "空响应"
+    if failure_text:
+        failures = goal.failures + 1
+        limit = int(settings.get("goal.max_consecutive_failures"))
+        failed = replace(base, failures=failures)
+        if failures >= limit:
+            stopped = replace(
+                failed, status=STATUS_STOPPED,
+                stop_reason=f"连续运行失败 {failures} 次（最近：{failure_text}）",
+            )
+            return GoalOutcome(stopped, True, f"目标已停止：{stopped.stop_reason}")
+        paused = replace(
+            failed, status=STATUS_PAUSED, pause_kind=PAUSE_FAILURE,
+            stop_reason=f"{failure_text}（连续第 {failures}/{limit} 次）",
+        )
+        stopped = exhausted(paused)
+        if stopped is not None:
+            return stopped
+        return GoalOutcome(paused, True, f"目标已暂停：本轮{failure_text}。打开 /goal 选择「继续目标」可重试。")
+
+    transcript = format_turn_transcript(summary, user_text)
+    try:
+        verdict, reason = judge(base, transcript)
+    except Exception as exc:
+        logger.exception("目标判定异常")
+        verdict, reason = None, f"判定异常：{exc}"
+    if verdict not in VERDICTS:
+        paused = replace(
+            base, status=STATUS_PAUSED, pause_kind=PAUSE_JUDGE_ERROR,
+            last_verdict="", last_reason=str(reason or "判定失败"),
+        )
+        stopped = exhausted(paused)
+        if stopped is not None:
+            return stopped
+        return GoalOutcome(
+            paused, True,
+            f"目标已暂停：判定器不可用（{paused.last_reason}）。打开 /goal 可重试或解除。",
+        )
+    judged = replace(base, failures=0, last_verdict=verdict, last_reason=reason)
+    if verdict == VERDICT_MET:
+        done = replace(judged, status=STATUS_COMPLETED, stop_reason="目标达成")
+        return GoalOutcome(
+            done, True,
+            "目标达成：" + reason
+            + f"（已用 {fmt_tokens(done.tokens_used)}/{fmt_tokens(done.token_budget)} tokens，"
+              f"{done.turns}/{done.max_turns} 轮）",
+        )
+    if verdict == VERDICT_NEEDS_USER:
+        paused = replace(judged, status=STATUS_PAUSED, pause_kind=PAUSE_NEEDS_USER)
+        stopped = exhausted(paused)
+        if stopped is not None:
+            return stopped
+        return GoalOutcome(
+            paused, True,
+            f"目标已暂停，需要你的输入：{reason}。直接回复即可继续，或打开 /goal 管理目标。",
+        )
+
+    tool_log = summary.get("tool_log") or []
+    idle_turns = 0 if tool_log else goal.idle_turns + 1
+    progressed = replace(judged, idle_turns=idle_turns)
+    stopped = exhausted(progressed)
+    if stopped is not None:
+        return stopped
+    no_progress_limit = int(settings.get("goal.no_progress_turns"))
+    if idle_turns >= no_progress_limit:
+        paused = replace(
+            progressed, status=STATUS_PAUSED, pause_kind=PAUSE_NO_PROGRESS,
+        )
+        return GoalOutcome(
+            paused, True,
+            f"目标已暂停：连续 {idle_turns} 轮没有工具调用且未达成。打开 /goal 选择「继续目标」可继续。",
+        )
+    return GoalOutcome(progressed, True, None, build_continue_prompt(progressed))
+
+
+def advance_session_goal(
+    state, session_id: str, summary: Dict, user_text: str = "", *, was_active: bool = False,
+) -> Optional[Dict]:
+    """工作线程内调用：加载会话目标、推进并落库；返回给 UI 线程的结果字典。
+
+    判定器调用期间用户仍可能按 Esc 暂停或切走会话：落库前重新读取当前目标，
+    状态不再是本次的进行中目标时尊重最新状态，只把本轮已消耗的 tokens 并入。
+    """
+    goal = goal_store.load(session_id, DB_FILE)
+    if goal is None:
+        return None
+    if goal.status != STATUS_ACTIVE:
+        if was_active:
+            tokens = turn_tokens(summary)
+            if tokens:
+                updated = replace(goal, tokens_used=goal.tokens_used + tokens)
+                goal_store.save(session_id, updated, DB_FILE)
+                goal = updated
+        return {"goal": goal, "notice": None, "next": None}
+    outcome = advance_goal(
+        goal, summary, user_text,
+        judge=lambda current, transcript: judge_goal(state, current, transcript),
+        settings=state.settings,
+    )
+    if outcome.changed:
+        latest = goal_store.load(session_id, DB_FILE)
+        if latest is None:
+            return None
+        same_goal = latest.condition == goal.condition and latest.created_at == goal.created_at
+        if latest.status != STATUS_ACTIVE or not same_goal:
+            if same_goal and latest.status == STATUS_PAUSED:
+                merged = replace(
+                    latest, tokens_used=outcome.goal.tokens_used, turns=outcome.goal.turns,
+                )
+                if merged != latest:
+                    goal_store.save(session_id, merged, DB_FILE)
+                latest = merged
+            return {"goal": latest, "notice": None, "next": None}
+        goal_store.save(session_id, outcome.goal, DB_FILE)
+    return {
+        "goal": outcome.goal,
+        "notice": outcome.notice,
+        "next": outcome.next_prompt,
+    }

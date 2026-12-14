@@ -438,17 +438,19 @@ def build_model(
     *,
     max_tokens: Optional[int] = None,
     thinking: str = "default",
+    timeout: Optional[float] = None,
 ) -> Model:
     """渠道 + 模型的唯一构造点：协议查表，超时与重试来自配置。
 
     `max_tokens` 显式给出时覆盖模型条目里的声明（容量字典解析出的值）。
     `thinking == "default"` 时严格零注入任何思考参数。
+    `timeout` 显式给出时覆盖 `model.timeout`（目标判定器等短任务用）。
     """
     kwargs: Dict[str, Any] = dict(
         id=model.id,
         base_url=channel.base_url,
         api_key=channel.api_key,
-        timeout=settings.get("model.timeout"),
+        timeout=settings.get("model.timeout") if timeout is None else timeout,
         retries=settings.get("model.retries"),
         delay_between_retries=settings.get("model.retry_delay"),
         exponential_backoff=True,

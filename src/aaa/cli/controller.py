@@ -103,11 +103,10 @@ class Controller:
         # plan_proposal 是当前挂起的四选一面板内容，关闭即清空。
         self.plan_review = None
         self.plan_proposal = None
-        # goal 审查：goal_review 由 REPL 注入（轮末摘要 → GoalReview 或 None）；goal_proposal 是
-        # 当前挂起的批准面板内容，关闭即清空；goal_check 是轮末的非模态验收对照卡片。
-        self.goal_review = None
-        self.goal_proposal = None
-        self.goal_check = None
+        # 目标自动续跑：目标判定未达成时 goal_next 存下一轮的续跑指令；空闲且无排队消息时
+        # 由 goal_start 发起自动轮。任何新轮开始都会清掉上一条待续跑指令。
+        self.goal_next = None
+        self.goal_start = None
 
     def elapsed_seconds(self) -> int:
         """本轮已耗时的整数秒；空闲为 0。"""
@@ -189,7 +188,7 @@ class Controller:
         self.current_activity = None
         self.thinking_tokens = 0
         self.reply_done = False
-        self.goal_check = None
+        self.goal_next = None
         self.handle = handle
         self.session_id = self.state.session_id
         self.phase = "starting"
@@ -247,6 +246,7 @@ class Controller:
                 self.queue.appendleft(held)
         if summary.get("error") or summary.get("cancelled") or summary.get("interrupted") or handle["cancel_requested"]:
             self.queue_paused = True
+            self.goal_next = None
             if self.queue:
                 print(f"{GLYPH['dot']} 队列已暂停；切回所属会话后用 Alt+Up 取回。")
             return
@@ -266,29 +266,17 @@ class Controller:
                 self.state.active_plan_proposal = proposal
                 self.redraw()
                 return
-        if self.goal_review is not None and reviewable:
-            try:
-                review = self.goal_review(summary)
-            except Exception:
-                logger.exception("goal review parsing failed")
-                review = None
-            if review is not None:
-                if review.check:
-                    self.goal_check = review.check
-                    self.redraw()
-                if review.proposal is not None:
-                    self.queue_paused = True
-                    self.goal_check = None
-                    self.goal_proposal = review.proposal
-                    self.state.active_goal_proposal = review.proposal
-                    self.redraw()
-                    return
         if not self.shutdown and not self.queue_paused and self.queue:
             self._dispatch_queue_head()
             self.redraw()
             if self.busy:
                 return
         self._wake_background()
+        if (not self.shutdown and not self.busy and self.goal_next is not None
+                and not self.queue):
+            next_text, self.goal_next = self.goal_next, None
+            if self.goal_start is not None:
+                self.goal_start(next_text)
 
     def _dispatch_queue_head(self) -> bool:
         """派发队首一条排队消息；跨会话或派发失败则暂停队列。"""

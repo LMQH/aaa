@@ -3,7 +3,7 @@
 import logging
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -16,6 +16,7 @@ from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
 from ..config.loader import save_config
 from ..config.paths import (
     CONFIG_FILE,
+    DB_FILE,
     DELEGATIONS_DIR,
     MODEL_CATALOG_CACHE,
     SECRET_FILE,
@@ -69,10 +70,17 @@ from ..runtime.agent import build_agent
 from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
 from ..sandbox import Sandbox, default_sandbox
+from ..sessions import goals as goal_store
+from ..sessions.goals import (
+    PAUSE_PLAN,
+    PAUSE_RESTORE,
+    STATUS_ACTIVE,
+    STATUS_PAUSED,
+    Goal,
+)
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
 from .errors import display_message, identify_exc
-from .goal import GoalProposal
 from .render import sanitize
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
@@ -316,10 +324,10 @@ class AppState:
     collaboration_mode: str = "default"
     # 当前挂起的计划审查提议；只在产出当轮末尾有效，面板关闭即清空。
     active_plan_proposal: Optional[Any] = None
-    # 当前挂起的 goal 批准提议；面板关闭即清空。
-    active_goal_proposal: Optional[GoalProposal] = None
-    # 已批准的目标：按会话各记一份的内存态，不写 sessions.db；当前会话的那一份注入系统提示词。
-    goals: Dict[str, GoalProposal] = field(default_factory=dict)
+    # 当前会话的目标契约（完成条件 + 预算 + 状态）；持久化在 sessions.db 的 aaa_session_goal。
+    goal: Optional[Goal] = None
+    # 是否交互主会话：目标模式只在交互主会话加载与注入。
+    interactive: bool = False
     # 当前生效的主对话解析目标（单次 --model 覆盖时与持久化角色分离，不写盘）。
     active_main_target: Optional[ResolvedTarget] = None
     # `>` 透传的待发记录块：随下一条普通消息进上下文，切换会话即清空。
@@ -460,6 +468,7 @@ class AppState:
             sandbox=sandbox,
             collaboration_modes=tuple(modes),
             active_main_target=main_target,
+            interactive=bool(interactive),
         )
         state.completer.status_provider = state.command_status
         return state
@@ -493,29 +502,48 @@ class AppState:
     def select_session(self, session: AgentSession | None, *, keep_collaboration: bool = False) -> None:
         """新建或续接 Agent 会话；除 `/fork` 显式保留外，协作模式重置回 default。
 
-        已批准的目标按会话各记一份：`/fork` 时随会话走到分叉，原会话自己那一份不动；
-        切换后当前目标变了就重建执行体，让提示词跟上。重建失败时会话切换一并撤回，
-        会话、审批缓存、目标与执行体都保持原样，错误抛给调用方。
+        目标契约随会话持久化：离开会话时进行中的目标转暂停；`/fork` 复制一份暂停目标；
+        切回或续接恢复该会话的目标（进行中一律转暂停，需用户显式继续）。仅当注入系统
+        提示词的目标文本变化时重建执行体。重建失败时会话切换连同目标状态一并撤回。
         """
         session_id = session.session_id if session is not None else new_session_id(self.settings)
         if session_id == self.session_id:
             return
         previous_session = self.session_id
-        previous_goal = self.active_goal
+        previous_goal = self.goal
+        previous_injection = self.active_goal_sections()
         approved_before, context_before = set(self.approved), self.context_tokens
+        if self.interactive:
+            if previous_goal is not None and previous_goal.status == STATUS_ACTIVE:
+                goal_store.pause(previous_session, PAUSE_RESTORE, DB_FILE)
+            if keep_collaboration and previous_goal is not None:
+                goal_store.copy(previous_session, session_id, DB_FILE)
         self.session_id = session_id
         self.approved.clear()
         self.context_tokens = None
-        if keep_collaboration and previous_goal is not None:
-            self.goals[session_id] = previous_goal
+        loaded = goal_store.load(session_id, DB_FILE) if self.interactive else None
+        target_before = loaded
+        if loaded is not None:
+            if loaded.pause_kind == PAUSE_PLAN:
+                # 离开原会话或进程后 plan 周期已结束，不能沿用 plan 暂停语义。
+                loaded = replace(loaded, pause_kind=PAUSE_RESTORE)
+                goal_store.save(session_id, loaded, DB_FILE)
+            if loaded.status == STATUS_ACTIVE:
+                loaded = goal_store.pause(session_id, PAUSE_RESTORE, DB_FILE)
+        self.goal = loaded
         try:
             if not keep_collaboration and self.collaboration_mode != "default":
                 self.set_collaboration_mode("default")
-            elif self.active_goal is not previous_goal:
+            elif self.active_goal_sections() != previous_injection:
                 self.rebuild_runnable()
         except Exception:
-            if keep_collaboration and previous_goal is not None:
-                self.goals.pop(session_id, None)
+            if previous_goal is not None:
+                goal_store.save(previous_session, previous_goal, DB_FILE)
+            if target_before is not None:
+                goal_store.save(session_id, target_before, DB_FILE)
+            elif keep_collaboration:
+                goal_store.delete(session_id, DB_FILE)
+            self.goal = previous_goal
             self.session_id = previous_session
             self.approved.update(approved_before)
             self.context_tokens = context_before
@@ -547,63 +575,124 @@ class AppState:
         return str(instructions).strip()
 
     def set_collaboration_mode(self, mode_id: str) -> None:
-        """切换协作模式：只重建执行体同步提示词，不改权限档、交互偏好与会话 id。
+        """切换协作模式：重建执行体同步提示词；进入 plan 暂停目标自动续跑，离开恢复。
 
-        幂等跳过同值；构造失败时回滚状态并把错误抛给调用方。
+        幂等跳过同值；构造失败时回滚协作模式与目标状态并把错误抛给调用方。
         """
         if self.collaboration_spec(mode_id) is None:
             raise ValueError(f"未知协作模式：{mode_id}")
         if mode_id == self.collaboration_mode:
             return
         previous = self.collaboration_mode
+        previous_goal = self.goal
         self.collaboration_mode = mode_id
         try:
+            goal = self.goal
+            if goal is not None:
+                if mode_id == "plan" and goal.status == STATUS_ACTIVE:
+                    self.goal = replace(goal, status=STATUS_PAUSED, pause_kind=PAUSE_PLAN)
+                elif (previous == "plan" and mode_id != "plan" and goal.status == STATUS_PAUSED
+                      and goal.pause_kind == PAUSE_PLAN):
+                    self.goal = replace(goal, status=STATUS_ACTIVE, pause_kind="")
+            if self.goal is not goal:
+                goal_store.save(self.session_id, self.goal, DB_FILE)
             self.rebuild_runnable()
         except Exception:
+            if previous_goal is not None and self.goal is not previous_goal:
+                goal_store.save(self.session_id, previous_goal, DB_FILE)
+            self.goal = previous_goal
             self.collaboration_mode = previous
             raise
 
-    @property
-    def active_goal(self) -> Optional[GoalProposal]:
-        """当前会话已批准的目标；没有则 None。"""
-        return self.goals.get(self.session_id)
-
     def active_goal_sections(self) -> str:
-        goal = self.active_goal
-        return goal.sections() if goal is not None else ""
+        """当前会话注入系统提示词的目标段；没有或已完成/停止时为空。"""
+        return self.goal.injection() if self.goal is not None else ""
 
-    def approve_goal(self, proposal: GoalProposal) -> None:
-        """批准（或替换）当前会话的目标并让提示词生效；失败时目标保持原样，错误抛给调用方。
-
-        不在 default 时借切回 default 的那次重建生效，不重复重建。
-        """
-        previous = self.goals.get(self.session_id)
-        self.goals[self.session_id] = proposal
-        try:
-            if self.collaboration_mode != "default":
-                self.set_collaboration_mode("default")
-            else:
+    def _apply_goal_state(self, goal: Optional[Goal]) -> None:
+        """更新当前会话目标；仅当注入提示词的内容变化时重建执行体。"""
+        previous = self.goal
+        previous_text = self.active_goal_sections()
+        self.goal = goal
+        if self.active_goal_sections() != previous_text:
+            try:
                 self.rebuild_runnable()
+            except Exception:
+                self.goal = previous
+                raise
+
+    def set_goal(self, condition: str, *, token_budget: Optional[int] = None,
+                 max_turns: Optional[int] = None) -> Goal:
+        """由用户设定（或替换）当前会话目标并开始持久化；注入生效失败则回滚。"""
+        if self.collaboration_mode == "plan":
+            raise ValueError("当前处于 plan 模式，请先切回 default 再设定目标")
+        condition = str(condition or "").strip()
+        budget = int(token_budget if token_budget is not None else self.settings.get("goal.token_budget"))
+        turns = int(max_turns if max_turns is not None else self.settings.get("goal.max_turns"))
+        goal = Goal(condition=condition, token_budget=budget, max_turns=turns)
+        previous = self.goal
+        goal_store.save(self.session_id, goal, DB_FILE)
+        try:
+            self._apply_goal_state(goal)
         except Exception:
             if previous is None:
-                self.goals.pop(self.session_id, None)
+                goal_store.delete(self.session_id, DB_FILE)
             else:
-                self.goals[self.session_id] = previous
+                goal_store.save(self.session_id, previous, DB_FILE)
+            self.goal = previous
             raise
+        return goal
+
+    def pause_goal(self, kind: str = "user") -> Optional[Goal]:
+        """暂停当前进行中的目标；没有或非进行中返回原目标。"""
+        goal = self.goal
+        if goal is None or goal.status != STATUS_ACTIVE:
+            return goal
+        paused = replace(goal, status=STATUS_PAUSED, pause_kind=kind)
+        goal_store.save(self.session_id, paused, DB_FILE)
+        self._apply_goal_state(paused)
+        return paused
+
+    def resume_goal(self) -> Goal:
+        """用户显式继续一个已暂停的目标。"""
+        goal = self.goal
+        if goal is None:
+            raise ValueError("当前会话没有目标")
+        if goal.status == STATUS_ACTIVE:
+            return goal
+        if goal.status != STATUS_PAUSED:
+            raise ValueError("只有已暂停的目标可以继续；请重新设定目标")
+        if self.collaboration_mode == "plan":
+            raise ValueError("当前处于 plan 模式，离开后目标会自动恢复；如需现在继续请先切回 default")
+        if goal.tokens_used >= goal.token_budget:
+            raise ValueError("token 预算已用完；请重新设定目标")
+        if goal.turns >= goal.max_turns:
+            raise ValueError("轮次已用完；请重新设定目标")
+        resumed = replace(
+            goal, status=STATUS_ACTIVE, pause_kind="", stop_reason="", idle_turns=0,
+        )
+        goal_store.save(self.session_id, resumed, DB_FILE)
+        self._apply_goal_state(resumed)
+        return resumed
 
     def clear_goal(self) -> None:
         """解除当前会话的目标并让提示词生效；失败时目标保持原样，错误抛给调用方。"""
-        previous = self.goals.pop(self.session_id, None)
+        previous = self.goal
         if previous is None:
             return
+        goal_store.delete(self.session_id, DB_FILE)
         try:
-            self.rebuild_runnable()
+            self._apply_goal_state(None)
         except Exception:
-            self.goals[self.session_id] = previous
+            goal_store.save(self.session_id, previous, DB_FILE)
+            self.goal = previous
             raise
 
+    def apply_goal(self, goal: Optional[Goal]) -> None:
+        """接收回合结束后已落库的目标新状态（判定/预算/状态变化）。"""
+        self._apply_goal_state(goal)
+
     def cycle_collaboration_mode(self) -> str:
-        """沿注册表 `(order, id)` 顺序循环到下一个已启用模式；仅内置时即 default → plan → goal。"""
+        """沿注册表 `(order, id)` 顺序循环到下一个已启用模式；仅内置时即 default → plan。"""
         ids = [m.id for m in self.collaboration_modes if m.enabled]
         if len(ids) < 2:
             return self.collaboration_mode

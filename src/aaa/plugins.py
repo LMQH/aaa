@@ -130,13 +130,12 @@ def discover_commands(dirs) -> List[CustomCommand]:
 # 命令名与 cli.ui.COMMANDS 保持一致，测试钉住两者。
 BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
-    "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork",
+    "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork", "goal",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
     "session", "new", "restart", "exit", "q",
 })
 RESERVED_MODE_IDS = frozenset({"default", "plan", "goal"})
 PLAN_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "plan-mode.md"
-GOAL_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "goal-mode.md"
 
 
 def _builtin_mode_prompt(path: Path, name: str) -> str:
@@ -149,7 +148,7 @@ def _builtin_mode_prompt(path: Path, name: str) -> str:
 
 
 def builtin_collaboration_modes() -> List[CollaborationModeSpec]:
-    """内置协作模式：default（空提示词）、plan 与 goal（提示词随包文件）。"""
+    """内置协作模式：default（空提示词）与 plan（提示词随包文件）。"""
     return [
         CollaborationModeSpec(
             id="default", name="default", description="默认协作模式", badge="",
@@ -158,11 +157,6 @@ def builtin_collaboration_modes() -> List[CollaborationModeSpec]:
         CollaborationModeSpec(
             id="plan", name="plan", description="规划模式：先调研讨论，产出计划确认后再执行",
             badge="PLAN", order=10, instructions=_builtin_mode_prompt(PLAN_MODE_PROMPT_FILE, "plan"),
-            source="builtin",
-        ),
-        CollaborationModeSpec(
-            id="goal", name="goal", description="目标模式：先给出目标、交付物、验收，批准后再执行",
-            badge="GOAL", order=15, instructions=_builtin_mode_prompt(GOAL_MODE_PROMPT_FILE, "goal"),
             source="builtin",
         ),
     ]

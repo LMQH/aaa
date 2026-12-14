@@ -27,6 +27,7 @@ COMMANDS = [
     ("/model", "切换主对话模型", "/model <模型> [思考档]；fast/default/deep 直切档位表；list/roles 治理"),
     ("/permissions", "查看与切换权限", "写边界与审批偏好，切换即持久化；danger-full-access 需二次确认"),
     ("/default", "切回默认协作模式", "/plan 等协作模式再敲一次可切回"),
+    ("/goal", "目标模式：设置或管理完成条件", "/goal [--budget N] [--turns N] <完成条件>；无参数打开状态面板"),
     ("/todos", "查看会话任务清单", ""),
     ("/export", "导出会话", "导出为 markdown，可跟路径"),
     ("/image", "发送图片给模型", "/image <路径>，终端内预览"),

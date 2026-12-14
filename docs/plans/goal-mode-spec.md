@@ -1,6 +1,6 @@
 # goal 模式实施规格
 
-状态：**已实施（2026-12-14）**。机制浓缩进 `docs/collaboration-mode-design.md` 与相关模块 `DESIGN.md`，本规格留存用于审核与校对。
+状态：**历史规格（2026-12-14 已实施；2026-12-15 由目标模式 v2 重写取代，见 `docs/collaboration-mode-design.md` 第五节）**。本规格留存用于审核与校对，不再描述当前行为。
 
 ## 一、结论（owner 2026-12-14）
 

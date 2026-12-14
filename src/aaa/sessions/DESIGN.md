@@ -15,6 +15,7 @@
 - 会话分叉（`fork.py`）用于回到某一轮之前换个问法：把当前会话整份复制成新会话，在副本里删掉目标轮次及其之后的轮次，原会话不动。Agno 按轮次列表线性回放、没有「当前路径」，所以同一会话内不做树状导航；`/edit` 与 `/redo` 仍是最后一轮的原生分叉与重生成。
 - 分叉只用 Agno 公开接口：`fork_session`、`delete_runs`。副本的 `session_state` 取最后一个保留轮次的快照，不带入之后轮次的状态；副本不继承原会话的压缩记录，从完整历史重新压缩。
 - 分叉会话的 id 由 Agno `fork_session` 生成，是完整 UUID，不经 `new_session_id`；`/session <前缀>` 与 `-r` 的前缀匹配照常适用。
+- 目标契约由 `goals.py` 维护 `aaa_session_goal(session_id PK, condition, status, token_budget, max_turns, tokens_used, turns, failures, idle_turns, last_verdict, last_reason, stop_reason, pause_kind, created_at, updated_at)`，与 Agno 同库、沿用 5 秒锁等待。一个会话至多一条当前目标；`fork` 复制活动/暂停目标为暂停副本，删除会话一并删除该行；加载不自动续跑，进行中目标在切会话或恢复时一律转暂停。
 
 ## 对外接口
 
@@ -26,5 +27,6 @@
 - `ensure_session_name(..., settings)`：首次发言后命名，所有失败静默返回。
 - `fork.user_turns(runnable, session_id)`：已完成且带用户输入的轮次，按轮次顺序。
 - `fork.fork_before(runnable, session_id, run_id, user_id)`：返回新会话 id，新会话只保留 `run_id` 之前的轮次。
+- `goals.load(session_id, db_file)` / `save(session_id, goal, db_file)` / `delete` / `pause` / `copy`：目标契约持久化；`Goal.injection()` 只在进行中或暂停时返回 `<condition>` 段。
 
 

@@ -1,192 +1,346 @@
-"""goal 模式：内置注册、三个标签的解析与识别条件、已批准目标的注入、重建与生命周期。
+"""目标模式：会话级完成条件、持久化、独立判定器、护栏与自动续跑（逻辑层）。
 
-契约见 `docs/plans/goal-mode-spec.md`；批准面板与验收对照卡片的交互闭环在
-`tests/pty_cases.py` 的 goal_case 用真实终端走通。
+真实终端交互闭环在 `tests/pty_cases.py` 的 goal_case；机制见
+`docs/plans/goal-mode-spec.md`（v2 重写后的说明见 docs/collaboration-mode-design.md）。
 """
 
 import contextlib
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from fixtures import FakeModel, text
 
-from aaa import plugins
 from aaa import trust as trust_mod
-from aaa.boundary.policy import APPROVAL_HITL, APPROVAL_NEVER, APPROVAL_ON_REQUEST
+from aaa.cli import goal as goal_mod
 from aaa.cli.goal import (
-    GoalProposal,
-    GoalReview,
-    last_tag,
-    parse_goal_proposal,
-    review_goal_turn,
+    VERDICT_CONTINUE,
+    VERDICT_MET,
+    VERDICT_NEEDS_USER,
+    advance_goal,
+    build_continue_prompt,
+    evaluator_messages,
+    format_status,
+    format_turn_transcript,
+    goal_kickoff_message,
+    parse_goal_argument,
+    parse_verdict,
+    turn_tokens,
 )
-from aaa.cli.run import GOAL_GATE_NOTE, GOAL_GATE_REJECTED
 from aaa.config.settings import Settings
-from aaa.extensions import ExtensionRegistry
-from aaa.extensions.protocol import ExtensionContext
 from aaa.runtime import prompt as prompt_mod
-
-GOAL = GoalProposal(
-    goal="给命令清单加搜索",
-    deliverables="- 改 src/ui.py 的 COMMANDS",
-    acceptance="- 输入 /se 能筛出 /session",
+from aaa.sessions import goals as goal_store
+from aaa.sessions.goals import (
+    PAUSE_FAILURE,
+    PAUSE_JUDGE_ERROR,
+    PAUSE_NEEDS_USER,
+    PAUSE_NO_PROGRESS,
+    PAUSE_PLAN,
+    PAUSE_RESTORE,
+    STATUS_ACTIVE,
+    STATUS_COMPLETED,
+    STATUS_PAUSED,
+    STATUS_STOPPED,
+    Goal,
 )
-OTHER = GoalProposal(goal="补文档", deliverables="- 新增 docs/search.md", acceptance="- 文档里有搜索一节")
 
 
-def _proposal(**overrides) -> str:
-    """按 GOAL 的三行拼一段 `<goal_proposal>`；传入同名关键字可替换或删掉某一节（值为 None）。"""
-    fields = {"goal": GOAL.goal, "deliverables": GOAL.deliverables, "acceptance": GOAL.acceptance}
-    fields.update(overrides)
-    parts = "".join(f"<{name}>\n{body}\n</{name}>\n" for name, body in fields.items() if body is not None)
-    return f"<goal_proposal>\n{parts}</goal_proposal>"
+def make_goal(**overrides) -> Goal:
+    values = dict(
+        condition="pytest 全部通过",
+        token_budget=10_000,
+        max_turns=5,
+        status=STATUS_ACTIVE,
+        tokens_used=0,
+        turns=0,
+        failures=0,
+        idle_turns=0,
+    )
+    values.update(overrides)
+    return Goal(**values)
 
 
-class GoalModeRegistrationTest(unittest.TestCase):
-    """goal 是排在 plan 之后的内置协作模式，id 对文件声明与扩展注册都是保留名。"""
+def summary(content="已运行测试", *, usage=(100, 50, 0, 0), tool_log=None, **extra):
+    data = {"content": content, "usage": usage, "tool_log": tool_log or []}
+    data.update(extra)
+    return data
 
-    def setUp(self) -> None:
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        patcher = mock.patch.object(plugins, "MODES_DIR", self.tmp / "modes")
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
-    def test_builtin_goal_registered_after_plan(self) -> None:
-        modes, warnings = plugins.discover_modes()
-        self.assertEqual([(m.id, m.order, m.badge, m.name) for m in modes[:3]],
-                         [("default", 0, "", "default"), ("plan", 10, "PLAN", "plan"), ("goal", 15, "GOAL", "goal")])
-        self.assertEqual(warnings, [])
-        goal = modes[2]
-        self.assertEqual(goal.source, "builtin")
-        self.assertIn("goal 模式", goal.instructions)
-        self.assertIn("<goal_proposal>", goal.instructions)
-        self.assertIn("目标模式", goal.description)
+def judge_returning(verdict, reason="判定理由"):
+    calls = []
 
-    def test_goal_reserved_for_files_and_extensions(self) -> None:
-        (self.tmp / "modes").mkdir()
-        (self.tmp / "modes" / "goal.md").write_text("冒名顶替", encoding="utf-8")
-        modes, warnings = plugins.discover_modes()
-        self.assertEqual([m.id for m in modes].count("goal"), 1)
-        self.assertTrue(any("goal" in warning and "内置保留名" in warning for warning in warnings))
-        create_plugin_fn, _ = plugins.make_create_tools()
-        self.assertIn("内置保留名", create_plugin_fn.entrypoint("mode", "goal", "正文"))
+    def judge(goal, transcript):
+        calls.append((goal, transcript))
+        return verdict, reason
+
+    judge.calls = calls
+    return judge
+
+
+class GoalStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "sessions.db"
+
+    def test_save_load_pause_delete_roundtrip(self) -> None:
+        goal = make_goal()
+        goal_store.save("s1", goal, self.db)
+        loaded = goal_store.load("s1", self.db)
+        self.assertEqual(loaded.condition, goal.condition)
+        self.assertEqual(loaded.status, STATUS_ACTIVE)
+        paused = goal_store.pause("s1", PAUSE_RESTORE, self.db)
+        self.assertEqual((paused.status, paused.pause_kind), (STATUS_PAUSED, PAUSE_RESTORE))
+        self.assertEqual(goal_store.load("s1", self.db).pause_kind, PAUSE_RESTORE)
+        self.assertIsNone(goal_store.pause("s1", "user", self.db))
+        goal_store.delete("s1", self.db)
+        self.assertIsNone(goal_store.load("s1", self.db))
+        # 库不存在、没有记录时返回 None。
+        self.assertIsNone(goal_store.load("missing", self.db / "nope.db"))
+
+    def test_copy_pauses_and_skips_finished_goals(self) -> None:
+        running = make_goal(status=STATUS_ACTIVE)
+        goal_store.save("source", running, self.db)
+        copied = goal_store.copy("source", "forked", self.db)
+        self.assertEqual(copied.status, STATUS_PAUSED)
+        self.assertEqual(goal_store.load("forked", self.db).condition, running.condition)
+        goal_store.save("done", make_goal(status=STATUS_COMPLETED), self.db)
+        self.assertIsNone(goal_store.copy("done", "done-fork", self.db))
+        self.assertIsNone(goal_store.load("done-fork", self.db))
+
+    def test_goal_validation_and_injection(self) -> None:
         with self.assertRaises(ValueError):
-            ExtensionContext(ExtensionRegistry(), None, "ext").register_collaboration_mode(
-                "goal", instructions="正文")
+            Goal(condition=" ", token_budget=100, max_turns=1)
+        with self.assertRaises(ValueError):
+            Goal(condition="x", token_budget=0, max_turns=1)
+        with self.assertRaises(ValueError):
+            Goal(condition="x", token_budget=100, max_turns=1, status="bogus")
+        self.assertIn("<condition>", make_goal().injection())
+        self.assertIn("pytest 全部通过", make_goal(status=STATUS_PAUSED).injection())
+        self.assertEqual(make_goal(status=STATUS_COMPLETED).injection(), "")
+        self.assertEqual(make_goal(status=STATUS_STOPPED).injection(), "")
 
 
-class ParseGoalTest(unittest.TestCase):
-    """`<goal_proposal>` 的有效性与容错；三节缺一不可。"""
+class ParseGoalArgumentTest(unittest.TestCase):
+    def setUp(self):
+        self.settings = Settings()
 
-    def test_valid_proposal_keeps_three_sections(self) -> None:
-        result = parse_goal_proposal("先看一下现状\n" + _proposal() + "\n以上请批准")
-        self.assertEqual(result, parse_goal_proposal(_proposal()))
-        self.assertEqual(result.proposal, GOAL)
-        self.assertEqual((result.unclosed, result.missing), (False, ()))
+    def test_condition_and_flags(self) -> None:
+        self.assertEqual(parse_goal_argument("让 pytest 全部通过", self.settings),
+                         ("让 pytest 全部通过", None, None))
+        self.assertEqual(parse_goal_argument("--budget 50000 --turns 8 修复登录", self.settings),
+                         ("修复登录", 50000, 8))
 
-    def test_missing_or_empty_section_is_invalid(self) -> None:
-        result = parse_goal_proposal(_proposal(acceptance=None))
-        self.assertIsNone(result.proposal)
-        self.assertEqual(result.missing, ("acceptance",))
-        result = parse_goal_proposal(_proposal(deliverables="  \n "))
-        self.assertEqual(result.missing, ("deliverables",))
-        result = parse_goal_proposal("<goal_proposal>\n目标：随便写写\n</goal_proposal>")
-        self.assertEqual(result.missing, ("goal", "deliverables", "acceptance"))
-
-    def test_section_order_free_and_duplicates_take_last(self) -> None:
-        text_body = ("<goal_proposal>\n<acceptance>\n- 先验收\n</acceptance>\n<goal>\n旧目标</goal>\n"
-                     "<deliverables>\n- 交付\n</deliverables>\n<goal>\n新目标</goal>\n</goal_proposal>")
-        result = parse_goal_proposal(text_body)
-        self.assertEqual(result.missing, ())
-        self.assertEqual(result.proposal, GoalProposal("新目标", "- 交付", "- 先验收"))
-
-    def test_unclosed_empty_multiple_and_case(self) -> None:
-        self.assertTrue(parse_goal_proposal(_proposal() + "\n<goal_proposal>\n没写完").unclosed)
-        unclosed_section = parse_goal_proposal(
-            "<goal_proposal>\n<goal>没闭合\n<deliverables>\n- 交付\n</deliverables>\n"
-            "<acceptance>\n- 验收\n</acceptance>\n</goal_proposal>")
-        self.assertEqual((unclosed_section.unclosed, unclosed_section.missing, unclosed_section.proposal),
-                         (False, ("goal",), None))
-        self.assertEqual(parse_goal_proposal("<goal_proposal>   </goal_proposal>"), parse_goal_proposal("没有标签"))
-        self.assertEqual(parse_goal_proposal(_proposal(goal="旧") + "\n" + _proposal()).proposal, GOAL)
-        self.assertIsNone(parse_goal_proposal(_proposal().replace("goal_proposal", "GOAL_PROPOSAL")).proposal)
-
-    def test_sections_and_fresh_session_message(self) -> None:
-        sections = GOAL.sections()
-        for tag, body in (("goal", GOAL.goal), ("deliverables", GOAL.deliverables), ("acceptance", GOAL.acceptance)):
-            self.assertIn(f"<{tag}>\n{body}\n</{tag}>", sections)
-        message = GOAL.as_message()
-        self.assertTrue(message.startswith("已批准的目标："))
-        for body in (GOAL.goal, GOAL.deliverables, GOAL.acceptance, "请按上述已批准的目标开始执行。"):
-            self.assertIn(body, message)
-
-    def test_last_tag(self) -> None:
-        self.assertEqual(last_tag("<goal_check>第一次</goal_check>\n<goal_check>\n- 第二次\n</goal_check>", "goal_check"),
-                         ("- 第二次", False))
-        self.assertEqual(last_tag("没有块", "goal_check"), (None, False))
-        self.assertEqual(last_tag("<goal_check>\n写了一半", "goal_check"), (None, True))
+    def test_invalid_arguments(self) -> None:
+        for raw in ("", "   ", "--budget 0 条件", "--budget abc 条件", "--turns", "--budget -5 条件"):
+            with self.assertRaises(ValueError):
+                parse_goal_argument(raw, self.settings)
+        with self.assertRaises(ValueError):
+            parse_goal_argument("x" * 600, self.settings)
 
 
-class GoalReviewTest(unittest.TestCase):
-    """回合末识别：处于 goal 模式或当前会话有已批准的目标才认三个标签。"""
+class VerdictParsingTest(unittest.TestCase):
+    def test_parse_valid_variants(self) -> None:
+        self.assertEqual(parse_verdict('{"verdict":"met","reason":"测试通过"}'), ("met", "测试通过"))
+        fenced = '```json\n{"verdict":"continue","reason":"还差一步"}\n```'
+        self.assertEqual(parse_verdict(fenced), ("continue", "还差一步"))
+        wrapped = '结论如下：{"verdict":"needs_user","reason":"需要授权"} 谢谢'
+        self.assertEqual(parse_verdict(wrapped), ("needs_user", "需要授权"))
 
-    def test_tags_ignored_outside_goal_context(self) -> None:
-        content = _proposal() + "\n<goal_check>\n- 做完了\n</goal_check>\n<goal_close>"
-        self.assertEqual(review_goal_turn(content, in_goal_mode=False, has_goal=False), GoalReview())
+    def test_reject_invalid_output(self) -> None:
+        for raw in ("", "met", '{"verdict":"maybe","reason":"x"}', '{"verdict":"met"}',
+                    '{"verdict":"met","reason":""}', "[]"):
+            self.assertIsNone(parse_verdict(raw), raw)
 
-    def test_proposal_in_goal_mode_and_during_execution(self) -> None:
-        self.assertEqual(review_goal_turn(_proposal(), in_goal_mode=True, has_goal=False),
-                         GoalReview(proposal=GOAL))
-        self.assertEqual(review_goal_turn(_proposal(), in_goal_mode=False, has_goal=True),
-                         GoalReview(proposal=GOAL))
+    def test_evaluator_messages_state_evidence_rule(self) -> None:
+        goal = make_goal(last_reason="上轮没跑测试")
+        messages = evaluator_messages(goal, "工具调用记录：1. run_shell_command pytest → 3 passed")
+        self.assertEqual([m.role for m in messages], ["system", "user"])
+        self.assertIn("口头声称完成不算证据", messages[0].content)
+        self.assertIn(goal.condition, messages[1].content)
+        self.assertIn("pytest → 3 passed", messages[1].content)
+        self.assertIn("上轮没跑测试", messages[1].content)
 
-    def test_invalid_proposal_only_notices(self) -> None:
-        review = review_goal_turn(_proposal(acceptance=None), in_goal_mode=True, has_goal=False)
-        self.assertIsNone(review.proposal)
-        self.assertIn("验收", review.notice)
-        review = review_goal_turn(_proposal() + "\n<goal_proposal>\n没写完", in_goal_mode=True, has_goal=False)
-        self.assertIn("未闭合", review.notice)
-        self.assertFalse(review.close)
+    def test_transcript_keeps_tool_results_and_clips(self) -> None:
+        log = [{"tool": "run_shell_command", "args": {"cmd": "pytest"},
+                "result": "x" * 5000, "error": None}]
+        transcript = format_turn_transcript(
+            {"content": "完成", "tool_log": log}, user_text="跑测试")
+        self.assertIn("run_shell_command", transcript)
+        self.assertIn("已截断", transcript)
+        self.assertIn("用户输入", transcript)
+        empty = format_turn_transcript({"content": "", "tool_log": []})
+        self.assertIn("没有调用工具", empty)
 
-    def test_close_requires_approved_goal(self) -> None:
-        self.assertFalse(review_goal_turn("<goal_close>", in_goal_mode=True, has_goal=False).close)
-        self.assertTrue(review_goal_turn("<goal_close>", in_goal_mode=False, has_goal=True).close)
-        self.assertFalse(review_goal_turn("目标已经解除了", in_goal_mode=False, has_goal=True).close)
-        # 须独占一行：正文里顺带提到不算解除。
-        self.assertFalse(review_goal_turn("同意后我会输出 <goal_close>。", in_goal_mode=False, has_goal=True).close)
-        self.assertTrue(review_goal_turn("已解除。\n<goal_close>", in_goal_mode=False, has_goal=True).close)
-        self.assertTrue(review_goal_turn("  <goal_close></goal_close>  ", in_goal_mode=False, has_goal=True).close)
+    def test_turn_tokens_sums_usage_or_falls_back(self) -> None:
+        self.assertEqual(turn_tokens({"usage": (100, 50, 20, 10)}), 180)
+        self.assertEqual(turn_tokens({"tokens": 321}), 321)
+        self.assertEqual(turn_tokens({}), 0)
 
-    def test_check_card_and_close_in_same_turn(self) -> None:
-        content = "做完了\n<goal_check>\n- 输入 /se 能筛出 /session：已验证\n</goal_check>\n<goal_close>"
-        review = review_goal_turn(content, in_goal_mode=False, has_goal=True)
-        self.assertEqual((review.check, review.close), ("- 输入 /se 能筛出 /session：已验证", True))
-        review = review_goal_turn("做完了\n<goal_check>\n- 写了一半", in_goal_mode=False, has_goal=True)
-        self.assertIsNone(review.check)
-        self.assertIn("未闭合", review.notice)
+
+class AdvanceGoalTest(unittest.TestCase):
+    def setUp(self):
+        self.settings = Settings()
+
+    def _advance(self, goal, data, judge, user_text=""):
+        return advance_goal(goal, data, user_text, judge=judge, settings=self.settings)
+
+    def test_met_completes_goal(self) -> None:
+        goal = make_goal(turns=1)
+        judge = judge_returning(VERDICT_MET, "pytest 显示 3 passed")
+        outcome = self._advance(goal, summary(usage=(100, 50, 0, 0)), judge)
+        self.assertEqual(outcome.goal.status, STATUS_COMPLETED)
+        self.assertEqual(outcome.goal.last_verdict, VERDICT_MET)
+        self.assertEqual(outcome.goal.turns, 2)
+        self.assertEqual(outcome.goal.tokens_used, 150)
+        self.assertIsNone(outcome.next_prompt)
+        self.assertIn("目标达成", outcome.notice)
+        self.assertTrue(outcome.changed)
+
+    def test_continue_builds_next_prompt(self) -> None:
+        judge = judge_returning(VERDICT_CONTINUE, "还差一个用例")
+        outcome = self._advance(make_goal(), summary(tool_log=[{"tool": "read_file", "result": "ok"}]), judge)
+        self.assertEqual(outcome.goal.status, STATUS_ACTIVE)
+        self.assertEqual(outcome.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertIn("目标尚未达成", outcome.next_prompt)
+        self.assertIn("pytest 全部通过", outcome.next_prompt)
+        self.assertIn("还差一个用例", outcome.next_prompt)
+        self.assertIsNone(outcome.notice)
+        self.assertEqual(outcome.goal.idle_turns, 0)
+
+    def test_budget_and_turn_guards_stop(self) -> None:
+        judge = judge_returning(VERDICT_CONTINUE, "继续")
+        over_budget = make_goal(token_budget=100, tokens_used=50)
+        outcome = self._advance(over_budget, summary(usage=(60, 0, 0, 0)), judge)
+        self.assertEqual(outcome.goal.status, STATUS_STOPPED)
+        self.assertIn("token 预算耗尽", outcome.goal.stop_reason)
+        self.assertIsNone(outcome.next_prompt)
+
+        last_turn = make_goal(max_turns=1)
+        outcome = self._advance(last_turn, summary(usage=(10, 0, 0, 0)), judge)
+        self.assertEqual(outcome.goal.status, STATUS_STOPPED)
+        self.assertIn("轮次上限", outcome.goal.stop_reason)
+
+    def test_needs_user_pauses_until_user_replies(self) -> None:
+        judge = judge_returning(VERDICT_NEEDS_USER, "需要确认是否删除旧表")
+        outcome = self._advance(make_goal(), summary(), judge)
+        self.assertEqual(outcome.goal.status, STATUS_PAUSED)
+        self.assertEqual(outcome.goal.pause_kind, PAUSE_NEEDS_USER)
+        self.assertIn("需要你的输入", outcome.notice)
+        self.assertIsNone(outcome.next_prompt)
+
+    def test_limits_stop_before_any_pause_outcome(self) -> None:
+        needs_user = judge_returning(VERDICT_NEEDS_USER, "需要确认")
+        over_budget = self._advance(make_goal(token_budget=100, tokens_used=95),
+                                    summary(usage=(10, 0, 0, 0)), needs_user)
+        self.assertEqual(over_budget.goal.status, STATUS_STOPPED)
+        self.assertIn("token 预算耗尽", over_budget.goal.stop_reason)
+        self.assertIsNone(over_budget.next_prompt)
+
+        last_turn = self._advance(make_goal(max_turns=1), summary(), needs_user)
+        self.assertEqual(last_turn.goal.status, STATUS_STOPPED)
+        self.assertIn("轮次上限", last_turn.goal.stop_reason)
+
+        judge_down = self._advance(make_goal(token_budget=100, tokens_used=95),
+                                   summary(usage=(10, 0, 0, 0)), lambda g, t: (None, "超时"))
+        self.assertEqual(judge_down.goal.status, STATUS_STOPPED)
+        self.assertIn("token 预算耗尽", judge_down.goal.stop_reason)
+
+        error = self._advance(make_goal(token_budget=100, tokens_used=95),
+                              summary(usage=(10, 0, 0, 0), error=True), needs_user)
+        self.assertEqual(error.goal.status, STATUS_STOPPED)
+        self.assertIn("token 预算耗尽", error.goal.stop_reason)
+
+    def test_judge_failure_pauses(self) -> None:
+        outcome = self._advance(make_goal(failures=1), summary(), lambda g, t: (None, "判定器请求失败：timeout"))
+        self.assertEqual(outcome.goal.status, STATUS_PAUSED)
+        self.assertEqual(outcome.goal.pause_kind, PAUSE_JUDGE_ERROR)
+        self.assertEqual(outcome.goal.failures, 1)
+        self.assertIn("判定器不可用", outcome.notice)
+        self.assertIsNone(outcome.next_prompt)
+
+    def test_error_and_empty_turn_pause_and_stop_at_limit(self) -> None:
+        judge = judge_returning(VERDICT_CONTINUE)
+        failed = summary(error=True, error_type="RunError")
+        first = self._advance(make_goal(), failed, judge)
+        self.assertEqual((first.goal.status, first.goal.pause_kind), (STATUS_PAUSED, PAUSE_FAILURE))
+        self.assertEqual(first.goal.failures, 1)
+        second = self._advance(replace(first.goal, status=STATUS_ACTIVE), failed, judge)
+        self.assertEqual(second.goal.status, STATUS_STOPPED)
+        self.assertEqual(second.goal.failures, 2)
+        self.assertIn("连续运行失败", second.goal.stop_reason)
+        empty = self._advance(make_goal(), {"content": "", "usage": (1, 0, 0, 0), "tool_log": []}, judge)
+        self.assertEqual(empty.goal.pause_kind, PAUSE_FAILURE)
+        self.assertIn("空响应", empty.goal.stop_reason)
+        # 正常一轮清空失败计数。
+        ok = self._advance(make_goal(failures=1), summary(tool_log=[{"tool": "x"}]), judge)
+        self.assertEqual(ok.goal.failures, 0)
+
+    def test_cancel_keeps_active_for_steering_without_counting_turn(self) -> None:
+        goal = make_goal()
+        outcome = self._advance(goal, {"content": "", "cancelled": True, "usage": (10, 0, 0, 0),
+                                       "tool_log": []}, judge_returning(VERDICT_CONTINUE))
+        self.assertEqual(outcome.goal.status, STATUS_ACTIVE)
+        self.assertEqual(outcome.goal.turns, 0)
+        self.assertEqual(outcome.goal.tokens_used, 10)
+        self.assertEqual(outcome.goal.failures, 0)
+        self.assertIsNone(outcome.next_prompt)
+
+    def test_no_progress_pauses_after_threshold(self) -> None:
+        judge = judge_returning(VERDICT_CONTINUE, "还在想")
+        first = self._advance(make_goal(), summary(content="只有描述"), judge)
+        self.assertEqual(first.goal.status, STATUS_ACTIVE)
+        self.assertEqual(first.goal.idle_turns, 1)
+        second = self._advance(first.goal, summary(content="还是没有工具"), judge)
+        self.assertEqual(second.goal.status, STATUS_PAUSED)
+        self.assertEqual(second.goal.pause_kind, PAUSE_NO_PROGRESS)
+        self.assertIsNone(second.next_prompt)
+        # 有工具调用则清零。
+        progressed = self._advance(first.goal, summary(tool_log=[{"tool": "read_file"}]), judge)
+        self.assertEqual(progressed.goal.idle_turns, 0)
+        self.assertEqual(progressed.goal.status, STATUS_ACTIVE)
+
+    def test_inactive_goal_is_untouched(self) -> None:
+        for status in (STATUS_PAUSED, STATUS_COMPLETED, STATUS_STOPPED):
+            goal = make_goal(status=status)
+            outcome = self._advance(goal, summary(), judge_returning(VERDICT_MET))
+            self.assertIs(outcome.goal, goal)
+            self.assertFalse(outcome.changed)
+
+    def test_notice_and_prompt_helpers(self) -> None:
+        goal = make_goal()
+        self.assertIn("目标条件", goal_kickoff_message(goal))
+        self.assertIn("自动续跑", build_continue_prompt(make_goal(turns=1, last_reason="缺测试")))
+        paused = make_goal(status=STATUS_PAUSED, pause_kind=PAUSE_PLAN)
+        plan_text = format_status(paused)
+        self.assertIn("plan 模式", plan_text)
+        self.assertNotIn("由用户暂停", plan_text)
+        restored = format_status(make_goal(status=STATUS_PAUSED, pause_kind=PAUSE_RESTORE))
+        self.assertIn("切换会话、重启或续接", restored)
+        self.assertNotIn("由用户暂停", restored)
+        completed = make_goal(status=STATUS_COMPLETED, last_reason="做到了")
+        self.assertIn("达成理由", format_status(completed))
 
 
 class GoalPromptTest(unittest.TestCase):
-    """已批准的目标以 `<active_goal>` 块注入，位置在协作模式之后。"""
-
     def setUp(self) -> None:
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(prompt_mod, "SYSTEM_PROMPT_FILE", self.tmp / "SYSTEM.md"))
         self.enterContext(mock.patch.object(prompt_mod, "APPEND_SYSTEM_PROMPT_FILE", self.tmp / "APPEND.md"))
 
-    def test_block_after_collaboration_block(self) -> None:
+    def test_block_after_collaboration_block_with_new_rules(self) -> None:
         result = prompt_mod.instructions_for(
             "read-only", set(), collaboration_mode="plan", collaboration_prompt="先规划",
-            active_goal=GOAL.sections(),
+            active_goal=make_goal().injection(),
         )
         self.assertTrue(result.endswith("</active_goal>"))
         self.assertGreater(result.index("<active_goal>"), result.index("</collaboration_mode>"))
-        self.assertIn(GOAL.deliverables, result)
-        for tag in ("<goal_proposal>", "<goal_check>", "<goal_close>"):
-            self.assertIn(tag, result)
+        self.assertIn("<condition>", result)
+        self.assertIn("独立判定器", result)
+        for old in ("<goal_proposal>", "<goal_check>", "<goal_close>"):
+            self.assertNotIn(old, result)
+        self.assertTrue(prompt_mod.goal_guidance())
 
     def test_no_goal_injects_nothing(self) -> None:
         base = prompt_mod.instructions_for("read-only", set())
@@ -196,7 +350,7 @@ class GoalPromptTest(unittest.TestCase):
 
 
 class GoalStateTest(unittest.TestCase):
-    """AppState 上的批准、替换、解除、会话生命周期与非交互固定态。"""
+    """AppState 上的目标设定、暂停/继续/解除、会话恢复/fork 与非交互固定态。"""
 
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -211,6 +365,8 @@ class GoalStateTest(unittest.TestCase):
             mock.patch("aaa.cli.state.plugins.discover_mcp", return_value=[]),
             mock.patch("aaa.runtime.agent.DATA_DIR", self.root),
             mock.patch("aaa.runtime.agent.DB_FILE", self.root / "sessions.db"),
+            mock.patch("aaa.cli.state.DB_FILE", self.root / "sessions.db"),
+            mock.patch("aaa.cli.goal.DB_FILE", self.root / "sessions.db"),
         ]
         for patcher in patches:
             patcher.start()
@@ -227,200 +383,228 @@ class GoalStateTest(unittest.TestCase):
         self.addCleanup(state.close_memory)
         return state
 
-    def test_approve_injects_and_leaves_goal_mode_with_one_rebuild(self) -> None:
+    def test_set_goal_injects_and_persists(self) -> None:
         state = self._start(interactive=True)
-        state.set_collaboration_mode("goal")
         before = state.runnable
-        tools = sorted(getattr(fn, "name", "") for fn in before.tools)
-        with mock.patch.object(state, "rebuild_runnable", wraps=state.rebuild_runnable) as rebuild:
-            state.approve_goal(GOAL)
-        self.assertEqual(rebuild.call_count, 1)
-        self.assertEqual(state.collaboration_mode, "default")
+        goal = state.set_goal("pytest 全部通过", token_budget=5000, max_turns=4)
+        self.assertEqual((goal.condition, goal.token_budget, goal.max_turns), ("pytest 全部通过", 5000, 4))
         self.assertIsNot(state.runnable, before)
-        self.assertIn(GOAL.deliverables, state.runnable.instructions)
-        self.assertEqual(sorted(getattr(fn, "name", "") for fn in state.runnable.tools), tools)
-        self.assertIn("/goal", dict(state.completer.extra_commands))
+        self.assertIn("<condition>", state.runnable.instructions)
+        self.assertIn("pytest 全部通过", state.runnable.instructions)
+        loaded = goal_store.load(state.session_id, self.root / "sessions.db")
+        self.assertEqual(loaded.condition, "pytest 全部通过")
+        self.assertEqual(loaded.status, STATUS_ACTIVE)
+        # `/goal` 是内置命令，不在协作模式列表里。
+        self.assertNotIn("goal", [m.id for m in state.collaboration_modes])
 
-    def test_replace_and_clear(self) -> None:
+    def test_pause_resume_do_not_rebuild_and_clear_does(self) -> None:
         state = self._start(interactive=True)
-        state.approve_goal(GOAL)
+        state.set_goal("完成目标")
         with mock.patch.object(state, "rebuild_runnable", wraps=state.rebuild_runnable) as rebuild:
-            state.approve_goal(OTHER)
-        self.assertEqual(rebuild.call_count, 1)
-        self.assertEqual(state.active_goal, OTHER)
-        self.assertIn(OTHER.deliverables, state.runnable.instructions)
-        self.assertNotIn(GOAL.deliverables, state.runnable.instructions)
-        state.clear_goal()
-        self.assertIsNone(state.active_goal)
-        self.assertNotIn("<active_goal>", state.runnable.instructions)
-        with mock.patch.object(state, "rebuild_runnable", side_effect=RuntimeError("boom")) as rebuild:
+            state.pause_goal("user")
+            self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, "user"))
+            state.resume_goal()
+            self.assertEqual(state.goal.status, STATUS_ACTIVE)
+            rebuild.assert_not_called()
+        with mock.patch.object(state, "rebuild_runnable", wraps=state.rebuild_runnable) as rebuild:
             state.clear_goal()
-        rebuild.assert_not_called()
+        self.assertEqual(rebuild.call_count, 1)
+        self.assertIsNone(state.goal)
+        self.assertNotIn("<active_goal>", state.runnable.instructions)
+        self.assertIsNone(goal_store.load(state.session_id, self.root / "sessions.db"))
 
-    def test_failed_rebuild_keeps_goal_unchanged(self) -> None:
+    def test_replace_and_rollback_on_rebuild_failure(self) -> None:
         state = self._start(interactive=True)
-        state.set_collaboration_mode("goal")
+        state.set_goal("第一版目标")
         with mock.patch.object(state, "rebuild_runnable", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
-                state.approve_goal(GOAL)
-        self.assertEqual(state.collaboration_mode, "goal")
-        self.assertIsNone(state.active_goal)
-        state.approve_goal(GOAL)
+                state.set_goal("第二版目标")
+        self.assertEqual(state.goal.condition, "第一版目标")
+        loaded = goal_store.load(state.session_id, self.root / "sessions.db")
+        self.assertEqual(loaded.condition, "第一版目标")
+        state.set_goal("第二版目标")
+        self.assertIn("第二版目标", state.runnable.instructions)
         with mock.patch.object(state, "rebuild_runnable", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
-                state.approve_goal(OTHER)
             with self.assertRaises(RuntimeError):
                 state.clear_goal()
-        self.assertEqual(state.active_goal, GOAL)
-        self.assertIn(GOAL.goal, state.runnable.instructions)
+        self.assertIsNotNone(state.goal)
+        self.assertIsNotNone(goal_store.load(state.session_id, self.root / "sessions.db"))
 
-    def test_failed_rebuild_on_session_switch_changes_nothing(self) -> None:
+    def test_session_switch_persists_pause_and_fork_copies(self) -> None:
         state = self._start(interactive=True)
         home = state.session_id
-        state.approve_goal(GOAL)
-        before = state.runnable
-        other = "session-with-other-goal"
-        state.goals[other] = OTHER
-        with mock.patch.object(state, "rebuild_runnable", side_effect=RuntimeError("boom")):
-            for target in (None, SimpleNamespace(session_id=other)):
-                with self.assertRaises(RuntimeError):
-                    state.select_session(target)
-        self.assertEqual(state.session_id, home)
-        self.assertEqual(state.goals, {home: GOAL, other: OTHER})
-        self.assertEqual(state.active_goal, GOAL)
-        self.assertIs(state.runnable, before)
-
-    def test_gate_note_only_in_goal_mode_with_on_request(self) -> None:
-        from aaa.cli.app import _goal_gate
-
-        state = self._start(interactive=True)
-        self.assertIsNone(_goal_gate(state))
-        state.set_collaboration_mode("goal")
-        self.assertTrue(_goal_gate(state))
-        for policy in (APPROVAL_NEVER, APPROVAL_HITL):
-            state.approval = policy
-            self.assertIsNone(_goal_gate(state))
-        state.approval = APPROVAL_ON_REQUEST
-        state.set_collaboration_mode("default")
-        self.assertIsNone(_goal_gate(state))
-
-    def test_mode_switch_keeps_goal(self) -> None:
-        state = self._start(interactive=True)
-        state.approve_goal(GOAL)
-        state.set_collaboration_mode("plan")
-        self.assertIn('<collaboration_mode name="plan">', state.runnable.instructions)
-        self.assertLess(state.runnable.instructions.index("</collaboration_mode>"),
-                        state.runnable.instructions.index("<active_goal>"))
-        self.assertEqual(state.active_goal, GOAL)
-
-    def test_goal_follows_its_session(self) -> None:
-        state = self._start(interactive=True)
-        home = state.session_id
-        state.approve_goal(GOAL)
+        state.set_goal("跨会话目标")
         state.select_session(None)
         self.assertNotEqual(state.session_id, home)
-        self.assertIsNone(state.active_goal)
+        self.assertIsNone(state.goal)
         self.assertNotIn("<active_goal>", state.runnable.instructions)
+        self.assertEqual(goal_store.load(home, self.root / "sessions.db").status, STATUS_PAUSED)
         state.select_session(SimpleNamespace(session_id=home))
-        self.assertEqual(state.active_goal, GOAL)
-        self.assertIn(GOAL.goal, state.runnable.instructions)
-
-    def test_fork_carries_goal_and_original_keeps_its_own(self) -> None:
-        state = self._start(interactive=True)
-        home = state.session_id
-        state.approve_goal(GOAL)
+        self.assertEqual(state.goal.condition, "跨会话目标")
+        self.assertEqual(state.goal.status, STATUS_PAUSED)
+        self.assertIn("跨会话目标", state.runnable.instructions)
         with mock.patch.object(state, "rebuild_runnable", wraps=state.rebuild_runnable) as rebuild:
             state.select_session(None, keep_collaboration=True)
         self.assertNotEqual(state.session_id, home)
-        self.assertEqual((state.active_goal, state.goals[home]), (GOAL, GOAL))
+        self.assertEqual(state.goal.condition, "跨会话目标")
+        self.assertEqual(state.goal.status, STATUS_PAUSED)
+        self.assertEqual(goal_store.load(home, self.root / "sessions.db").condition, "跨会话目标")
         rebuild.assert_not_called()
+
+    def test_restart_restores_active_as_paused(self) -> None:
+        state = self._start(interactive=True)
+        session_id = state.session_id
+        state.set_goal("重启恢复")
+        # 模拟进程崩溃：库里仍是 active。
+        goal_store.save(session_id, state.goal, self.root / "sessions.db")
+        state.close_memory()
+        state.runnable.db.db_engine.dispose()
+        restarted = self._start(interactive=True)
+        restarted.select_session(SimpleNamespace(session_id=session_id))
+        self.assertEqual(restarted.goal.condition, "重启恢复")
+        self.assertEqual(restarted.goal.status, STATUS_PAUSED)
+        self.assertEqual(restarted.goal.pause_kind, PAUSE_RESTORE)
+        self.assertIn("重启恢复", restarted.runnable.instructions)
+
+    def test_plan_mode_pauses_and_resumes_goal(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("规划期间暂停")
+        state.set_collaboration_mode("plan")
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_PLAN))
+        self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").status, STATUS_PAUSED)
+        state.set_collaboration_mode("default")
+        self.assertEqual(state.goal.status, STATUS_ACTIVE)
+        self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").status, STATUS_ACTIVE)
+
+    def test_plan_mode_blocks_setting_and_resuming_goal(self) -> None:
+        state = self._start(interactive=True)
+        state.set_collaboration_mode("plan")
+        with self.assertRaises(ValueError):
+            state.set_goal("plan 里不能设目标")
+        self.assertIsNone(state.goal)
+        self.assertEqual(state.collaboration_mode, "plan")
+        state.set_collaboration_mode("default")
+        state.set_goal("离开 plan 再设")
+        state.set_collaboration_mode("plan")
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_PLAN))
+        with self.assertRaises(ValueError):
+            state.resume_goal()
+        self.assertEqual(state.goal.status, STATUS_PAUSED)
+
+    def test_plan_pause_normalized_after_session_switch(self) -> None:
+        state = self._start(interactive=True)
+        home = state.session_id
+        state.set_goal("plan 暂停跨会话")
+        state.set_collaboration_mode("plan")
+        self.assertEqual(state.goal.pause_kind, PAUSE_PLAN)
+        state.select_session(None)
+        state.select_session(SimpleNamespace(session_id=home))
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_RESTORE))
+        # 再进出 plan 不应把跨会话恢复的目标自动激活。
+        state.set_collaboration_mode("plan")
+        state.set_collaboration_mode("default")
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_RESTORE))
+
+    def test_resume_keeps_failure_streak_and_refuses_exhausted_limits(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("失败计数")
+        failed = replace(state.goal, status=STATUS_PAUSED, pause_kind=PAUSE_FAILURE, failures=1)
+        goal_store.save(state.session_id, failed, self.root / "sessions.db")
+        state.apply_goal(failed)
+        state.resume_goal()
+        self.assertEqual(state.goal.failures, 1)
+        outcome = goal_mod.advance_goal(
+            state.goal, summary(error=True, error_type="Boom"), "",
+            judge=lambda g, t: (VERDICT_CONTINUE, ""), settings=state.settings,
+        )
+        self.assertEqual(outcome.goal.status, STATUS_STOPPED)
+        self.assertIn("连续运行失败", outcome.goal.stop_reason)
+
+        exhausted = replace(state.goal, status=STATUS_PAUSED, tokens_used=10_000, token_budget=10_000)
+        goal_store.save(state.session_id, exhausted, self.root / "sessions.db")
+        state.apply_goal(exhausted)
+        with self.assertRaises(ValueError):
+            state.resume_goal()
+        turn_exhausted = replace(exhausted, tokens_used=0, turns=5, max_turns=5)
+        goal_store.save(state.session_id, turn_exhausted, self.root / "sessions.db")
+        state.apply_goal(turn_exhausted)
+        with self.assertRaises(ValueError):
+            state.resume_goal()
+
+    def test_pause_during_judge_is_not_overwritten_and_tokens_counted(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("判定期间暂停")
+        db = self.root / "sessions.db"
+
+        def judge_pauses_goal(_state, _goal, _transcript):
+            goal_store.pause(state.session_id, "user", db)
+            return VERDICT_MET, "其实达成了"
+
+        with mock.patch.object(goal_mod, "judge_goal", side_effect=judge_pauses_goal):
+            info = goal_mod.advance_session_goal(
+                state, state.session_id, summary(usage=(10, 5, 0, 0)), was_active=True,
+            )
+        self.assertEqual(info["goal"].status, STATUS_PAUSED)
+        self.assertEqual(info["goal"].pause_kind, "user")
+        self.assertIsNone(info["notice"])
+        self.assertIsNone(info["next"])
+        stored = goal_store.load(state.session_id, db)
+        self.assertEqual(stored.status, STATUS_PAUSED)
+        self.assertEqual(stored.tokens_used, 15)
+
+    def test_pause_mid_turn_accounts_tokens(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("Esc 记账")
+        db = self.root / "sessions.db"
+        goal_store.pause(state.session_id, "user", db)
+        info = goal_mod.advance_session_goal(
+            state, state.session_id, summary(usage=(10, 5, 0, 0)), was_active=True,
+        )
+        self.assertEqual(info["goal"].status, STATUS_PAUSED)
+        self.assertIsNone(info["next"])
+        self.assertEqual(goal_store.load(state.session_id, db).tokens_used, 15)
+
+    def test_non_interactive_session_switch_does_not_load_goal(self) -> None:
+        state = self._start(interactive=True)
+        session_id = state.session_id
+        state.set_goal("交互专属")
+        state.close_memory()
+        state.runnable.db.db_engine.dispose()
+        non_interactive = self._start()
+        non_interactive.select_session(SimpleNamespace(session_id=session_id))
+        self.assertIsNone(non_interactive.goal)
+        self.assertNotIn("<active_goal>", non_interactive.runnable.instructions)
+
+    def test_resume_after_user_reply_and_clear(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("等用户回复")
+        paused = replace(state.goal, status=STATUS_PAUSED, pause_kind=PAUSE_NEEDS_USER, last_reason="要确认")
+        goal_store.save(state.session_id, paused, self.root / "sessions.db")
+        state.apply_goal(paused)
+        state.resume_goal()
+        self.assertEqual(state.goal.status, STATUS_ACTIVE)
+        self.assertEqual(state.goal.pause_kind, "")
+        with self.assertRaises(ValueError):
+            state.set_goal("完成")
+            state.apply_goal(replace(state.goal, status=STATUS_COMPLETED))
+            state.resume_goal()
 
     def test_non_interactive_start_has_no_goal(self) -> None:
         state = self._start()
-        self.assertEqual(state.goals, {})
-        self.assertIsNone(state.active_goal)
+        self.assertIsNone(state.goal)
         self.assertNotIn("<active_goal>", state.runnable.instructions)
 
-
-class _GateReq:
-    """审批要求的最小替身：只带工具名与参数，以及确认、拒绝的落点。"""
-
-    def __init__(self, name: str, args: dict) -> None:
-        self.tool_execution = SimpleNamespace(tool_name=name, tool_args=args)
-        self.confirmed = None
-        self.rejected = None
-
-    def confirm(self) -> None:
-        self.confirmed = True
-
-    def reject(self, note: str = "") -> None:
-        self.rejected = note
-
-
-class _GateEmitter:
-    def __init__(self, allow: bool) -> None:
-        self.allow = allow
-        self.asks: list = []
-        self.rejected_events: list = []
-
-    def ask_approval(self, name, args, **kwargs):
-        self.asks.append((name, kwargs.get("description")))
-        return self.allow
-
-    def event(self, kind, **data):
-        if kind == "rejected":
-            self.rejected_events.append(data.get("message"))
-
-
-class GoalGateTest(unittest.TestCase):
-    """授权门：goal 模式下目标获批前，`on-request` 偏好改为逐次询问；`never` 不问、照常运行。"""
-
-    def setUp(self) -> None:
-        self.ws = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (self.ws / "calc.py").write_text("x = 1\n", encoding="utf-8")
-        self.enterContext(contextlib.chdir(self.ws))
-
-    def _approve(self, requirements, emitter, **kwargs) -> None:
-        from aaa.cli.run import approve_requirements
-
-        approve_requirements(requirements, set(), emitter, judge_base=self.ws, judge_mode="workspace-write", **kwargs)
-
-    @staticmethod
-    def _edit() -> "_GateReq":
-        return _GateReq("edit_file", {"path": "calc.py", "old_str": "x = 1", "new_str": "x = 2"})
-
-    def test_without_gate_on_request_runs_silently(self) -> None:
-        req, emitter = self._edit(), _GateEmitter(allow=False)
-        self._approve([req], emitter, approval=APPROVAL_ON_REQUEST)
-        self.assertEqual((emitter.asks, req.confirmed, req.rejected), ([], True, None))
-
-    def test_gate_asks_and_rejection_tells_model_to_propose(self) -> None:
-        req, emitter = self._edit(), _GateEmitter(allow=False)
-        self._approve([req], emitter, approval=APPROVAL_ON_REQUEST, gate_note=GOAL_GATE_NOTE)
-        self.assertEqual(emitter.asks, [("edit_file", f"edit_file：{GOAL_GATE_NOTE}")])
-        self.assertEqual((req.confirmed, req.rejected), (None, GOAL_GATE_REJECTED))
-        self.assertEqual(emitter.rejected_events, [f"edit_file：{GOAL_GATE_REJECTED}"])
-
-    def test_gate_approval_lets_that_single_call_through(self) -> None:
-        req = _GateReq("run_shell_command", {"args": ["python3", "-m", "unittest"]})
-        emitter = _GateEmitter(allow=True)
-        self._approve([req], emitter, approval=APPROVAL_ON_REQUEST, gate_note=GOAL_GATE_NOTE)
-        self.assertEqual(emitter.asks, [("run_shell_command", f"run_shell_command：{GOAL_GATE_NOTE}")])
-        self.assertTrue(req.confirmed)
-
-    def test_gate_covers_delegation_and_skips_read_only_tools(self) -> None:
-        delegated = _GateReq("delegate_task", {"tasks": [{"ref": "w", "input": "改文件"}]})
-        read_only = _GateReq("mcp_fetch", {"url": "https://example.com"})
-        emitter = _GateEmitter(allow=False)
-        self._approve([delegated, read_only], emitter, approval=APPROVAL_ON_REQUEST, gate_note=GOAL_GATE_NOTE,
-                      tool_meta_lookup=lambda name: (True, False) if name == "mcp_fetch" else (None, False))
-        self.assertEqual(emitter.asks, [("delegate_task", GOAL_GATE_NOTE)])
-        self.assertEqual((delegated.rejected, read_only.confirmed), (GOAL_GATE_REJECTED, True))
-
-    def test_never_keeps_running_without_asking(self) -> None:
-        req, emitter = self._edit(), _GateEmitter(allow=True)
-        self._approve([req], emitter, approval=APPROVAL_NEVER)
-        self.assertEqual((emitter.asks, req.confirmed), ([], True))
+    def test_advance_session_goal_saves_verdict(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("测试过关")
+        self.enterContext(mock.patch.object(
+            goal_mod, "judge_goal", return_value=(VERDICT_MET, "输出显示通过")))
+        info = goal_mod.advance_session_goal(state, state.session_id, summary(usage=(10, 5, 0, 0)))
+        self.assertEqual(info["goal"].status, STATUS_COMPLETED)
+        self.assertIn("目标达成", info["notice"])
+        stored = goal_store.load(state.session_id, self.root / "sessions.db")
+        self.assertEqual(stored.status, STATUS_COMPLETED)
+        self.assertEqual(stored.tokens_used, 15)
 
 
 if __name__ == "__main__":

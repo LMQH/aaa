@@ -1,6 +1,6 @@
 # 协作模式与显式技能调用设计
 
-状态：**已实现**（`plan` 闭环 2026-12-06，`goal` 闭环 2026-12-14）。本文件维护协作模式、内置 `plan` 与 `goal` 闭环、内置工程技能与 `$<name>` 显式技能调用的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/collaboration-mode-spec.md` 与 `docs/plans/goal-mode-spec.md`（留存用于审核与校对）。
+状态：**已实现**（`plan` 闭环 2026-12-06；目标模式 v2 2026-12-15 重写，旧 `goal` 协作模式已移除）。本文件维护协作模式、内置 `plan` 与目标模式闭环、内置工程技能与 `$<name>` 显式技能调用的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/collaboration-mode-spec.md`（留存用于审核与校对）。
 
 关联：`docs/architecture.md`、`docs/sandbox-design.md`、`src/aaa/cli/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/extensions/DESIGN.md`、`src/aaa/boundary/DESIGN.md`。
 
@@ -12,13 +12,15 @@
 
 1. **权限约束轴（`SandboxPolicy`）**：`read-only` / `workspace-write`（默认）/ `danger-full-access`，由 `/permissions` 与 `--permission` 控制，是物理文件写底线。
 2. **交互偏好轴（`ApprovalPolicy`）**：`hitl` / `on-request` / `never`，由 `/permissions` 与 `--approval` 控制，决定何时打断用户确认。
-3. **协作模式（`CollaborationMode`）**：内置 `default`、`plan` 与 `goal`，并向用户和扩展开放自定义协作模式（如 `/ask`、`/review`），决定当前对话的工作姿态与协作引导。
+3. **协作模式（`CollaborationMode`）**：内置 `default` 与 `plan`，并向用户和扩展开放自定义协作模式（如 `/ask`、`/review`），决定当前对话的工作姿态与协作引导。
+
+目标模式（`/goal`）不属于这三条轴：它是会话级的完成条件契约（见第五节），与协作模式、权限和审批正交。
 
 硬边界：
 
 - 进入、切换或退出任何协作模式**不改变**当前 `SandboxPolicy` 与 `ApprovalPolicy`。
 - 协作模式**不增删、不隐藏、不禁用**任何内置或外部工具；工具装配与权限判定对协作模式零感知。
-- 规划期「不修改仓库」属于提示词层行为引导，物理防写由用户自行通过 `/permissions` 决定。唯一例外是 goal 模式的授权门（owner 2026-12-14 决定）：目标获批前，审批偏好为 `hitl` 或 `on-request` 时，写文件、跑命令与派子任务逐次询问用户，`never` 下不问、照常运行；它不增删工具、不改权限档，只在既有审批通道里多问一次。
+- 规划期「不修改仓库」属于提示词层行为引导，物理防写由用户自行通过 `/permissions` 决定。
 - 协作模式**仅限交互式主会话（REPL）**；非交互模式（`-p` / `--mode json`）与后台委派子代理固定运行在 `default` 模式。
 
 ### 1.2 输入三符号分工
@@ -39,11 +41,11 @@
 
 每个协作模式由不可变声明 `CollaborationModeSpec` 描述：
 
-- `id`：唯一标识，匹配 `[a-z0-9][a-z0-9_-]*`；内置保留 `default`、`plan`、`goal`。
+- `id`：唯一标识，匹配 `[a-z0-9][a-z0-9_-]*`；内置保留 `default`、`plan`；`goal` 是内置系统命令名，同样不可被模式占用。
 - `name`：可读展示名（缺省取 `id`）。
 - `description`：补全菜单与 `/plugin` 列表中的单行说明。
 - `badge`：状态栏角标短标（`plan` 默认为 `PLAN`，自定义模式缺省取 `id.upper()`）。
-- `order`：整数排序权重，决定 `Shift+Tab` 循环顺序；默认 `default = 0`、`plan = 10`、`goal = 15`、未指定 `order` 的自定义模式取 `100`，同权重按 `id` 字母序排列。
+- `order`：整数排序权重，决定 `Shift+Tab` 循环顺序；默认 `default = 0`、`plan = 10`、未指定 `order` 的自定义模式取 `100`，同权重按 `id` 字母序排列。
 - `instructions`：协作模式提示词文本或按上下文求值的渲染函数（`default` 为空）。
 - `source`：来源标记（`builtin` / `user` / `project` / `extension`）。
 
@@ -90,7 +92,7 @@
 
 ### 3.2 快捷键 `Shift+Tab`
 
-- 空闲时按 `Shift+Tab` 按注册表 `order`（同权按 `id` 字母序）循环切换**全部已注册协作模式**（仅内置时即 `default → plan → goal`；装有自定义模式时按序轮换）。
+- 空闲时按 `Shift+Tab` 按注册表 `order`（同权按 `id` 字母序）循环切换**全部已注册协作模式**（仅内置时即 `default → plan`；装有自定义模式时按序轮换）。
 - 沙箱权限与审批偏好统一由 `/permissions` 切换并写盘，`Shift+Tab` 不再变更权限档。
 - 运行、审批或停止期间按 `Shift+Tab` 或执行协作模式切换命令均拒绝，并提示空闲后重试。
 
@@ -147,27 +149,47 @@
 
 执行跳转若因重建 Agent 失败则保留报错可见，不伪造执行成功。
 
-## 五、内置 `goal` 模式闭环
+## 五、目标模式（`/goal`）闭环
 
-goal 与 plan 并存：plan 负责完整设计，goal 只确认「目标 / 交付物 / 验收」三行，批准交付物清单即开工许可。实施规格见 `docs/plans/goal-mode-spec.md`（留存用于审核与校对）。
+目标模式不是协作模式，而是会话级的完成条件契约：用户设定**可判定的完成条件**，模型持续工作，程序在每轮结束后由独立判定器核对，未达成就自动续跑，直到达成、预算或轮次耗尽、连续失败或需要用户介入。plan 负责「怎么做」，goal 负责「什么时候算完」，两者正交。
 
-### 5.1 识别条件与有效性
+### 5.1 设定与状态
 
-- `<goal_proposal>`、`<goal_check>`、`<goal_close>` 三个标签统一识别：处于 goal 模式，或当前会话有已批准的目标；其余情况按普通文本。与 `<proposed_plan>` 共用 `cli/plan.py` 的 `tagged_blocks` 容错（回合正常结束后解析一次、多块取最后、未闭合只提示、空块忽略、被打断或失败的回合不触发）。
-- `<goal_proposal>` 的 `<goal>`、`<deliverables>`、`<acceptance>` 三节各至少一条非空内容才有效，顺序不限，重复的节取最后一个；缺节或为空不弹面板，只提示缺了什么。交付物清单是批准对象。
-- 授权门：`cli/app.py` 的 `_goal_gate` 在「goal 模式 + `on-request`」时给出授权门说明，经 `stream_run` / `stream_continue` 传到 `approve_requirements`；判定原本放行的写文件、跑命令与派子任务改为先问用户（声明为只读的外部工具除外），审批框里显示「goal 模式尚未批准目标，修改前需要你准许」，拒绝后回填模型「用户拒绝：goal 模式尚未批准目标，不能修改；请先按约定输出 `<goal_proposal>`」。`hitl` 本就逐次询问，`never` 不问。
+- 用户输入 `/goal [--budget N] [--turns N] <可判定的完成条件>` 设定（或替换）当前会话目标并立即发出首轮工作指令；条件非空且不超过 `goal.condition_max_chars`，预算与轮次必须为正整数、不提供无上限档；默认值取 `goal.token_budget` / `goal.max_turns`。
+- `/goal` 无参数打开状态面板（继续目标 / 暂停目标 / 解除目标，随状态提供），并显示条件、状态、已用/预算 token、轮次、暂停或停止原因。
+- 模型没有设定、暂停或解除目标的入口；能力面不增删工具，不改权限、审批与沙箱。
+- 目标按会话持久化在 `sessions.db` 的 `aaa_session_goal` 表（一行一会话），状态 `active` / `paused` / `completed` / `stopped`。切换会话、重启与 `-c`/`-r` 续接时恢复为暂停（`pause_kind=restore`），需用户显式继续；`/fork` 复制一份暂停目标，`/new` 不带，删除会话一并删除。
+- 进行中与暂停的目标以 `<active_goal>` 块（`<condition>` 原文 + `prompts/active-goal.md` 规则）注入交互主会话系统提示词，位于协作模式之后，计入 `/insight` 基础提示词段；只在注入文本变化（出现/消失）时重建执行体。非交互与委派子代理不注入。
+- 进入 `plan` 模式暂停进行中的目标（`pause_kind=plan`），离开 `plan` 时恢复；`plan` 模式下不允许设定新目标或手动继续目标（面板只提供解除），`needs_user` 暂停也不会在 `plan` 中因用户回复自动恢复。用户按 Esc 中断当前轮即暂停目标。状态栏在进行中/暂停时显示 `GOAL` 与剩余预算。
 
-### 5.2 卡片、批准面板与已批准的目标
+### 5.2 判定、自动续跑与护栏
 
-- 卡片：目标一行暗色作背景，交付物清单为主体并标注「批准对象」，验收清单随其后；当前会话已有目标时标注「将替换当前目标」。
-- 批准面板与 plan 的审查面板共用选择状态与键位（挂载保护、优先于排队消息、挂起期间直接输入即关闭）。处于 goal 模式时四项：批准 · 当前会话执行 / 批准 · 清空上下文并执行 / 留在 goal 模式继续修改（`Esc`）/ 退出不执行；执行中重新提出时三项：替换 · 当前会话继续执行 / 替换 · 清空上下文并执行 / 保留当前目标（`Esc`）。重新提出被拒，原目标不变。
-- 已批准的目标按会话各记一份内存态，不写 `sessions.db`：`/fork` 带到新会话，`/new` 的新会话没有，切走再切回恢复，重启与 `-c`/`-r` 续接后没有。它不属于任何协作模式，所有模式下都以 `<active_goal>` 块注入系统提示词（协作模式之后；在 plan 等只规划模式下只作背景、不构成动手许可，这条规则随块注入），注入文本计入 `/insight` 的基础提示词段；批准、替换、解除、切会话使当前目标改变都重建执行体，重建失败则目标保持原样（切会话时重建失败，会话切换一并撤回）。非交互与委派子代理不注入。
-- 角标：处于 goal 模式，或当前会话有已批准的目标时，状态栏显示 `GOAL`；两者同时成立只显示一枚。
+- 每轮正常结束后，用独立判定器（`tiny` 角色、单次隔离模型调用、不带工具）读取目标条件、本轮用户输入、助手最终回复与工具调用记录，输出严格 JSON：`met` / `continue` / `needs_user` 与一句理由；规则要求只承认真实工具输出或可见结果作证据，口头声称完成不算。判定失败先重试一次，仍失败则暂停目标（`pause_kind=judge_error`）。
+- `met`：目标转为 `completed`，停止续跑并显示达成理由与用量；`needs_user`：暂停目标并显示理由，用户直接回复下一条消息即自动恢复；`continue`：护栏通过后由控制器在当前轮空闲、无排队消息且未暂停/退出时自动发起下一轮，指令含条件、上次判定理由与剩余用量（不进入 Agno 执行循环内部）。
+- 护栏（配置键在 `goal.*`）：token 预算（按输入+输出+缓存读写合计，达到后停止）、最大轮次（达到后停止）在 `met` 以外的任何结果（`continue`、`needs_user`、判定失败、运行失败、空响应）里都先于暂停判定生效，已暂停的目标在恢复前也会检查预算与轮次、超限拒绝继续；连续运行失败（错误、空响应计入，首次失败暂停并保留失败次数，连续失败达到 `goal.max_consecutive_failures` 转为停止，正常一轮清零，恢复不重置失败计数）、连续无工具调用且未达成达到 `goal.no_progress_turns` 暂停（`pause_kind=no_progress`）。判定器不可用暂停不猜测。判定期间被 Esc 暂停或目标被清除时尊重最新状态，不覆盖用户操作，只并入本轮已消耗的 token 记账。
+- 判定器超时 `goal.judge_timeout`；判定器调用不在预算内单独记账（仅 agent 轮次用量计入 `tokens_used`）。
 
-### 5.3 验收对照与解除
+### 5.3 与协作模式、plan 的边界
 
-- 模型宣布完成时输出 `<goal_check>`（自由 Markdown，逐条验收项给结论与证据），界面渲染非模态的「验收对照」卡片，不解析逐条状态、不拦截；下一条输入即让位。
-- 用户确认验收无误后，模型输出 `<goal_close>`（须独占一行，正文里顺带提到不算）：清除该会话的目标、重建执行体并显示「目标已解除」。不设专用解除命令。
+- 目标不占协作模式名额、不进 `Shift+Tab` 循环；`goal` 仍为内置保留名，声明式模式与扩展注册不能用它命名。
+- 本机制在 `boundary` / `sandbox` 零改动，不在目标逻辑里增加审批档或工具权限；审批仍由双轴判定负责。
+
+### 5.4 已知限制与复检触发条件
+
+以下边界是有意取舍，暂不预防性修改；出现对应症状时再排查：
+
+| 限制 | 现状 | 触发复检或修复的信号 |
+|---|---|---|
+| 判定器只看当前一轮 | 判定输入只含条件、本轮输入/回复与工具记录 | 前几轮已完成条件、最后一轮仅总结却判 `continue` 空转；或反之误判 `met` |
+| 证据规则靠提示词 | 要求只认真实工具输出，代码不因 `tool_log` 为空拒绝 `met`（纯文字目标本无工具） | 判定器在没有任何工具输出证据时判 `met` |
+| 判定器无总时限 | 最多 2 次尝试，每次含模型自带重试与 `goal.judge_timeout`；最坏数分钟，界面无「判定中」提示 | 用户反馈判定阶段长时间无响应 |
+| 判定器复用 `tiny` 角色 | 走 `tiny` 绑定（默认 fast 表），不消费 fallbacks | primary 不可用导致判定暂停，或判定质量明显不足 |
+| 预算轮后检查 | 单轮可超支；判定器用量不计入 `tokens_used` | 单轮成本明显失控，或用量统计与预算口径需要对账 |
+| 后台唤醒计入轮次 | 后台任务回流触发的轮会推进目标轮次并判定 | 后台任务频繁导致目标轮次提前耗尽 |
+| `/redo`、`/edit` 不推进目标 | 目标只由正常回合与自动续跑推进 | 用户对目标执行轮使用 `/edit` 后状态与预期不符 |
+| 暂停目标无全局列表 | 只显示当前会话状态 | 用户反馈不知道其他会话还留着暂停目标 |
+| 同时间戳替换保护 | 竞态保护按 `condition + created_at` 识别同一目标 | 极低概率同条件同时间戳替换后状态被覆盖（未见复现） |
+
 
 ## 六、内置工程技能与 `$<name>` 显式调用
 
@@ -197,8 +219,9 @@ goal 与 plan 并存：plan 负责完整设计，goal 只确认「目标 / 交�
 | 模块 | 本次职责 |
 |---|---|
 | `config/paths` | 新增 `MODES_DIR = HOME_DIR / "modes"` |
-| `plugins` / `trust` | 新增协作模式发现（内置 `goal` 与用户级 + 项目级 `.aaa/modes/*.md`）、`trust.KINDS` 新增 `modes` 仓库信任门控、frontmatter 解析、冲突告警与 `create_plugin(kind="mode")` |
+| `plugins` / `trust` | 协作模式发现（内置 `default`/`plan` 与用户级 + 项目级 `.aaa/modes/*.md`）、`trust.KINDS` 新增 `modes` 仓库信任门控、frontmatter 解析、冲突告警与 `create_plugin(kind="mode")`；`goal` 保留为内置命令名 |
 | `extensions` | `ExtensionContext.register_collaboration_mode`、注册表合并与 `Event`/`ToolCall`/`RenderInfo` 透传 `collaboration_mode` |
-| `runtime` | `instructions_for` / `system_instructions` / `build_agent` 接入 `<collaboration_mode>` 与 `<active_goal>` 注入；新增 `runtime/prompts/plan-mode.md`、`goal-mode.md` 与 `active-goal.md`；新增三份内置技能与 `create-extension` 引用 |
-| `cli` | `CollaborationMode` 运行态管理与 `set_collaboration_mode`、顶层 `/<id>` 与 `/default` 分派、`Shift+Tab` 改绑、状态栏角标、`cli/plan.py` 的标签扫描核心与 `<proposed_plan>` 解析、`cli/goal.py` 三个标签的解析与回合末判定、已批准目标的会话级内存态、两种审查面板共用的键位、验收对照卡片、授权门（`_goal_gate` 与 `approve_requirements` 的逐次询问）、`$` 显式技能展开与补全 |
-| `boundary` / `sandbox` / `tools` | **零改动**（对协作模式完全无感知） |
+| `runtime` | `instructions_for` / `system_instructions` / `build_agent` 接入 `<collaboration_mode>` 与 `<active_goal>` 注入；`runtime/prompts/plan-mode.md`、`active-goal.md` 与目标起步/续跑指令 `goal-mode.md`；三份内置技能与 `create-extension` 引用 |
+| `cli` | `CollaborationMode` 运行态管理与 `set_collaboration_mode`、顶层 `/<id>` 与 `/default` 分派、`Shift+Tab` 改绑、状态栏角标、`cli/plan.py` 的标签扫描核心与 `<proposed_plan>` 解析；目标模式：`commands/goal.py`（`/goal` 设定与状态面板）、`cli/goal.py`（判定器调用、护栏与续跑指令）、`controller.py` 回合间自动续跑、`sessions/goals.py` 持久化；`$` 显式技能展开与补全 |
+| `sessions` | 新增 `sessions/goals.py`：`aaa_session_goal` 表读写、暂停、复制与删除（与 `sessions.db` 同库） |
+| `boundary` / `sandbox` / `tools` | **零改动**（对协作模式与目标模式完全无感知） |

@@ -540,7 +540,7 @@ class MigrateTest(unittest.TestCase):
         self.assertNotIn("skill-a", skills)
         self.assertIn("cmd-b", commands)
         self.assertNotIn("cmd-a", commands)
-        self.assertEqual(modes, ["default", "plan", "goal", "review"])
+        self.assertEqual(modes, ["default", "plan", "review"])
         self.assertEqual(state.collaboration_mode, "default")
         self.assertIsNot(state.runnable, before)
         system = self._system_prompt()
@@ -554,7 +554,7 @@ class MigrateTest(unittest.TestCase):
         skills, commands, modes = self._found()
         self.assertNotIn("skill-b", skills)
         self.assertIn("cmd-b", commands)
-        self.assertEqual(modes, ["default", "plan", "goal"])
+        self.assertEqual(modes, ["default", "plan"])
 
     def test_moving_inside_the_same_repo_only_rebuilds(self) -> None:
         sub = self.a / "sub"

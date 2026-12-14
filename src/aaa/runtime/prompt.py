@@ -50,6 +50,11 @@ def project_instructions(max_chars: int) -> str:
     return f'<project_instructions source="AGENTS.md">\n{text}\n</project_instructions>'
 
 
+def goal_guidance() -> str:
+    """目标起步与自动续跑共用的一段工作约定（随包提示词）。"""
+    return _builtin("goal-mode.md")
+
+
 def _prune(text: str, tools: Collection[str]) -> str:
     """删掉以不在场的工具名开头的条目。"""
     return "\n".join(
@@ -98,7 +103,7 @@ def instructions_for(
             f"{collaboration_prompt.strip()}\n"
             "</collaboration_mode>"
         )
-    # 已批准的目标放在协作模式之后：它不属于任何模式，切换模式不影响它。
+    # 当前会话目标契约放在协作模式之后：它不属于任何模式，切换模式不影响它。
     if active_goal.strip():
         rules = _builtin("active-goal.md")
         parts.append(f"<active_goal>\n{active_goal.strip()}\n{rules}\n</active_goal>")
