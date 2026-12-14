@@ -261,11 +261,11 @@ class RunTest(unittest.TestCase):
         state.migrate_cwd.side_effect = migrate
         self.enterContext(contextlib.chdir(first))
         _run(state, "> cd ../second")
-        self.assertEqual(Path.cwd(), second)
+        self.assertEqual(Path.cwd().resolve(), second.resolve())
         _run(state, "> cd -")
-        self.assertEqual(Path.cwd(), first)
+        self.assertEqual(Path.cwd().resolve(), first.resolve())
         _run(state, "> cd -")
-        self.assertEqual(Path.cwd(), second)
+        self.assertEqual(Path.cwd().resolve(), second.resolve())
 
     def test_cd_dash_without_a_previous_directory_is_left_to_the_shell(self) -> None:
         state = _state()
@@ -283,7 +283,10 @@ class RunTest(unittest.TestCase):
         missing = "/nonexistent-dir-for-aaa-test"
         output = _run(state, f"> cd {missing}")
         self.assertIn(missing, output)
-        self.assertLess(output.index(missing), output.index("退出码 1"))
+        summary = next(line for line in output.splitlines() if "退出码" in line)
+        self.assertLess(output.index(missing), output.index(summary))
+        # cd 失败的退出码随 shell 而异（bash=1、dash=2），这里只要求非零。
+        self.assertNotEqual(summary.split()[2], "0")
         state.migrate_cwd.assert_not_called()
 
     def test_failed_migration_is_reported_and_not_recorded_as_moved(self) -> None:
@@ -525,15 +528,19 @@ class MigrateTest(unittest.TestCase):
             if message.role == "system"
         )
 
+    def assertSamePath(self, actual, expected) -> None:
+        # Windows 的 cwd 可能返回 8.3 短路径，统一解析后再比较。
+        self.assertEqual(Path(actual).resolve(), Path(expected).resolve())
+
     def test_moving_to_another_repo_rescans_then_rebuilds(self) -> None:
         state = self.state
         state.set_collaboration_mode("ask")
         before = state.runnable
         asked = []
         state.migrate_cwd(str(self.b), ask=lambda kinds, text: asked.append(kinds) or "once")
-        self.assertEqual(Path.cwd(), self.b.resolve())
+        self.assertSamePath(Path.cwd(), self.b)
         self.assertEqual(os.environ.get("PWD"), os.getcwd())
-        self.assertEqual(state.previous_cwd, str(self.a.resolve()))
+        self.assertSamePath(state.previous_cwd, self.a)
         self.assertEqual(asked, [["skills", "modes"]])
         skills, commands, modes = self._found()
         self.assertIn("skill-b", skills)
@@ -563,7 +570,7 @@ class MigrateTest(unittest.TestCase):
         before = self.state.runnable
         self.state.migrate_cwd(str(sub), ask=ask)
         ask.assert_not_called()
-        self.assertEqual(Path.cwd(), sub.resolve())
+        self.assertSamePath(Path.cwd(), sub)
         self.assertIn("cmd-a", self.state.plugin_commands)
         self.assertIsNot(self.state.runnable, before)
         self.assertIn("约定 a", self._system_prompt())
@@ -580,7 +587,7 @@ class MigrateTest(unittest.TestCase):
         with mock.patch.object(state, "rebuild_runnable", side_effect=broken):
             with self.assertRaises(RuntimeError):
                 state.migrate_cwd(str(self.b), ask=lambda kinds, text: "once")
-        self.assertEqual(Path.cwd(), self.a.resolve())
+        self.assertSamePath(Path.cwd(), self.a)
         self.assertEqual(os.environ.get("PWD"), pwd_before)
         self.assertIs(state.runnable, agent_before)
         self.assertIsNone(state.previous_cwd)
@@ -593,7 +600,7 @@ class MigrateTest(unittest.TestCase):
         with self.assertRaises(OSError):
             self.state.migrate_cwd(str(self.root / "missing"), ask=ask)
         ask.assert_not_called()
-        self.assertEqual(Path.cwd(), self.a.resolve())
+        self.assertSamePath(Path.cwd(), self.a)
 
     def test_selecting_another_session_drops_pending_outputs(self) -> None:
         self.state.shell_outputs.append("<shell_output>\n</shell_output>")
