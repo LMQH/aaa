@@ -37,16 +37,29 @@ def _tempdir(prefix: str) -> Path:
 atexit.register(lambda: [shutil.rmtree(path, ignore_errors=True) for path in _TEMP_DIRS])
 
 
+def _own_terminal() -> None:
+    """子进程侧：把已经接到标准输入上的伪终端设为自己的控制终端。"""
+    import fcntl
+    import termios
+
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
 class PtyRepl:
     """把 REPL 放进伪终端，按文本等待与发送按键。"""
 
-    def __init__(self, home: Path, work: Path, *, bootstrap: str | None = None) -> None:
+    def __init__(self, home: Path, work: Path, *, bootstrap: str | None = None,
+                 controlling: bool = False) -> None:
         env = os.environ.copy()
         env.pop("ALL_PROXY", None)
         env.pop("all_proxy", None)
         env["HOME"] = str(home)
         env["PYTHONPATH"] = os.pathsep.join((str(SRC), str(ROOT / "tests")))
         self.master, slave = pty.openpty()
+        options = {}
+        if controlling:
+            # 让伪终端成为子进程的控制终端：按键产生的信号才会发给子进程，与真实终端一致。
+            options = {"start_new_session": True, "preexec_fn": _own_terminal}
         self.proc = subprocess.Popen(
             [PYTHON, "-c", bootstrap] if bootstrap else [PYTHON, "-m", "aaa"],
             cwd=str(work),
@@ -55,6 +68,7 @@ class PtyRepl:
             stdout=slave,
             stderr=slave,
             close_fds=True,
+            **options,
         )
         os.close(slave)
         self.buffer = ""
@@ -1164,3 +1178,201 @@ Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
         )
     finally:
         repl2.close()
+
+
+def passthrough_case(record) -> None:
+    """P2.17：`>` 透传。流式输出、退出码、输出进下一条消息且不被展开、`> cd` 迁移、权限面绕过、
+    运行中与审批待决时拒绝、Ctrl-C 杀进程组、启动参数不直达透传。"""
+    import subprocess
+
+    name = "P2.17 `>` 透传（PTY）"
+    home, work = _home(), _tempdir("aaa-ws-")
+    (work / "sub").mkdir()
+    (work / "AGENTS.md").write_text("根目录约定", encoding="utf-8")
+    (work / "sub" / "AGENTS.md").write_text("子目录约定", encoding="utf-8")
+    bypass = work / "sub" / "bypass.txt"
+    approved, approved_alt, approved_split = (work / "approved.txt", work / "approved-alt.txt",
+                                              work / "approved-split.txt")
+    positional = work / "positional.txt"
+    secret = home / ".aaa" / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    state_file = work / "model-state.json"
+    release, started = work / "release", work / "slow-started"
+    bootstrap = f"""
+import json, time
+from pathlib import Path
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from fixtures import FakeModel, text, tool_call
+
+class Model(FakeModel):
+    def __init__(self):
+        super().__init__([])
+        self.fired = set()
+
+    def _reply(self, kwargs):
+        user = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        system = "\\n".join(str(m.content) for m in kwargs["messages"] if m.role == "system")
+        Path({str(state_file)!r}).write_text(
+            json.dumps({{"user": user, "system": system}}, ensure_ascii=False), encoding="utf-8")
+        return text("model-done")
+
+    def invoke(self, **kwargs):
+        user = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
+        # 每个触发词只发一次写文件的工具调用：批准后模型的下一次回复是纯文本。
+        writes = {{"write-now": {str(approved)!r}, "write-now-alt": {str(approved_alt)!r},
+                  "write-now-split": {str(approved_split)!r}}}
+        if user in writes and user not in self.fired:
+            self.fired.add(user)
+            return tool_call("write_file", {{"path": writes[user], "content": user}})
+        if user == "slow-turn":
+            # 运行中拒绝的用例：卡住这一轮，直到测试放行。
+            Path({str(started)!r}).touch()
+            deadline = time.monotonic() + 30
+            while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+        return self._reply(kwargs)
+
+Catalog.build = lambda *args, **kwargs: Model()
+Catalog.title_model = lambda *args, **kwargs: FakeModel([text("title")])
+"""
+
+    def model_state() -> dict:
+        return json.loads(state_file.read_text(encoding="utf-8"))
+
+    # read-only 加 hitl：任何写入都要审批。透传不受其约束，审批待决时也拦得住透传。
+    repl = PtyRepl(
+        home, work,
+        bootstrap=bootstrap + "\nmain(['--permission', 'read-only', '--approval', 'hitl'])\n",
+        controlling=True,
+    )
+
+    def settle() -> None:
+        """等输入框回到空闲态：右下角的空闲提示在下一次重绘时出现。"""
+        repl.buffer = ""
+        assert repl.wait_for("⇧Tab 切换协作模式", 8), repl.buffer[-1600:]
+
+    def refuse_while_approving(trigger: str, draft_keys: str, target: Path, *, split: bool = False) -> None:
+        """审批待决时提交 `>` 草稿：只提示、不拒绝审批；清掉草稿后仍能批准。
+
+        `split` 为真时把 Alt+Enter 的两个键分两次写入、中间隔一会儿，模拟网络或终端抖动。
+        """
+        settle()
+        repl.send(f"{trigger}\r")
+        assert repl.wait_for("审批待处理", 10), repl.buffer[-1600:]
+        time.sleep(0.6)  # 审批挂载后有 500 ms 防误触窗口。
+        repl.buffer = ""
+        repl.send(f"> echo must-not-run{draft_keys[:1] if split else draft_keys}")
+        if split:
+            time.sleep(0.6)  # 越过 prompt_toolkit 0.5s 逃逸超时，让 0.2s 延迟拒绝窗口真正起作用。
+            repl.send(draft_keys[1:])
+        assert repl.wait_for("运行中不能执行透传", 8), repl.buffer[-1600:]
+        assert "已拒绝" not in repl.buffer, "提交透传把待决审批拒掉了\n" + repl.buffer[-1600:]
+        repl.send("\x03")  # 清掉留在输入框里的草稿
+        time.sleep(0.6)
+        repl.buffer = ""
+        repl.send("\r")
+        assert repl.wait_for("model-done", 10), repl.buffer[-1600:]
+        assert target.read_text(encoding="utf-8") == trigger, f"审批没有留在待决状态：{target.name}"
+
+    try:
+        assert repl.wait_for("❯", 15), repl.buffer[-1200:]
+        repl.buffer = ""
+        repl.send("> printf 'PASSTHROUGH-%s\\n' ok\r")
+        assert repl.wait_for("PASSTHROUGH-ok", 8), repl.buffer[-1600:]
+        settle()
+        repl.send("> sh -c 'exit 3'\r")
+        assert repl.wait_for("退出码 3", 8), repl.buffer[-1600:]
+
+        # 输出随下一条普通消息进上下文，输出里的技能名与文件不被展开；此时项目约定还是根目录的。
+        settle()
+        repl.send("> printf 'CTX-%s \\044code-review \\100AGENTS.md\\n' marker\r")
+        assert repl.wait_for("CTX-marker", 8), repl.buffer[-1600:]
+        settle()
+        repl.send("hello-model\r")
+        assert repl.wait_for("model-done", 8), repl.buffer[-1600:]
+        first = model_state()
+        assert "根目录约定" in first["system"], first["system"][-800:]
+        assert "<shell_output>" in first["user"] and "$code-review @AGENTS.md" in first["user"], first["user"][-800:]
+        assert "<skill name=" not in first["user"] and "<file path=" not in first["user"], first["user"][-800:]
+
+        # 裸 cd：会话目录迁移，后续命令在新目录执行，项目约定随重建切换。
+        settle()
+        repl.send("> cd sub\r")
+        assert repl.wait_for("会话已切换到", 8), repl.buffer[-1600:]
+        settle()
+        repl.send("> pwd | tr a-z A-Z\r")
+        assert repl.wait_for("/SUB", 8), repl.buffer[-1600:]
+        settle()
+        repl.send("after-move\r")
+        assert repl.wait_for("model-done", 8), repl.buffer[-1600:]
+        moved = model_state()
+        assert "子目录约定" in moved["system"], moved["system"][-800:]
+        assert "根目录约定" not in moved["system"], moved["system"][-800:]
+
+        # 模型运行中拒绝透传，模型轮不被打断。触发词前面不能留着待发的透传记录，否则会拼进这条消息。
+        settle()
+        repl.send("slow-turn\r")
+        deadline = time.time() + 8
+        while not started.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert started.exists(), "模型轮没有启动\n" + repl.buffer[-1600:]
+        repl.buffer = ""
+        repl.send("> echo must-not-run\r")
+        assert repl.wait_for("运行中不能执行透传", 8), repl.buffer[-1600:]
+        release.touch()
+        assert repl.wait_for("model-done", 15), repl.buffer[-1600:]
+        assert model_state()["user"] == "slow-turn", model_state()["user"][-400:]
+
+        # 审批待决时提交透传：回车、Alt+Enter、分两次到达的 Alt+Enter 都只提示，不拒绝审批。
+        refuse_while_approving("write-now", "\r", approved)
+        refuse_while_approving("write-now-alt", "\x1b\r", approved_alt)
+        refuse_while_approving("write-now-split", "\x1b\r", approved_split, split=True)
+
+        # 透传不经权限面：read-only 加 hitl 下直接写入，不弹审批。没有输出的命令靠摘要行判断做完。
+        settle()
+        repl.buffer = ""
+        repl.send(f"> touch {bypass}\r")
+        assert repl.wait_for("退出码 0", 8), repl.buffer[-1600:]
+        assert bypass.is_file(), "read-only 档下透传没有写成功"
+        assert "审批待处理" not in repl.buffer, "透传触发了审批"
+
+        # Ctrl-C 停掉整组子进程，aaa 不退出。锚点用命令输出而非敲入的原文，确保处理器已在运行。
+        settle()
+        repl.send("> sh -c 'echo BE-GUN | tr -d -; sleep 31.4159'\r")
+        assert repl.wait_for("BEGUN", 8), repl.buffer[-1600:]
+        repl.buffer = repl.buffer.partition("BEGUN")[2]
+        repl.send("\x03")
+        assert repl.wait_for("已取消", 8), repl.buffer[-1600:]
+        time.sleep(0.3)
+        leftover = subprocess.run(["pgrep", "-f", "sleep 31.4159"], capture_output=True)
+        assert leftover.returncode != 0, "被取消的命令仍有进程存活"
+        settle()
+        repl.send("> printf 'STILL-%s\\n' alive\r")
+        assert repl.wait_for("STILL-alive", 8), repl.buffer[-1600:]
+    except AssertionError as exc:
+        record(name, "FAIL", str(exc))
+        return
+    finally:
+        repl.close()
+
+    # 启动参数里的消息不是从输入框敲的：`>` 开头按普通消息发给模型，不进透传。
+    startup = f"> touch {positional}"
+    repl = PtyRepl(home, work, bootstrap=bootstrap + f"\nmain([{startup!r}])\n", controlling=True)
+    try:
+        assert repl.wait_for("model-done", 15), repl.buffer[-1600:]
+        assert not positional.exists(), "启动参数以 `>` 开头被当成透传执行了"
+        assert model_state()["user"] == startup, model_state()["user"][-400:]
+    except AssertionError as exc:
+        record(name, "FAIL", str(exc))
+        return
+    finally:
+        repl.close()
+    record(name, "PASS", "流式输出、退出码、输出进上下文且不被展开、cd 迁移、权限面绕过、运行中与审批待决拒绝、Ctrl-C 杀组、启动参数不直达")

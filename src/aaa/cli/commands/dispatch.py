@@ -1,4 +1,4 @@
-"""斜杠命令分派：把 `/x` 路由到各命令族；路由本身保持薄。"""
+"""命令分派：把 `/x` 路由到各命令族，行首 `>` 透传给用户 shell；路由本身保持薄。"""
 
 from ...config.loader import SECRET_FILE
 from ..state import AppState, PartialConfigSaveError
@@ -10,6 +10,7 @@ from .insight import _insight_command
 from .knowledge import _knowledge_command
 from .memory import _memory_command
 from .model import _model_command
+from .passthrough import run as run_passthrough
 from .permissions import _permissions_command
 from .session import _session_command, _session_menu
 from .settings import _config_command
@@ -19,7 +20,10 @@ from .usage import _usage_command
 
 
 def handle_command(state: AppState, text: str) -> bool:
-    """处理斜杠命令；返回 True 表示已处理，False 表示这行交给模型。"""
+    """处理斜杠命令与行首 `>` 透传；返回 True 表示已处理，False 表示这行交给模型。"""
+    if text.startswith(">"):
+        run_passthrough(state, text)
+        return True
     if text == "/insight":
         _insight_command(state)
         return True

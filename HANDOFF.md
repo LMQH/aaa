@@ -107,6 +107,7 @@
 - **协作模式与 `$` 调用**：协作模式是交互主会话的内存运行态，与权限轴、交互偏好轴、工具面正交；切换重建执行体同步 `<collaboration_mode>` 提示词、不改会话 id。`/<id>` toggle、带正文直发，`/default` 回默认，`Shift+Tab` 按 `(order, id)` 循环，运行中拒绝。`/new`、`/session`、重启、`-c`/`-r` 回 `default`，`/fork` 保留；非交互与委派子代理固定 `default`。`plan` 轮末解析 `<proposed_plan>` 弹四选一面板（优先于排队消息，关闭即失效），不自动写用户仓库。`$<技能名>` 只扫用户原始输入，命中技能把 SKILL.md 正文注入当轮消息尾部，未命中静默保留；机制见 `docs/collaboration-mode-design.md` 与 `docs/extending/collaboration-modes.md`。
 - **goal 模式与已批准的目标**：goal 是排在 plan 之后的内置协作模式，只确认「目标 / 交付物 / 验收」三行；批准后目标按会话记在内存并以 `<active_goal>` 注入，与协作模式无关，任何变化都重建执行体，失败则保持原样；`/fork` 带走、`/new` 没有、重启即失；三个标签只在 goal 模式或有已批准目标时识别，`<goal_close>` 须独占一行。机制见 `docs/collaboration-mode-design.md` 第五节。
 - **启动动画**：`cli/animations/*.py` 与 `~/.aaa/animations/*.py` 同名覆盖；模块导出 `ANIMATION`（函数即 `frames(ctx)`），宿主 `cli/banner.py` 负责调度与降级；`ui.banner_animation` 切换，下次启动生效。
+- **`>` 透传**：交互输入去首尾空白后以半角 `>` 开头即进用户 shell（`$SHELL -c`，Windows 沿用 PowerShell），绕过模型、工具与权限面；输出剥掉终端控制序列与控制字符后流式打印，尾部受 `cli.passthrough_output_max_chars` 截断并以 `<shell_output>` 块随下一条普通消息进上下文（块内不参与 `@`/`$` 展开，闭合标签改写防提前闭合）。裸 `> cd` 成功后由同一个 shell 回报目录并迁会话（`cd -` 由会话记下的 `previous_cwd` 解析），重扫项目级声明式扩展（技能与协作模式走一次合并信任询问），重建执行体；失败回滚。运行、审批或停止中提交一律拒绝，不排队不打断；非交互不拦截。规格见 `docs/plans/passthrough-spec.md`。
 
 ## 待定 / 阻塞
 
@@ -170,6 +171,24 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### `>` 透传命令（2026-12-14）
+
+- 日期与环境：2026-12-14，macOS arm64，项目 `.venv`（Python 3.13，Agno 3.1.12）；离线假模型与真实带控制终端 PTY；全量回归中 Agno telemetry 有对外 POST（套件既有行为），未调用模型渠道。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check src/aaa/cli/commands/passthrough.py src/aaa/cli/commands/dispatch.py src/aaa/cli/app.py src/aaa/cli/state.py src/aaa/boundary/dangerous_command.py tests/test_passthrough.py tests/pty_cases.py`
+  2. `PYTHONPATH=src:tests TZ=UTC LC_ALL=C LANG=C .venv/bin/python -W error::ResourceWarning -m unittest test_passthrough`
+  3. 受影响的既有测试（`test_cli_settings` 等 13 个模块）与 `./tests/run.sh`
+  4. `PYTHONPATH=src:tests .venv/bin/python -c "import pty_cases; pty_cases.passthrough_case(print)"`
+  5. 独立 QA（`PassthroughQaFinal`）、独立安全复审（`PassthroughSecurityFinal`）、独立代码复审（`PassthroughReviewFinal`），覆盖受验版本 `main` @ `c5e586a` + 12 文件指纹 `ac498df4292ae3e0c0da9ff18c68ac73154c12e37b4a612560c84ce484893027`；复审后仅调整两条测试与一条文档行，无生产代码改动，随后复跑 ruff、44 项单测与 PTY P2.17
+- 预期依据：`docs/plans/passthrough-spec.md` 第六节验证清单。
+- 结果：
+  - 受验文件 ruff 0 告警（全仓 `tests/test_units.py` 有 1 处他人改动带来的导入排序告警，未动）。
+  - `test_passthrough` 44 项 OK；受影响既有测试 422 项 OK；`./tests/run.sh` 968 项 OK（skipped=1）。
+  - PTY P2.17（read-only + hitl，含 0.6 秒间隔的分次 Alt+Enter、Ctrl-C 杀整组、权限面绕过、cd 迁移）PASS。
+  - 独立 QA 通过（无阻塞，八条增量全过，回归数字一致）；独立安全复审 N1–N5 全部关闭（无阻塞）；独立代码复审提出的 Linux dash 文案断言、PTY 分次间隔与 `--trust-repo` 文档措辞已处理并复跑通过。
+- 证据位置：`tests/test_passthrough.py`、`tests/pty_cases.py`（`passthrough_case` / P2.17）、`docs/plans/passthrough-spec.md`、`src/aaa/cli/DESIGN.md`、`docs/commands.md`。
+- 未覆盖风险：Windows 真机与 PowerShell 路径、Ubuntu dash 实机运行（依赖 CI）、全屏交互程序与读键盘命令；其余已知边界见 `docs/plans/passthrough-spec.md` 第二节。
 
 ### goal 模式（2026-12-14）
 

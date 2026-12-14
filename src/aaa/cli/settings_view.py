@@ -225,6 +225,7 @@ SHORT_LABELS: Dict[str, str] = {
     "delegation.wait_max_ms": "等待上限",
     "delegation.summary_max_chars": "委派摘要上限",
     "cli.confirm_detail": "委派详情确认",
+    "cli.passthrough_output_max_chars": "透传输出上限",
     "sessions.list_limit": "会话列表条数",
     "sessions.id_length": "会话 ID 长度",
     "sessions.title_length": "会话标题上限",

@@ -240,16 +240,21 @@ def ensure(
     interactive: bool,
     always: bool = False,
     ask: Optional[Ask] = None,
+    kinds: Optional[Sequence[str]] = None,
 ) -> Set[str]:
-    """解析本仓库可信的代码类；交互时对全部待决类别合并询问一次。"""
+    """解析本仓库可信的代码类；交互时对待决类别合并询问一次。
+
+    `kinds` 限定本次处理的类别（默认全部）：只有这些类别的待决项会被询问，返回值也只含它们。
+    """
     if project is None:
         return set()
-    pending = pending_kinds(project)
+    considered = set(KINDS) if kinds is None else set(kinds)
+    pending = [kind for kind in pending_kinds(project) if kind in considered]
     if pending and always:
         approve(project, pending, policy="always")
         pending = []
     if not pending:
-        return trusted_kinds(project)
+        return trusted_kinds(project) & considered
     if not interactive:
         skipped = [KIND_LABELS[kind] for kind in pending]
         print(
@@ -257,7 +262,7 @@ def ensure(
             "用 --trust-repo 或交互模式确认后才会加载。",
             file=sys.stderr,
         )
-        return trusted_kinds(project)
+        return trusted_kinds(project) & considered
     choice = (ask or _ask)(pending, summary(project, pending))
     if choice == "always":
         approve(project, pending, policy="always")
@@ -265,7 +270,7 @@ def ensure(
         approve(project, pending, policy="once")
     else:
         deny(project, pending)
-    return trusted_kinds(project)
+    return trusted_kinds(project) & considered
 
 
 def trusted_project_dir(settings, kind: str) -> Optional[Path]:

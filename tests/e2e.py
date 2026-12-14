@@ -542,6 +542,10 @@ def main() -> int:
                 print("--- P2.16 goal 模式闭环（PTY）")
                 from pty_cases import goal_case
                 goal_case(record)
+            if not selected or "P2.17" in selected:
+                print("--- P2.17 `>` 透传（PTY）")
+                from pty_cases import passthrough_case
+                passthrough_case(record)
 
         failed = [r for r in RESULTS if r[1] == "FAIL"]
         print("\n=== 汇总 ===")

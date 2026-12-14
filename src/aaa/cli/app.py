@@ -79,6 +79,7 @@ from .commands import (
     show_knowledge_status,
     show_memory_status,
 )
+from .commands.passthrough import attach_outputs, neutralize_tag
 from .controller import Controller
 from .errors import display_message, identify_exc
 from .git_status import read_status
@@ -150,6 +151,7 @@ def _parse_cli_model_arg(catalog, raw: str):
 
 def apply_options(state: AppState, options: Options) -> None:
     """把启动参数落到状态上：模型（单次进程覆盖不写盘）、权限模式、续接的会话。"""
+    state.trust_repo = bool(options.trust_repo)
     from ..model.governance import CHAT_TABLES, ModelTargetUnavailableError
 
     changed = False
@@ -281,11 +283,11 @@ INPUT_COMMAND_TOKEN = re.compile(r"^/([a-z][a-z0-9_-]*)")
 
 
 class InputTokenLexer(Lexer):
-    """输入行 token 着色（A 版配色）：$技能 accent、@文件 暖黄、行首命令 accent。
+    """输入行 token 着色（A 版配色）：$技能 accent、@文件 暖黄、行首透传 `>` 暖警。
 
     匹配正则与展开逻辑（SKILL_MENTION_TOKEN / AT_FILE_TOKEN）同源；$技能仅在命中
-    已启用技能时着色，与「未命中静默保留」语义一致。技能名集合构造时缓存一次
-    （插件与技能面重启生效），打字扫描只做集合查询。
+    已启用技能时着色，与「未命中静默保留」语义一致。技能名集合构造时缓存一次，
+    打字扫描只做集合查询；补全器被整体替换时经 `follow` 同步（会话目录迁移会换一批项目技能）。
     """
 
     def __init__(self, completer) -> None:
@@ -295,6 +297,11 @@ class InputTokenLexer(Lexer):
         except Exception:
             self._skill_names = set()
         self._command_names = {name for name, *_ in COMMANDS}
+
+    def follow(self, completer) -> None:
+        """补全器被整体替换后同步技能名集合：会话目录迁移会换一批项目技能。"""
+        if completer is not self._completer:
+            self.__init__(completer)
 
     def lex_document(self, document):
         text = document.text
@@ -315,6 +322,9 @@ class InputTokenLexer(Lexer):
             else:
                 spans[line].append((col, col + length, cls, ""))
 
+        lead = re.match(r"\s*>", text)
+        if lead:
+            mark(lead.end() - 1, 1, "class:input.shell")
         for match in SKILL_MENTION_TOKEN.finditer(text):
             if match.group(1) in self._skill_names:
                 mark(match.start(), len(match.group(0)), "class:input.skill", "✦")
@@ -360,17 +370,37 @@ def collect_skill_blocks(text: str, skills) -> List[str]:
         if not body:
             continue
         seen.add(name)
-        blocks.append(f'<skill name="{name}">\n{body}\n</skill>')
+        blocks.append(f'<skill name="{name}">\n{neutralize_tag(body, "skill")}\n</skill>')
     return blocks
 
 
+# 消息里已经带着的附件、技能与透传记录块：再次经过展开时原样保留，块内不扫描。
+_EMBEDDED_BLOCK = re.compile(r"<(file|skill|shell_output)\b[^>]*>.*?</\1>", re.DOTALL)
+
+
 def expand_user_message(text: str, skills=None) -> tuple[str, Optional[List], List[str]]:
-    """发送前消息展开：`@文件` 附件与 `$技能` 正文都只扫描用户原始输入，统一拼到消息尾部。"""
-    skill_blocks = collect_skill_blocks(text, skills)
-    text, images, notices = expand_at_files(text)
+    """发送前消息展开：`@文件` 附件与 `$技能` 正文都只扫描用户原始输入，统一拼到消息尾部。
+
+    消息里已经带着的 `<file>`、`<skill>`、`<shell_output>` 块（上一次展开或 `>` 透传留下的）
+    不参与扫描：打断后重发的消息会带着上一轮的全文再经过这里一次，块内的 `@`、`$` 不能被再展开。
+    块在扫描期间换成带一次性记号的占位符，不会与用户原文撞车。
+    """
+    kept: List[str] = []
+    token = os.urandom(8).hex()
+    slot = re.compile(f"\ue000{token}(\\d+)\ue001")
+
+    def hold(match: "re.Match[str]") -> str:
+        kept.append(match.group(0))
+        return f"\ue000{token}{len(kept) - 1}\ue001"
+
+    masked = _EMBEDDED_BLOCK.sub(hold, text)
+    skill_blocks = collect_skill_blocks(masked, skills)
+    masked, images, notices = expand_at_files(masked)
+    if kept:
+        masked = slot.sub(lambda match: kept[int(match.group(1))], masked)
     if skill_blocks:
-        text = text.rstrip() + "\n\n" + "\n\n".join(skill_blocks)
-    return text, images, notices
+        masked = masked.rstrip() + "\n\n" + "\n\n".join(skill_blocks)
+    return masked, images, notices
 
 
 def expand_at_files(text: str) -> tuple[str, Optional[List], List[str]]:
@@ -408,7 +438,7 @@ def expand_at_files(text: str) -> tuple[str, Optional[List], List[str]]:
         if len(content) > AT_FILE_CHAR_CAP:
             size = path.stat().st_size
             content = content[:AT_FILE_CHAR_CAP] + f"\n…（已截断，完整文件 {size} 字节，可用 read 工具读取）"
-        blocks.append(f'<file path="{path}">\n{content}\n</file>')
+        blocks.append(f'<file path="{path}">\n{neutralize_tag(content, "file")}\n</file>')
         return token
 
     text = AT_FILE_TOKEN.sub(replace, text)
@@ -539,6 +569,29 @@ class ApprovalSelection:
         return now >= self.armed_until
 
 
+class _DeferredReject:
+    """审批待决时 Esc 的延迟拒绝。
+
+    Alt+Enter 以 Esc 加 Enter 两个键到达，而审批期间的 Esc 一到就触发。草稿是 `>` 透传时，
+    先把拒绝推迟一小段：随后的 Enter 到来就撤销它，只提示；没有后续按键就照常拒绝。
+    推迟的时间要盖得住两个键分两次读取到达（网络或终端抖动），又不能让单独的 Esc 显得迟钝。
+    """
+
+    DELAY = 0.2
+
+    def __init__(self) -> None:
+        self.handle = None
+
+    def schedule(self, controller) -> None:
+        self.cancel()
+        self.handle = asyncio.get_running_loop().call_later(self.DELAY, controller.answer, False)
+
+    def cancel(self) -> None:
+        if self.handle is not None:
+            self.handle.cancel()
+            self.handle = None
+
+
 def enter_action(buffer: Buffer, data: Optional[str], commands: Optional[set] = None) -> None:
     """Shift+Enter 只换行；补全只有经 ↑↓ 选中过才接受，命令名随后提交。"""
     if is_shift_enter(data):
@@ -558,17 +611,24 @@ def enter_action(buffer: Buffer, data: Optional[str], commands: Optional[set] = 
 
 
 def approval_enter(buffer: Buffer, data: Optional[str], ready: bool, selected: bool, answer) -> None:
-    """审批待决时的 Enter：Shift+Enter 只换行；草稿非空先拒绝并发送这条消息。"""
+    """审批待决时的 Enter：Shift+Enter 只换行；草稿非空先拒绝并发送这条消息。
+
+    `>` 草稿例外：透传在审批待决时不能执行，而走「拒绝并发送」会先放掉这次审批，
+    所以只提示，审批与草稿都原样保留。
+    """
     if is_shift_enter(data):
         buffer.insert_text("\n")
         return
-    if buffer.text.strip():
+    draft = buffer.text.strip()
+    if draft.startswith(">"):
+        print(f"{GLYPH['dot']} 运行中不能执行透传，请空闲后重试。")
+        return
+    if draft:
         answer(False)
         buffer.validate_and_handle()
         return
     if ready:
         answer(selected)
-
 
 def last_completed_run_id(runnable, session_id):
     page = 1
@@ -793,10 +853,11 @@ def _run_application(
 
     # 当前会话状态，只由交互循环更新。
     hud: Dict = {"cost": None, "items": [], "git": None, "usage": (0, 0, 0, 0)}
-    cwd = os.getcwd()
-    home = str(Path.home())
-    if cwd == home or cwd.startswith(home + os.sep):
-        cwd = "~" + cwd[len(home):]
+    def display_cwd() -> str:
+        """状态条里的当前目录；会话目录可经 `> cd` 迁移，每次渲染现取。"""
+        cwd = os.getcwd()
+        home = str(Path.home())
+        return "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + os.sep) else cwd
 
     def status_line(width: int) -> FormattedText:
         channel, model = state.selection()
@@ -815,7 +876,7 @@ def _run_application(
             width,
             logo=str(settings.get("ui.logo") or "α"),
             model=model_text,
-            cwd=ellipsize(cwd, int(settings.get("ui.toolbar_width"))),
+            cwd=ellipsize(display_cwd(), int(settings.get("ui.toolbar_width"))),
             git=hud["git"],
             usage=hud["usage"] if settings.get("ui.token_counters") else None,
             tokens=state.context_tokens,
@@ -895,6 +956,7 @@ def _run_application(
             return controller is not None and controller.approval is not None
 
         approval_filter = Condition(approval_active)
+        deferred_reject = _DeferredReject()
 
         # 计划审查面板：复用审批面板的选择状态（含 500ms 防误触挂载保护）。
         PLAN_CHOICES = ("执行当前会话", "清空上下文并执行", "留在 Plan 模式继续规划", "退出 Plan 模式但不执行")
@@ -985,8 +1047,11 @@ def _run_application(
         @kb.add("enter", filter=approval_filter, eager=True)
         def _(event) -> None:
             sync_approval()
-            approval = controller.approval if controller is not None else None
             data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
+            if not is_shift_enter(data):
+                # Alt+Enter 的后半：前面那下 Esc 没有拒绝审批。Shift+Enter 只是换行，不算。
+                deferred_reject.cancel()
+            approval = controller.approval if controller is not None else None
             approval_enter(
                 event.current_buffer,
                 data,
@@ -1001,6 +1066,10 @@ def _run_application(
             if tool_details.expanded:
                 tool_details.toggle()
                 event.app.invalidate()
+                return
+            if event.current_buffer.text.lstrip().startswith(">"):
+                # 草稿是透传时 Alt+Enter 也是 Esc 加 Enter：Esc 这一下先不拒绝，给随后的 Enter 撤销的机会。
+                deferred_reject.schedule(controller)
                 return
             controller.answer(False)
 
@@ -1896,6 +1965,7 @@ def _run_application(
         def send_user_message(text: str, images: Optional[List] = None) -> None:
             """按普通用户消息通道发送：发送前做 `@文件` 与 `$技能` 展开。"""
             text, at_images, at_notices = expand_user_message(text, getattr(state, "plugin_skills", None))
+            text = attach_outputs(state, text)
             for notice in at_notices:
                 print(f"{GLYPH['dot']} {notice}")
             start_turn(text, images or at_images)
@@ -1961,6 +2031,8 @@ def _run_application(
                     handle_command(state, text)
                 elif name == "default" or name in mode_ids:
                     print(f"{GLYPH['dot']} 运行中不能切换协作模式，请空闲后重试。")
+                elif text.startswith(">"):
+                    print(f"{GLYPH['dot']} 运行中不能执行透传，请空闲后重试。")
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
                     if name and not from_queue and name in state.plugin_commands:
                         note_used(name)
@@ -1991,6 +2063,7 @@ def _run_application(
             handled = run_report(text) if is_report(text) else handle_command(state, text)
             if handled:
                 session.completer = state.completer
+                session.lexer.follow(state.completer)
                 return
             if name == "default":
                 dispatch_mode_command("default", text)
@@ -2267,7 +2340,8 @@ def _run_application(
         turn_ran = False
         try:
             while not controller.shutdown:
-                if pending is not None:
+                from_startup = pending is not None
+                if from_startup:
                     text, pending = pending, None
                     # 补显行与输入带同底色：用户消息行在转录里保持通栏色带形态。
                     band = token_ansi("band_bg", theme_state["current"], bg=True) \
@@ -2294,7 +2368,11 @@ def _run_application(
                 before_owner = state.delegation_owner
                 before_session = state.session_id
                 try:
-                    dispatch(text)
+                    if from_startup and text.lstrip().startswith(">"):
+                        # 启动参数里的消息不是从输入框敲的：`>` 开头按普通消息发给模型，不进透传。
+                        send_user_message(text)
+                    else:
+                        dispatch(text)
                 except Exception as exc:
                     logger.exception("command dispatch failed")
                     print(f"{GLYPH['fail']} 命令失败：{exc}")

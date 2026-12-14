@@ -1,6 +1,7 @@
 """REPL 的可变状态。每个事实只有一个写入点。"""
 
 import logging
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -229,6 +230,38 @@ def _open_knowledge(settings: Settings, catalog: Optional[Catalog] = None):
     return host
 
 
+# 会话目录迁移时随新仓库重扫的信任类别：只有声明式扩展会重扫，其余类别既不询问也不加载。
+_MIGRATED_KINDS = ("skills", "modes")
+
+
+def _declarative_extensions(discovery, project, trusted, registry):
+    """声明式扩展的最终形态：文件模板命令与协作模式，并入编程式扩展注册的命令与模式。
+
+    命令里文件模板优先、不覆盖已有命令；协作模式按「内置 + 用户级 + 已信任项目级文件声明优先，
+    编程式注册补位」合并后以 `(order, id)` 排序。启动与 `> cd` 迁移后的重扫共用这一处。
+    """
+    commands = dict(discovery.commands)
+    for spec in registry.commands:
+        home = next((entry.path for entry in discovery.python if entry.name == spec.owner), None)
+        commands.setdefault(spec.name, plugins.CustomCommand(
+            spec.name, home or Path("."), spec.template, "extension",
+        ))
+    modes, warnings = plugins.discover_modes(project, trusted=trusted)
+    seen: set = set()
+    for owner, spec in registry.modes:
+        if spec.id in seen:
+            warnings.append(f"协作模式 {spec.id} 重复注册，先到先得（扩展 {owner}）")
+            continue
+        seen.add(spec.id)
+        if any(mode.id == spec.id for mode in modes):
+            continue
+        modes.append(spec)
+    modes.sort(key=lambda mode: (mode.order, mode.id))
+    for warning in warnings:
+        logging.getLogger(__name__).warning("%s", warning)
+    return commands, modes, warnings
+
+
 class PartialConfigSaveError(RuntimeError):
     """双文件配置保存时第二步写盘失败且第一步回滚也失败。"""
 
@@ -287,6 +320,12 @@ class AppState:
     goals: Dict[str, GoalProposal] = field(default_factory=dict)
     # 当前生效的主对话解析目标（单次 --model 覆盖时与持久化角色分离，不写盘）。
     active_main_target: Optional[ResolvedTarget] = None
+    # `>` 透传的待发记录块：随下一条普通消息进上下文，切换会话即清空。
+    shell_outputs: List[str] = field(default_factory=list)
+    # 启动参数 `--trust-repo`：迁移会话目录时，新项目待决的信任类别直接按「始终信任」批准。
+    trust_repo: bool = False
+    # 上一次迁移前的目录；透传用它解析 `> cd -`（每条命令都是新起的 shell，没有自己的上一目录）。
+    previous_cwd: Optional[str] = None
 
     @classmethod
     def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset(),
@@ -317,33 +356,13 @@ class AppState:
         project = plugins.project_dirs() if bool(settings.get("project.enabled")) else None
         user_skill_dirs = plugins.resolve_user_skill_dirs(settings, default_dirs=SKILLS_DIRS)
         discovery = plugins.discover_extensions(project, trusted=trusted, skills_user_dirs=user_skill_dirs)
-        commands = discovery.commands
         skills, skill_sources = discovery.skills, discovery.skill_sources
         skill_packs = discovery.skill_packs
         extensions = discovery.mcp
         registry = ExtensionRegistry()
         load_extensions(discovery.python, registry, settings)
         set_default_registry(registry)
-        # 编程式扩展注册的命令并入同一名字空间；文件模板优先，不覆盖已有命令。
-        for spec in registry.commands:
-            home = next((e.path for e in discovery.python if e.name == spec.owner), None)
-            commands.setdefault(spec.name, plugins.CustomCommand(
-                spec.name, home or Path("."), spec.template, "extension",
-            ))
-        # 协作模式：内置 + 用户级 + 已信任项目级文件声明优先，编程式注册补位。
-        modes, mode_warnings = plugins.discover_modes(project, trusted=trusted)
-        seen_extension_modes: set = set()
-        for owner, spec in registry.modes:
-            if spec.id in seen_extension_modes:
-                mode_warnings.append(f"协作模式 {spec.id} 重复注册，先到先得（扩展 {owner}）")
-                continue
-            seen_extension_modes.add(spec.id)
-            if any(m.id == spec.id for m in modes):
-                continue
-            modes.append(spec)
-        modes.sort(key=lambda m: (m.order, m.id))
-        for warning in mode_warnings:
-            logging.getLogger(__name__).warning("%s", warning)
+        commands, modes, mode_warnings = _declarative_extensions(discovery, project, trusted, registry)
         source_labels = _SOURCE_LABELS
         # 成功加载的数量只进 startup_lines；这里留失败与告警明细。
         project_note = ""
@@ -499,6 +518,7 @@ class AppState:
             self.approved.update(approved_before)
             self.context_tokens = context_before
             raise
+        self.shell_outputs.clear()
         if self.background_delegation is not None:
             self.background_delegation.cancel_owner(
                 (str(self.settings.get("memory.user_id")), previous_session))
@@ -806,6 +826,62 @@ class AppState:
         )
         self._refresh_completer()
         self.context_tokens = None
+
+    def reload_project_extensions(self, *, ask=None) -> None:
+        """按当前目录重扫项目级声明式扩展（命令、技能、协作模式），替换上一次的发现结果。
+
+        进入未信任仓库时只对技能与协作模式两类合并询问一次，拒绝即不加载。MCP、Python
+        扩展、记忆引擎与动画不参与：它们保持启动时的装配，重启生效。
+        """
+        project = plugins.project_dirs() if bool(self.settings.get("project.enabled")) else None
+        trusted = trust.ensure(
+            project, interactive=True, always=self.trust_repo, ask=ask, kinds=_MIGRATED_KINDS,
+        )
+        discovery = plugins.discover_extensions(
+            project, trusted=trusted,
+            skills_user_dirs=plugins.resolve_user_skill_dirs(self.settings, default_dirs=SKILLS_DIRS),
+        )
+        commands, modes, _ = _declarative_extensions(discovery, project, trusted, self.extension_registry)
+        self.plugin_commands = commands
+        self.plugin_skills = discovery.skills
+        self.skill_sources = discovery.skill_sources
+        self.skill_packs = discovery.skill_packs
+        self.skill_pack_info = discovery.pack_info
+        self.collaboration_modes = tuple(modes)
+
+    def migrate_cwd(self, target: str, *, ask=None) -> None:
+        """把会话工作目录迁到 `target`：项目根变化时先重扫声明式扩展，再重建执行体。
+
+        重建取的是重扫后的技能与工具，顺序不能反。任何一步失败都回到迁移前的目录、`PWD`、
+        扩展装配、执行体与协作模式，错误抛给调用方；`os.chdir` 自己失败时什么都没变。
+        迁移成功后把迁移前的目录记在 `previous_cwd`。
+        """
+        previous_cwd, previous_pwd = os.getcwd(), os.environ.get("PWD")
+        previous_root = plugins.project_root()
+        before = (self.runnable, self.context_tokens, self.plugin_commands, self.plugin_skills,
+                  self.skill_sources, self.skill_packs, self.skill_pack_info, self.collaboration_modes,
+                  self.collaboration_mode)
+        os.chdir(target)
+        try:
+            # os.chdir 不动环境里的 PWD：同步一次，之后起的子进程才看得到新目录。
+            os.environ["PWD"] = os.getcwd()
+            if plugins.project_root() != previous_root:
+                self.reload_project_extensions(ask=ask)
+            if self.collaboration_spec(self.collaboration_mode) is None:
+                # 当前模式来自旧项目的文件声明，重扫后已不存在。
+                self.collaboration_mode = "default"
+            self.rebuild_runnable()
+        except Exception:
+            os.chdir(previous_cwd)
+            if previous_pwd is None:
+                os.environ.pop("PWD", None)
+            else:
+                os.environ["PWD"] = previous_pwd
+            (self.runnable, self.context_tokens, self.plugin_commands, self.plugin_skills,
+             self.skill_sources, self.skill_packs, self.skill_pack_info, self.collaboration_modes,
+             self.collaboration_mode) = before
+            raise
+        self.previous_cwd = previous_cwd
 
     def scope(self) -> Tuple[ModelRef, ...]:
         """可切换范围：enabled_models 模式匹配后的 chat 模型。"""

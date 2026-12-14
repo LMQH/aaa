@@ -126,6 +126,11 @@ def _bash_parser():
     return _parser
 
 
+def parse_script(script: str):
+    """一段 bash 脚本的语法树根节点；判断脚本形态的调用方复用同一个解析器。"""
+    return _bash_parser().parse(script.encode("utf-8")).root_node
+
+
 def _shell_type(shell: str) -> Optional[str]:
     if shell in _SHELL_TYPES:
         return _SHELL_TYPES[shell]
@@ -165,7 +170,7 @@ def _shell_literal_commands(command: Sequence[str]) -> Optional[List[List[str]]]
     if script is None:
         return None
     source = script.encode("utf-8")
-    root = _bash_parser().parse(source).root_node
+    root = parse_script(script)
     if root.has_error:
         return None
 

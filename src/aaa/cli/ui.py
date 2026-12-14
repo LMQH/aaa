@@ -214,6 +214,7 @@ CLASS_TEMPLATES = {
     "input.skill": "{c2} bold",
     "input.file": "{c2} bold",
     "input.command": "{accent}",
+    "input.shell": "{warning} bold",
     # 状态条权限风险分级：只读中性、工作区可写强调、全权限与无沙箱降级暖警。
     "status.mode": "{muted}",
     "status.mode.read": "{muted}",
@@ -340,6 +341,9 @@ def print_help(state=None) -> None:
             emit(state, [("", head), ("class:picker.description", f"  {detail}")])
         else:
             emit(state, head)
+    label = "> 命令"
+    emit(state, [("", f"    {label}{' ' * (width - display_width(label))}透传到用户 shell 执行"),
+                 ("class:picker.description", "  不经模型与权限面；`> cd` 成功后切换会话目录")])
 
 
 def fmt_window(value: int) -> str:
