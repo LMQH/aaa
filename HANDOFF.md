@@ -172,6 +172,12 @@
 
 ## 当前验证证据
 
+### 写轮眼启动动画（2026-12-15）
+
+- 环境：macOS arm64、项目 `.venv`、真彩 PTY。按 `src/aaa/cli/DESIGN.md` 的写轮眼布局与动效验收。
+- `PYTHONPATH=src:tests .venv/bin/python -B -m unittest test_cli_banner` 隔离 HOME 运行 17 项通过；`uvx --offline ruff check src/aaa/cli/animations/sharingan.py tests/test_cli_banner.py` 通过。
+- `PYTHONPATH=src .venv/bin/python -B -m aaa.cli.banner` 读取当前配置，80×24 正常播放；`--duration 0` 在 100×24 显示终帧、57×17 退为标题。三色字标经真彩与 256 色终端抓帧核对（雷电 / 黑炎 / 火遁三个字母在低色模式仍可辨识），扫光峰值依次落在三个字母。2026-12-15 针对 28×28 小尺寸重绘三态几何并重建 48 帧（单向旋转无倒转，终帧与静态图一致），优化前版本存档于 `~/.aaa/backups/sharingan-20261215-before-opt/`（`sharingan.py`  SHA-256 `d6a3a1ab…`）；优化版真彩 PTY 终帧与内置帧逐色点一致，256 色仍可辨识。证据：`tests/test_cli_banner.py`、本轮 PTY 与样稿比对输出。未启动完整模型会话，未测 Windows 真机。
+
 ### `/usage` 五页用量面板（2026-12-14）
 
 - 环境：macOS arm64，项目 `.venv`，隔离 HOME、临时 SQLite 用量账本、prompt_toolkit PTY。依据 `docs/commands.md` 用量与花费、`src/aaa/cli/DESIGN.md` 用量面板。
