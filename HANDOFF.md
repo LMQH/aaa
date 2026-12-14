@@ -1,9 +1,8 @@
 # HANDOFF
 
-- 更新日期：2026-12-10
 - 更新日期：2026-12-14
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0 与 v0.1.1，PyPI 渠道可用（`amaterasu-agno-agent`）。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0、v0.1.1 与 v0.1.2，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
 ## 模型智能指数（随包快照）
@@ -116,7 +115,7 @@
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 的真实渠道验收；压缩与归档检索已在 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准，未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：三处均已用 `scripts/terminal-probe.py` 实测。iTerm2：Shift+Enter `ESC[27;2;13~`、Alt+Enter `ESC[27;3;13~`、Ctrl+Enter `ESC[27;5;13~`、Shift+Tab `ESC[Z`，四者互不混淆，owner 另用物理按键确认换行生效。Terminal.app：不支持扩展键——Shift+Enter 与 Enter 同为 CR、Alt+Enter 为 `ESC`+CR、Ctrl+Enter 无任何字节（被终端吞掉），全程无 CSI u / modifyOtherKeys 序列；外部依据为 fsck.com 终端键盘协议综述（2026-02）与仓库两处笔记，反证源 terminfo.dev（2026-10）同页正文与表格自相矛盾，不采信。另在真实 Terminal.app 窗口里读过未改动的环境（2026-11-25）：`TERM_PROGRAM=Apple_Terminal`、`TERM=xterm-256color`、`COLORTERM=truecolor`，`supports_modified_keys()` 判为 False，白名单依据的环境变量名属实。本机 tmux 3.6a（2026-11-25，脚本模拟外层终端向 tmux 客户端写入 `ESC[27;2;13~`）：默认配置下窗格内只收到裸 `CR`；加上 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` 后原样透传。Omarchy 主机（`thinkbook-omarchy`，tmux 3.8，owner 授权的只读检查）：`~/.config/tmux/tmux.conf` 已设 `extended-keys on` 与 `extended-keys-format csi-u`，外层特性只登记 `xterm-kitty:extkeys`；脚本模拟外层 iTerm2 向 tmux 写入 `ESC[27;2;13~` 或 `ESC[13;2u`，窗格内均收到 `ESC[13;2u`，`cli/key_input.py` 认该形式，兼容。外层为 `xterm-kitty` 时 tmux 起不来（远端没有该 terminfo），只影响从 Mac 以 `TERM=xterm-kitty` ssh 过去的场景。代码事实是 `supports_modified_keys` 用白名单（iTerm2/WezTerm/vscode/ghostty/Windows Terminal/tmux），不含 `Apple_Terminal`。aaa 现在在 tmux 内且未开启 `extended-keys` 时启动会提示怎么修（`key_input.tmux_extended_keys_hint`）。已知限制（只说明、不修）：经 ssh 直连远端时终端类型不随 ssh 传递，Shift+Enter 不可用，见 `docs/commands.md`。未覆盖：WezTerm、ghostty、VS Code、Warp、Windows Terminal 本机未安装（或需 Windows）；「iTerm2 + 本机 tmux」未在真机合测。
-- **发布**：发版门已就绪（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release）；尚未发版，`release.py tag` 的完整成功路径未跑（会创建真实 tag），早期检查与 pre-push 兜底已验证。发行名已拍板为 `amaterasu-agno-agent`（命令名 `aaa`）；`v0.1.0` 采用 GitHub Release 草稿产物 + 本机 `uv publish`（先 `testPyPI` 彩排、通过后直接发正式 `PyPI`），CI OIDC 自动发布留待后续批次。
+- **发布**：发版门已就绪并跑通（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再发正式 PyPI）。已发 v0.1.0、v0.1.1、v0.1.2；GitHub Release 与 PyPI 渠道可用，包名 `amaterasu-agno-agent`（命令名 `aaa`）。`release` environment 审批人为 owner 且允许自审，可经本机 `gh` 在 API 层代批；CI OIDC 自动发布（Trusted Publishing）留待后续批次。
 - **平台**：Windows 已修复并在 GitHub 的 Windows 机器上实测通过（2026-11-25，见「Windows 实测」节）：启动、中文输出、文件与命令工具、后台任务、假模型对话、打包均正常；单测 486 项全过（跳过 15 项均为平台性限制：扩展键开关只在 POSIX 终端、`/bin/echo` 参数传递、shell 假渲染器、符号链接需权限）。界面符号与图标全平台统一，不再回退 ASCII。剩余项见「下一步」。
 
 ## 下一步（既有欠账）
@@ -127,10 +126,9 @@
    a. SSH 直连远端时 Shift+Enter 不可用：终端类型（`TERM_PROGRAM`）不随 ssh 传递，远端的 aaa 认不出终端、不开启扩展键；套 tmux 不受影响。owner 2026-11-25 决定：不属于产品问题，只在 `docs/commands.md` 说明，不修。
    b. 「iTerm2 + 本机 tmux」真机组合的 Shift+Enter：两端分别验证过，未在真机合测；本机 `~/.tmux.conf` 未配置，加 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` 后即可试。
    c. WezTerm、ghostty、VS Code、Warp、Windows Terminal：本机未安装或需 Windows，仅凭白名单放行，未真机验证。
-2. 首次正式发版：owner 确认版本与发行名 → `scripts/release.py tag` → 手动 dispatch + environment 审批 → 草稿发布。
-3. testPyPI 演练 → PyPI Trusted Publishing。
-4. 外部引擎（miniviking）真实召回与 `cached_tokens` 上报核实。
-5. Windows 收尾：`windows` 作业已并入 `ci.yml`，每次 push/PR 在 `windows-latest` 上跑启动、工具、后台任务、假模型对话与打包，失败即变红；测试分支与其独立工作流已删除。剩余——
+2. PyPI Trusted Publishing（CI OIDC 自动发布，机制见 `docs/release.md`）。
+3. 外部引擎（miniviking）真实召回与 `cached_tokens` 上报核实。
+4. Windows 收尾：`windows` 作业已并入 `ci.yml`，每次 push/PR 在 `windows-latest` 上跑启动、工具、后台任务、假模型对话与打包，失败即变红；测试分支与其独立工作流已删除。剩余——
    a. 真实终端按键（Shift+Enter、`Ctrl-J`、补全菜单）未验证：Windows 走 prompt_toolkit 的 Win32 输入，CI 无法模拟按键。
    b. Windows Terminal / conhost 的界面呈现（统一符号在缺字字体下的样子、状态行宽度）未真机走查。
    c. 子进程输出编码按区域编码解码，与前台一致；若某个外部程序输出与系统代码页不同（例如强制 UTF-8 的老工具），仍可能乱码——需要按程序指定编码时再议。
@@ -217,6 +215,15 @@
 - 结果：ruff 全过；`test_goal_mode` 38 项 OK；`./tests/run.sh` 967 项 OK（skipped=1）；PTY P2.16 PASS（设定目标注入、needs_user 暂停与角标、用户回复恢复、continue 自动续跑、met 停止、`/goal` 面板解除、提示词撤掉目标）；QA 首轮 6 项缺陷修复后复验 pass；真实渠道一次通过——13.6 秒判定达成（35k/80k tokens，1/3 轮），`write_file` 与 `read_file` 的工具输出被判定器采信并输出可解析 JSON（`met`），`answer.txt` 内容为 `42`。
 - 证据位置：`tests/test_goal_mode.py`、`tests/pty_cases.py`（`goal_case`）、`tests/e2e.py`（P2.16 注册）、`docs/collaboration-mode-design.md` 第五节（含 5.4 已知限制与复检触发条件）、`src/aaa/sessions/goals.py`、`src/aaa/cli/goal.py`、`src/aaa/cli/commands/goal.py`。
 - 未覆盖/残余风险：真实模型只验证过一次正向 `met` 路径，`needs_user`、`continue` 自动续跑、伪证据拒判、判定器超时或坏 JSON 重试均未用真实模型覆盖；判定器只使用 `tiny` 角色 primary、不消费其 fallbacks；后台委派唤醒轮会计入目标轮次与判定；`/redo` 与 `/edit` 不推进目标；判定器调用用量不计入预算；连续失败达到上限与预算同时耗尽时先报失败原因；极短同时间戳同条件替换目标的竞态保护未覆盖。
+
+### v0.1.2 发版（2026-12-11）
+
+- 日期与环境：tag 与 CI 构建 2026-12-10，PyPI 发布与安装验证 2026-12-11；macOS arm64，`dc14f5f`；GitHub Actions run 48583701388 + 本机 `uv publish`。
+- 命令或人工步骤：`python3 scripts/release.py tag v0.1.2` → `gh workflow run release.yml -f tag=v0.1.2 -f confirm=RELEASE` → `pending_deployments` API 批准 → `python3 scripts/release.py verify v0.1.2` → `uv publish`（先 testPyPI 彩排、后正式 PyPI，token 取自 `~/.secrets/`）→ `uv tool install amaterasu-agno-agent==0.1.2 --force --refresh` → `gh release edit v0.1.2 --draft=false --latest`。另在 Windows ARM64 虚拟机人工冒烟：GitHub 下载源码 ZIP + x64 Python，走启动、中文配置向导、对话、`/exit` 与若干命令。
+- 预期依据：`docs/release.md` 发布流程与 `.aaa/skills/release/SKILL.md`。
+- 结果：888 项离线回归 OK（skip 1）；CI preflight/build/smoke（ubuntu+macOS）/draft-release 全绿——ubuntu 冒烟首跑因 GitHub 504 平台抖动失败，重跑失败作业通过；本地哈希与 `SHA256SUMS` 一致、资产 4 件齐全；testPyPI 与 PyPI 上传成功；PyPI 安装验证 `aaa 0.1.2`；GitHub Release 已发布（非草稿）。Windows 冒烟通过。
+- 证据位置：<https://github.com/LMQH/aaa/releases/tag/v0.1.2>、Actions run 48583701388。
+- 未覆盖风险与发现：Windows ARM64 需 x64 Python——`tiktoken==0.14.0` 无 win_arm64 wheel，原生 ARM64 解释器触发源码编译且无 Rust 即失败，下版发说明应补一行；PyPI 的 JSON/simple 索引有分钟级缓存滞后，上传成功后立即查询可能看不到新版本；Windows 真实终端按键仍未测（既有欠账）。
 
 ### 拒绝审批只废该次调用（2026-12-10）
 
