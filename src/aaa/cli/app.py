@@ -274,8 +274,6 @@ AT_FILE_TOKEN = re.compile(r'(?<!\S)@(?:"([^"\n]+)"|([^\s"@]+))')
 AT_FILE_CHAR_CAP = 100_000
 # `$技能名` 显式调用：只匹配行首或空白之后的 `$<token>`（全角人民币符 ¥ 等价），未命中技能时静默原样保留。
 SKILL_MENTION_TOKEN = re.compile(r"(?<!\S)[\$¥]([a-z0-9][a-z0-9_-]*)")
-# 行首命令：完整 token 命中命令表才着色（别名不含符号变体时不色，属边缘形态）。
-INPUT_COMMAND_TOKEN = re.compile(r"^/([a-z][a-z0-9_-]*)")
 
 
 class InputTokenLexer(Lexer):
