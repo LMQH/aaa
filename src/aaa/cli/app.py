@@ -516,6 +516,29 @@ def run_once(
             await background.close()
 
     summary = asyncio.run(run_with_background()) if background is not None else run_turn(message, files=images)
+
+    def empty_output(s):
+        return (
+            not s.get("error")
+            and not s.get("cancelled")
+            and not (s.get("content") or "").strip()
+        )
+
+    if empty_output(summary):
+        # 终态已到但本轮无可读输出：可能是上游瞬时故障返回的空响应（2026-12-11 评测
+        # 事故：5 题因此被记为正常完成）。非交互没有人工复核，原样重发同一轮一次；
+        # 仍为空才按运行失败处理。交互模式不适用，用户直接看得到空回复。
+        retry_notice = "模型返回空输出；重试一次"
+        if isinstance(emitter, JsonEmitter):
+            emitter.event("warning", message=retry_notice)
+        else:
+            print(retry_notice, file=sys.stderr)
+        summary = asyncio.run(run_with_background()) if background is not None else run_turn(message, files=images)
+    if empty_output(summary):
+        summary["error"] = True
+        summary["error_type"] = "EmptyFinalResponse"
+        emitter.event("error", message="模型返回空输出；结果不可作为完成依据",
+                      error_type="EmptyFinalResponse", error_id=None)
     if output == "json":
         print(json.dumps({
             "type": "result",

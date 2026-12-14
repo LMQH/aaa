@@ -295,6 +295,102 @@ class LifecycleTests(unittest.TestCase):
             "error_type": "RuntimeError", "error_id": None,
         })
 
+    def test_empty_final_output_is_reported_as_failure_not_success(self):
+        """空输出重试一次后仍为空：非交互按运行失败处理，不让空结果静默通过。"""
+        from aaa.cli.app import run_once
+
+        class EmptyAgent(Agent):
+            def __init__(self):
+                super().__init__([RunCompletedEvent(run_id="r")])
+
+        def make_state():
+            return SimpleNamespace(
+                runnable=EmptyAgent(), session_id="session", approved=set(),
+                settings={"memory.user_id": "user", "cli.confirm_detail": False,
+                          "images.max_per_request": 5},
+                provider="provider", review_root=lambda: None, memory=None,
+                catalog=SimpleNamespace(), model_id="m",
+            )
+
+        out = io.StringIO()
+        with patch("aaa.cli.app.remember_session"), contextlib.redirect_stdout(out):
+            code = run_once(make_state(), "hi", "json")
+        records = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(code, 1)
+        self.assertEqual(records[0], {
+            "type": "warning", "message": "模型返回空输出；重试一次",
+        })
+        self.assertEqual(records[1], {
+            "type": "error", "message": "模型返回空输出；结果不可作为完成依据",
+            "error_type": "EmptyFinalResponse", "error_id": None,
+        })
+        self.assertEqual(records[-1], {
+            "type": "result", "session_id": "session", "content": "", "tokens": 0,
+            "duration_s": 0.0, "error": True, "cancelled": False,
+            "error_type": "EmptyFinalResponse", "error_id": None,
+        })
+
+        err = io.StringIO()
+        out2 = io.StringIO()
+        with patch("aaa.cli.app.remember_session"), \
+                contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err):
+            code = run_once(make_state(), "hi", "print")
+        self.assertEqual(code, 1)
+        self.assertIn("重试一次", err.getvalue())
+        self.assertIn("结果不可作为完成依据", err.getvalue())
+        # stdout 只有 PlainEmitter.close() 的收尾换行，没有正文输出。
+        self.assertEqual(out2.getvalue().strip(), "")
+
+    def test_empty_final_output_retries_once_and_recovers(self):
+        """第一次空、重试有内容：重试恰好一次，按正常成功收尾。"""
+        from aaa.cli.app import run_once
+
+        empty = [RunCompletedEvent(run_id="r")]
+        content = [RunContentEvent(run_id="r", content="ok"), RunCompletedEvent(run_id="r")]
+
+        class ScriptedAgent(Agent):
+            def __init__(self, scripts):
+                super().__init__([])
+                self.scripts = [list(s) for s in scripts]
+
+            def run(self, text, **kwargs):
+                self.calls.append(("run", text, kwargs))
+                return iter(self.scripts.pop(0))
+
+        def make_state(agent):
+            return SimpleNamespace(
+                runnable=agent, session_id="session", approved=set(),
+                settings={"memory.user_id": "user", "cli.confirm_detail": False,
+                          "images.max_per_request": 5},
+                provider="provider", review_root=lambda: None, memory=None,
+                catalog=SimpleNamespace(), model_id="m",
+            )
+
+        agent = ScriptedAgent([empty, content])
+        out = io.StringIO()
+        with patch("aaa.cli.app.remember_session"), contextlib.redirect_stdout(out):
+            code = run_once(make_state(agent), "hi", "json")
+        records = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(code, 0)
+        self.assertEqual(len(agent.calls), 2)
+        self.assertTrue(any(r["type"] == "warning" and "重试一次" in r["message"] for r in records))
+        self.assertEqual(records[-1], {
+            "type": "result", "session_id": "session", "content": "ok", "tokens": 0,
+            "duration_s": 0.0, "error": False, "cancelled": False,
+            "error_type": None, "error_id": None,
+        })
+
+        # 正常有内容：不触发重试
+        agent = ScriptedAgent([content])
+        out = io.StringIO()
+        with patch("aaa.cli.app.remember_session"), contextlib.redirect_stdout(out):
+            code = run_once(make_state(agent), "hi", "json")
+        records = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(code, 0)
+        self.assertEqual(len(agent.calls), 1)
+        self.assertEqual(records[-1]["content"], "ok")
+        self.assertNotIn("重试一次", out.getvalue())
+
     def test_tool_projection_distinguishes_calls_and_preserves_json_protocol(self):
         first = ToolExecution(tool_call_id="one", tool_name="read", tool_args={"path": "a"}, result="A")
         second = ToolExecution(tool_call_id="two", tool_name="read", tool_args={"path": "b"})

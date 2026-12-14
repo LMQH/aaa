@@ -87,7 +87,7 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 | 2 | 用法或配置问题（含损坏的 `secret.yaml`：报错退出且不覆盖原文件） |
 | 130 | 本轮被取消：Ctrl-C |
 
-运行错误沿用 Agno 事件的 `error_type` / `error_id`，配置与插件错误用异常类名；不新建码表。标识只进日志与 `--mode json`（`error` 事件和末行 `result`），属诊断字段，不承诺跨 Agno 版本稳定；界面按标识显示中文结论。启动阶段的致命错误在 json 模式下同样输出一行 `error`，然后以退出码 2 结束。
+运行错误沿用 Agno 事件的 `error_type` / `error_id`，配置与插件错误用异常类名；不新建码表。标识只进日志与 `--mode json`（`error` 事件和末行 `result`），属诊断字段，不承诺跨 Agno 版本稳定；界面按标识显示中文结论。启动阶段的致命错误在 json 模式下同样输出一行 `error`，然后以退出码 2 结束。非交互模式收到完成终态但输出为空时先原样重发同一轮一次，仍为空才按运行失败（退出码 1，`error_type=EmptyFinalResponse`）处理，不把空结果当成功；交互模式不做此检查。
 
 工具失败一律变成 `Error: …` 文本回填给模型，不抛穿进程；非交互模式与后台委派子代理固定落入 `ApprovalPolicy=never`（彻底静默·越界硬拒）。调用前统一经 `boundary.judge` 按 `SandboxPolicy` × `ApprovalPolicy` 双轴判定。外置记忆与知识库引擎为受信任进程内插件，自行声明工具确认规则。
 
