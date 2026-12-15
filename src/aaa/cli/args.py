@@ -25,6 +25,7 @@ class Options:
     message: Optional[str] = None
     # `aaa update`：升级子命令，在装配会话之前分派。
     update: bool = False
+    post_install: bool = False
     output: str = "interactive"
     model: Optional[str] = None
     permission: Optional[str] = None
@@ -33,6 +34,8 @@ class Options:
     resume: Optional[str] = None
     # 直接信任当前仓库的项目级可执行扩展（始终），不再询问。
     trust_repo: bool = False
+    # 启动 Agent：标识由包入口解析并决定 Agent 根目录；此处保留参数供校验。
+    agent: Optional[str] = None
     # 随消息发送的本地图片路径（可重复）。
     images: List[str] = field(default_factory=list)
 
@@ -50,6 +53,11 @@ def build_parser(
         description="终端 agent harness。不带参数进入交互 REPL；`aaa update` 升级已安装版本。",
     )
     parser.add_argument("--version", action="version", version=f"aaa {_package_version()}")
+    parser.add_argument("--post-install", action="store_true", help="仅检查并确认安装后的数据迁移，不启动会话")
+    parser.add_argument(
+        "--agent", metavar="ID",
+        help="启动指定 Agent；省略打开当前 Main Agent（初始为 amaterasu / Amaterasu）",
+    )
     parser.add_argument("message", nargs="?", help="首条消息；非交互模式下省略则从 stdin 读取")
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
@@ -95,10 +103,14 @@ def parse_args(
     update = bool(args) and args[0] == "update"
     if update:
         args = args[1:]
-    namespace = build_parser(default_mode, default_approval=default_approval).parse_args(args)
+    parser = build_parser(default_mode, default_approval=default_approval)
+    namespace = parser.parse_args(args)
+    if namespace.post_install and (update or args != ["--post-install"]):
+        parser.error("--post-install 只能单独使用")
     return Options(
         message=namespace.message,
         update=update,
+        post_install=namespace.post_install,
         output=namespace.output or "interactive",
         model=namespace.model,
         permission=namespace.permission,
@@ -106,5 +118,6 @@ def parse_args(
         continue_session=namespace.continue_session,
         resume=namespace.resume,
         trust_repo=namespace.trust_repo,
+        agent=namespace.agent,
         images=list(namespace.images),
     )

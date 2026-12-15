@@ -99,6 +99,8 @@ verify_checksum() {
     fi
 }
 
+# 指定旧版本或本地 wheel 时，允许安装尚未提供迁移入口的版本。
+PINNED="${VERSION:-$WHEEL}"
 if [ -z "$WHEEL" ]; then
     TAG="$VERSION"
     if [ -z "$TAG" ]; then
@@ -259,13 +261,29 @@ setup_sandbox() {
 
 setup_sandbox
 
-if command -v aaa >/dev/null 2>&1; then
-    echo "完成：$(aaa --version)"
+if [ -x "$BIN/aaa" ]; then
+    if [ -n "$PINNED" ]; then
+        help=$("$BIN/aaa" --help)
+    fi
+    if [ -z "$PINNED" ] || printf '%s\n' "$help" | grep -q -- '--post-install'; then
+        # curl | sh 和旧版更新器都不把终端作为脚本的标准输入。
+        if [ -t 0 ]; then
+            "$BIN/aaa" --post-install
+        elif [ -t 1 ] && have_tty; then
+            # macOS 上直接读取 /dev/tty 会让交互选择器收到 EOF，改用终端设备本身。
+            { terminal=$(tty <&3); } 3<&1
+            "$BIN/aaa" --post-install <"$terminal"
+        else
+            "$BIN/aaa" --post-install </dev/null
+        fi
+    fi
+    installed=$("$BIN/aaa" --version)
+    echo "完成：$installed"
     case ":$PATH:" in
         *":$BIN:"*) ;;
         *) echo "提示：把 $BIN 加入 PATH 后即可直接运行 aaa" ;;
     esac
 else
-    echo "安装完成，但 aaa 不在 PATH；可直接执行 $BIN/aaa" >&2
+    echo "安装未完成：找不到 $BIN/aaa" >&2
     exit 1
 fi

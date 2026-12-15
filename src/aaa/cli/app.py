@@ -50,7 +50,13 @@ from ..boundary.policy import (
     MODE_READ,
     sandbox_policy,
 )
+from ..config import instances as instances_mod
 from ..config.loader import ConfigError, load_config
+from ..config.migration import (
+    legacy_layout_present,
+    migrate_legacy_layout,
+    migration_notice,
+)
 from ..config.paths import ANIMATIONS_DIR, DELEGATION_RUNS_FILE, HISTORY_FILE
 from ..config.settings import load_settings
 from ..context.params import compact_threshold
@@ -679,7 +685,7 @@ def clear_credentials(runnable) -> None:
 
 
 def force_exit(state: Optional[AppState] = None, *, exit_fn=os._exit) -> None:
-    """强制退出当前 aaa 实例：跳过卡死等待，强杀本实例全部受管子进程并还原终端状态。"""
+    """强制退出当前 aaa 进程：跳过卡死等待，强杀本进程全部受管子进程并还原终端状态。"""
     shutdown_all_managed_jobs()
     plugins.force_close_mcp_sessions(timeout=0.5)
     if state is not None and getattr(state, "runnable", None) is not None:
@@ -713,6 +719,11 @@ def build_restart_argv(
     if not launcher:
         launcher = [sys.executable, "-m", "aaa"]
     preserved: List[str] = []
+    for index, arg in enumerate(app_args):
+        if arg == "--agent" and index + 1 < len(app_args):
+            preserved.extend(["--agent", app_args[index + 1]])
+        elif arg.startswith("--agent="):
+            preserved.append(arg)
     if "--trust-repo" in app_args:
         preserved.append("--trust-repo")
     if resume_session_id:
@@ -728,6 +739,30 @@ def exec_restart(resume_session_id: Optional[str] = None) -> None:
     os.execv(new_argv[0], new_argv)
 
 
+def _ensure_data_layout(*, interactive: bool, post_install: bool) -> None:
+    prefix = "程序已安装，升级尚未完成：" if post_install else ""
+    try:
+        if not legacy_layout_present():
+            return
+        if not interactive or not sys.stdin.isatty() or not sys.stdout.isatty():
+            print(f"{prefix}检测到旧版数据布局，请在终端运行 aaa 确认迁移。", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE)
+        # 选择器标题只有一行，不要把删除范围藏在截断的标题中。
+        print(migration_notice(), flush=True)
+        choice = picker.confirm("确认迁移并删除其余旧数据？", default=False)
+        if choice is not True:
+            print(f"{prefix}已取消迁移，未修改旧数据。", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE)
+        if migrate_legacy_layout():
+            print("已迁移到新布局并删除旧数据。")
+    except (KeyboardInterrupt, EOFError):
+        print(f"{prefix}迁移中断。", file=sys.stderr)
+        raise SystemExit(130) from None
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"{prefix}迁移失败：{exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE) from exc
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     if os.name == "nt":
         # Windows 按控制台代码页（cp1252/gbk 等）编码重定向输出，中文界面会直接抛错；
@@ -737,6 +772,39 @@ def main(argv: Optional[List[str]] = None) -> None:
                 stream.reconfigure(encoding="utf-8")
             except (AttributeError, ValueError, OSError):
                 pass
+    current_instance = instances_mod.current_instance_id()
+    invalid_raw = os.environ.get("AAA_AGENT_INVALID")
+    if invalid_raw:
+        if invalid_raw == "main":
+            message = "main 不再作为 Agent 标识；请用不带参数的 aaa 打开当前 Main Agent。"
+        else:
+            message = f"Agent 标识无效：{invalid_raw}"
+        print(f"{GLYPH['fail']} {message}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+    if current_instance == "main":
+        print(
+            f"{GLYPH['fail']} main 不再作为 Agent 标识；请用不带参数的 aaa 打开当前 Main Agent。",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE)
+    pre_options = parse_args("workspace-write", argv, default_approval=APPROVAL_ON_REQUEST)
+    if pre_options.agent == "main":
+        print(
+            f"{GLYPH['fail']} main 不再作为 Agent 标识；请用不带参数的 aaa 打开当前 Main Agent。",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE)
+    if pre_options.post_install:
+        _ensure_data_layout(interactive=True, post_install=True)
+        return
+    if pre_options.update:
+        raise SystemExit(run_update())
+    _ensure_data_layout(interactive=pre_options.interactive, post_install=False)
+    try:
+        instances_mod.get_instance(current_instance)
+    except instances_mod.InstanceError as exc:
+        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
     settings = load_settings()
     for warning in settings.warnings:
         print(warning, file=sys.stderr)
@@ -745,9 +813,13 @@ def main(argv: Optional[List[str]] = None) -> None:
         argv,
         default_approval=str(settings.get("boundary.default_approval")),
     )
-    if options.update:
-        # 生命周期子命令：不进会话、不要求渠道已配置，直接升级后退出。
-        raise SystemExit(run_update())
+    if options.agent and options.agent != current_instance:
+        print(
+            f"{GLYPH['fail']} Agent 选择需要在启动命令中传入：aaa --agent {options.agent}",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE)
+    instances_mod.ensure_default_agent()
     setup_logging(settings)
 
     # 首次启动或配置不完整：交互模式进入向导，非交互模式直接报错。
@@ -784,27 +856,35 @@ def main(argv: Optional[List[str]] = None) -> None:
     trusted = trust_mod.ensure(project, interactive=options.interactive, always=options.trust_repo)
 
     try:
-        state = AppState.start(config, settings, trusted=trusted, interactive=options.interactive)
-    except MemoryEngineError as exc:
-        error_type, error_id = identify_exc(exc)
-        logger.error("startup error: error_type=%s error_id=%s message=%s",
-                     error_type, error_id, exc)
-        _emit_startup_error(options, str(exc), error_type, error_id)
-        print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
-              file=sys.stderr)
-        print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
+        lock_handle = instances_mod.acquire_lock(current_instance)
+    except instances_mod.InstanceError as exc:
+        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
-    restart_request: Optional[Dict[str, Optional[str]]] = None
     try:
-        restart_request = _run_application(state, options, project=project, trusted=trusted)
+        try:
+            state = AppState.start(config, settings, trusted=trusted, interactive=options.interactive)
+        except MemoryEngineError as exc:
+            error_type, error_id = identify_exc(exc)
+            logger.error("startup error: error_type=%s error_id=%s message=%s",
+                         error_type, error_id, exc)
+            _emit_startup_error(options, str(exc), error_type, error_id)
+            print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
+                  file=sys.stderr)
+            print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE)
+        restart_request: Optional[Dict[str, Optional[str]]] = None
+        try:
+            restart_request = _run_application(state, options, project=project, trusted=trusted)
+        finally:
+            state.close_memory()
+            state.close_knowledge()
+            if state.background_delegation is not None:
+                state.background_delegation.dispose()
+            plugins.close_mcp_sessions()
+            shutdown_all_managed_jobs()
+            clear_credentials(state.runnable)
     finally:
-        state.close_memory()
-        state.close_knowledge()
-        if state.background_delegation is not None:
-            state.background_delegation.dispose()
-        plugins.close_mcp_sessions()
-        shutdown_all_managed_jobs()
-        clear_credentials(state.runnable)
+        instances_mod.release_lock(lock_handle)
     if restart_request is not None:
         exec_restart(restart_request.get("resume_id"))
 

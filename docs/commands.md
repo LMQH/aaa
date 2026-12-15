@@ -40,7 +40,8 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 | 参数 | 作用 |
 |---|---|
-| `update` | 子命令：升级已安装的 aaa，完成后退出，不进入会话 |
+| `update` | 子命令：升级已安装的 aaa；安装后由新版确认旧布局迁移，完成后退出，不进入会话 |
+| `--post-install` | 只检查安装后的数据布局，按需确认迁移后退出；可在升级中断后单独运行，不进入会话 |
 | `message` | 位置参数，首条消息；非交互模式省略则从 stdin 读 |
 | `-p`、`--print` | 单轮执行，只把助手正文写到 stdout 后退出 |
 | `--mode interactive\|print\|json` | 输出形态；`json` 每行一个事件 |
@@ -53,7 +54,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 - `--model` 只影响本次运行，不改写默认模型。
 - `-c` 与 `-r` 互斥。
-- `aaa update` 不进入会话、不要求已配置渠道：按 uv receipt 判定安装来源，按包名安装的副本执行 `uv tool upgrade`，install.sh 安装的 Release wheel 副本自动重跑安装脚本；升级只动代码环境，不动 `~/.aaa/` 配置、会话与已保存流程，重启生效。
+- `aaa update` 不进入会话、不要求已配置渠道：按包名安装的副本执行 `uv tool upgrade`，Release wheel 副本重跑安装脚本；安装后由新版立即检查数据。旧布局确认后仅保留 `secret.yaml`、`config.toml` 到 `agent/agents/amaterasu/`，其余旧数据删除；取消或无法交互时升级未完成，可在终端运行 `aaa --post-install` 继续。普通启动也保留兜底检查。
 - 退出码：`0` 成功，`1` 运行失败或被中断，`2` 用法/配置问题，`130` 本轮被取消（Ctrl-C）。
 
 ### JSON 事件
@@ -71,7 +72,9 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/help` | 打印命令表 |
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`llm`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
-| `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管模型类型绑定；`/model info` / `refresh` 查刷能力字典 |
+| `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管七类模型类型绑定（含 `judge`）；`/model info` / `refresh` 查刷能力字典 |
+| `/agents` | Agent 面板：查看、新建、修改显示名与身份角色、设为 Main Agent、删除 Agent（当前 Main Agent 不可直接删除）；初始 Main Agent 为 `Amaterasu[amaterasu]`，启动时用 `aaa --agent <标识>` 选择其他 Agent |
+| `/roles` | 共享角色库面板：查看、新建、编辑、复制、删除角色定义；角色可作为 Agent 身份角色或由主智能体委派为子代理 |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
 | `/default` | 切回默认工作模式 |
 | `/plan` | 进入规划模式；再敲一次切回 `default` |
@@ -123,7 +126,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## 工作模式
 
-内置 `default`（默认）、`plan`（规划）和 `goal`（目标）。自定义模式放 `~/.aaa/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载）。模式不能放宽权限与审批，规划与目标澄清阶段只读。
+内置 `default`（默认）、`plan`（规划）和 `goal`（目标）。自定义模式放 `~/.aaa/agent/agents/<标识>/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载）。模式不能放宽权限与审批，规划与目标澄清阶段只读。
 
 - `/<id>`：切入；已在该模式时再敲一次切回 `default`（toggle）。`/<id> <正文>`：切入并把正文直发。`/default`：显式回默认。跨模式直切无需先回 `default`；运行中切换被拒绝。
 - `plan` 闭环：模型产出 `<proposed_plan>…</proposed_plan>` 完整计划时，轮末弹出四选一面板——执行当前会话（保留上下文发执行指令）/ 清空上下文并执行（新会话只带计划正文）/ 留在 Plan 继续规划（`Esc`）/ 退出但不执行。面板优先于排队消息；面板挂起时直接输入新消息会关闭面板并按该输入处理。

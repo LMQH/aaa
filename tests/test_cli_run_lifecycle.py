@@ -518,6 +518,8 @@ class StartupErrorJsonTest(unittest.TestCase):
 
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("aaa.cli.app.legacy_layout_present", return_value=False), \
+                mock.patch("aaa.cli.app.instances_mod.ensure_default_agent"), \
                 mock.patch("aaa.cli.app.load_config", side_effect=ConfigError("broken config")):
             with self.assertRaises(SystemExit) as ctx:
                 main(["--mode", "json", "hi"])
@@ -534,6 +536,8 @@ class StartupErrorJsonTest(unittest.TestCase):
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out), \
+                mock.patch("aaa.cli.app.legacy_layout_present", return_value=False), \
+                mock.patch("aaa.cli.app.instances_mod.ensure_default_agent"), \
                 mock.patch("aaa.cli.app.load_config", return_value=None):
             with self.assertRaises(SystemExit) as ctx:
                 main(["--mode", "json", "hi"])
@@ -681,6 +685,10 @@ class MemoryToolApprovalTest(unittest.TestCase):
         # 直接走 main 的失败路径：AppState.start 抛 MemoryEngineError → exit 2
         err = io.StringIO()
         with contextlib.redirect_stderr(err), \
+                mock.patch("aaa.cli.app.legacy_layout_present", return_value=False), \
+                mock.patch("aaa.cli.app.instances_mod.ensure_default_agent"), \
+                mock.patch("aaa.cli.app.instances_mod.acquire_lock", return_value=None), \
+                mock.patch("aaa.cli.app.instances_mod.release_lock"), \
                 mock.patch("aaa.cli.app.load_config", return_value=config), \
                 mock.patch.object(state_mod, "from_config", return_value=catalog), \
                 mock.patch.object(state_mod, "build_agent", side_effect=build_with_conflict):

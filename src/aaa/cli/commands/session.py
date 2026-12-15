@@ -6,8 +6,9 @@ from agno.db.base import SessionType
 from agno.session import AgentSession
 
 from ...config.paths import DB_FILE
+from ...sessions import goal_roles, index
 from ...sessions import goals as goal_store
-from ...sessions import index
+from ...sessions import roles as session_roles
 from ...sessions.query import find_session, list_sessions, session_label
 from .. import picker
 from ..render import sanitize
@@ -116,6 +117,8 @@ def _delete_interactive(state: AppState) -> None:
     state.runnable.db.delete_session(session_id=picked.session_id)
     index.forget(DB_FILE, str(Path.cwd()), picked.session_id)
     goal_store.delete(picked.session_id, DB_FILE)
+    goal_roles.delete(picked.session_id, DB_FILE)
+    session_roles.delete(picked.session_id, DB_FILE)
     print(f"{GLYPH['ok']} 已删除会话：{picked.session_id}")
 
 
@@ -152,6 +155,8 @@ def _session_command(state: AppState, argument: str) -> None:
         state.runnable.db.delete_session(session_id=target.session_id)
         index.forget(DB_FILE, str(Path.cwd()), target.session_id)
         goal_store.delete(target.session_id, DB_FILE)
+        goal_roles.delete(target.session_id, DB_FILE)
+        session_roles.delete(target.session_id, DB_FILE)
         print(f"{GLYPH['ok']} 已删除会话：{target.session_id}")
         return
 

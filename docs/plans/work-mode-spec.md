@@ -7,10 +7,10 @@
 
 本计划服从并行工作线已定术语表与边界，不改其他线的文档：
 
-- 五层概念：Agent 实例（`/agents`，主实例 `main` / Amaterasu）、角色身份（`/roles`，内置 `default`）、模型类型（`/model types`：`chat`、`judge`、`subagent`、`memory`、`tiny`、`knowledge_embed`、`memory_embed`）、模型档位（大写 `DEFAULT` / `FAST` / `DEEP`）、工作模式（`/work`、`/[id]`、`Shift+Tab`）。
-- `chat` 取代原 `main` 作为对话模型类型；`main` 只用于主 Agent 实例。`/model roles` 整体更名 `/model types`，不留别名。`judge` 是新增通用判定模型类型，`/roles` 中不放 `judge`。
+- 五层概念：Agent 实例（`/agents`，初始 Main Agent `Amaterasu[amaterasu]`，可切换）、角色身份（`/roles`，内置 `default`）、模型类型（`/model types`：`chat`、`judge`、`subagent`、`memory`、`tiny`、`knowledge_embed`、`memory_embed`）、模型档位（大写 `DEFAULT` / `FAST` / `DEEP`）、工作模式（`/work`、`/[id]`、`Shift+Tab`）。
+- `chat` 取代原 `main` 作为对话模型类型；`main` 不再作为 Agent 标识或目录名，只作为 Main Agent 的定位名称。`/model roles` 整体更名 `/model types`，不留别名。`judge` 是新增通用判定模型类型，`/roles` 中不放 `judge`。
 - 已与 owner 最新决议对齐：一个 Agent 实例对应一个独立进程，进程只服务该实例，不搞进程内多实例或前台/后台实例切换。实例运行线需保证实例作用域的配置/会话/状态隔离和同一实例单窗口；不同实例只能通过不同进程并行。工作模式侧不自行创建后台执行机制或跨进程任务接管；实例进程关闭时本实例运行任务暂停，重启恢复暂停不自动运行。跨进程通知、跨实例任务概况、全局用量汇总和共享写入冲突检测不在本层假设或实现，若需要由实例/工具/用量线另行设计。
-- 现行 `docs/plans/agent-instance-spec.md` 中“运行中不能切换实例”“切换实例需要另起进程”“主身份切换与角色修改在新建会话或下次启动生效”与本计划已对齐；仅“六个模型类型”与本计划七类（新增 `judge`）不一致，由模型/实例线更新。该文件归属实例/模型线，本规格不代改其内容。
+- 现行 `docs/plans/agent-instance-spec.md` 已采用 `~/.aaa/agent/agents/<标识>/` 布局与可切换 Main Agent 指针，工作模式按此边界对齐。
 
 ## Problem Statement
 
@@ -56,7 +56,7 @@
 
 ### 1. 完整工作模式协议与统一注册（`extensions/`、`plugins.py`、`runtime/`、`cli/`）
 
-- **完整更名，无兼容别名**：`CollaborationMode*` → `WorkMode*`；`register_collaboration_mode` → `register_work_mode`；`work_mode` 上下文透传；trust kind 中文标签改为“工作模式”，目录 `~/.aaa/modes/`、`.aaa/modes/`、模式 id 与斜杠命令不变；扩展协议版本递增。系统提示词块改为 `<work_mode name="...">`，移除独立 `<active_goal>` 注入轴。
+- **完整更名，无兼容别名**：`CollaborationMode*` → `WorkMode*`；`register_collaboration_mode` → `register_work_mode`；`work_mode` 上下文透传；trust kind 中文标签改为“工作模式”，目录 `~/.aaa/agent/agents/<标识>/modes/`、`.aaa/modes/`、模式 id 与斜杠命令不变；扩展协议版本递增。系统提示词块改为 `<work_mode name="...">`，移除独立 `<active_goal>` 注入轴。
 - **公开生命周期协议**：模式协议至少覆盖设计第一节表的全部生命周期能力，宿主在确定点调度并传入只读上下文；宿主不调用模式自行执行循环。需定义模式可请求动作：`continue`、`pause`、`complete`、`needs_user`、`blocked`、`request_approval`、`request_stage` 等；宿主校验后执行。具体接口方法名在实现时定稿，但第三方仅用公开协议必须能完整复现 `goal` 的澄清、批准、状态、判定、阻塞解除、报告与展示，不允许 `goal` 使用私有回调或宿主特判分支。
 - **批准归属**：模式只能提交拟议契约/草案并请求批准；宿主弹面板记录批准动作，将结果绑定到当前草案版本；旧草案的批准结果不能作用于新草案；同一时间只允许一个待批准草案。
 - **声明式 frontmatter 可选键**：`judge_prompt`、`continuation_prompt`、`max_turns`、`require_contract`、`contract_fields`、`no_progress_turns`、阶段只读声明等常见项；只写 `instructions` 或无运行声明即纯提示词模式。声明式模式由宿主解释，不能提供任意代码行为。
@@ -90,7 +90,7 @@
 - `judge` 是通用判定模型类型，其他工作模式可通过公开协议声明判定任务并使用统一绑定；`goal` 只是消费者。`judge` 与 `chat` 可绑同一底层模型，但独立调用与上下文，不继承主执行模型提示词/推理，不带工具。
 - 判定证据分三类持久化：①已批准契约、用户关键决策、阻塞解除原始答复完整保留；②各验收项的交付物与可追溯证据记录/来源；③普通过程、助手输出、工具输出滚动窗口按 `goal.judge_evidence_chars`（默认 32_000）截断并标注。验收项状态 `pending | verified | needs_reverify`；相关修改后由执行模型标记需复验，`judge` 结束复核有效性，无法确认要求复验。不基于被截断内容判 `met`。
 - 判定结果：`met`、`continue`、`needs_user`、`blocked`（附尝试路径、证据、解除条件）；`blocked` 暂停保留目标，不自行完成或解除，不因普通回复自动恢复，需显式继续或重新批准调整后的契约；判定失败或不可解析重试 `goal.judge_retries`（默认 1）次后暂停，不猜结果。
-- 运行中切换 `chat` 模型/档位：安全暂停当前回合，重建执行体，保留契约/状态/有效证据/轮次/用量/耗时，不重新澄清批准、不重置额度，显式继续。角色身份不热切、不引入当前会话临时角色覆盖：角色定义修改与实例主身份切换只在新建会话或下次启动生效，当前会话保持原角色；恢复暂停目标时若当前生效角色职责与契约冲突，保持暂停，等待切回角色或重新批准调整后契约。角色/模型切换不得触发自动恢复。
+- 运行中切换 `chat` 模型/档位：安全暂停当前回合，重建执行体，保留契约/状态/有效证据/轮次/用量/耗时，不重新澄清批准、不重置额度，显式继续。角色身份不热切、不引入当前会话临时角色覆盖：角色定义修改与 Main Agent 切换只在新建会话或下次启动生效，当前会话保持原角色；恢复暂停目标时若当前生效角色职责与契约冲突，保持暂停，等待切回角色或重新批准调整后契约。角色/模型切换不得触发自动恢复。
 - 角色调用与冲突：模式约束、角色工具范围、权限/审批/沙箱、契约取交集；目标与角色职责冲突在澄清阶段暴露。
 
 ### 5. `goal` 澄清、批准、执行、阻塞与报告（`cli/goal.py`、`cli/commands/`、`runtime/prompts/`）

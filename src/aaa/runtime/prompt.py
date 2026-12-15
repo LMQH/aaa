@@ -73,14 +73,17 @@ def instructions_for(
     work_mode: str = "default",
     work_mode_prompt: str = "",
     active_goal: str = "",
+    role_prompt: str = "",
 ) -> str:
-    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引 → 工作模式 → 已批准的目标。"""
+    """装配顺序：基础指令 → 用户追加 → 项目指令 → 角色身份 → 当前目录 → 权限与交互策略 → 工具指引 → 工作模式 → 已批准的目标。"""
     parts = [_optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM.md")]
     append = _optional(APPEND_SYSTEM_PROMPT_FILE)
     if append:
         parts.append(append)
     if project_text:
         parts.append(project_text)
+    if role_prompt.strip():
+        parts.append(role_prompt.strip())
     parts.append(f"<cwd>{Path.cwd()}</cwd>")
     parts.append(_builtin("permission-modes.md"))
     sandbox_status = "off" if mode == MODE_FULL else ("active" if sandbox_available else "degraded")

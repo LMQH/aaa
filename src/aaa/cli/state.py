@@ -12,7 +12,9 @@ from agno.session import AgentSession
 from agno.skills import Skills
 
 from .. import plugins, trust
-from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
+from .. import roles as role_lib
+from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES, narrow_mode
+from ..config import instances
 from ..config.loader import save_config
 from ..config.paths import (
     CONFIG_FILE,
@@ -70,8 +72,11 @@ from ..model.provider import MODEL_KIND_LLM, Channel, ChannelModel
 from ..runtime.agent import build_agent
 from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
+from ..runtime.roles import resolve_role_target
 from ..sandbox import Sandbox, default_sandbox
+from ..sessions import goal_roles
 from ..sessions import goals as goal_store
+from ..sessions import roles as session_roles
 from ..sessions import work_modes as mode_store
 from ..sessions.goals import (
     PAUSE_LIMIT,
@@ -341,6 +346,11 @@ class AppState:
     goal_contract_draft: Optional[GoalContract] = None
     # 是否交互主会话：目标模式只在交互主会话加载与注入。
     interactive: bool = False
+    # 当前运行的 Agent 与当前会话生效的身份角色（会话内不热切，换会话/启动时更新）。
+    instance_id: str = "amaterasu"
+    instance_display: str = "Amaterasu"
+    role_id: str = "default"
+    role_obj: Any = field(default_factory=role_lib.default_role)
     # 当前生效的主对话解析目标（单次 --model 覆盖时与持久化角色分离，不写盘）。
     active_main_target: Optional[ResolvedTarget] = None
     # `>` 透传的待发记录块：随下一条普通消息进上下文，切换会话即清空。
@@ -357,9 +367,19 @@ class AppState:
         catalog = from_config(config, settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
         secret_default = ModelRef(default["provider"], default["model"])
+        try:
+            instance = instances.get_instance(instances.current_instance_id())
+        except instances.InstanceError:
+            instance = instances.ensure_default_agent()
+        role_id = instance.role
+        role_obj = role_lib.get_role(role_id)
+        if role_obj is None:
+            logging.getLogger(__name__).warning("Agent 身份角色不存在，已回落 default：%s", role_id)
+            role_id = role_lib.DEFAULT_ROLE_ID
+            role_obj = role_lib.get_role(role_id) or role_lib.default_role()
         gov = settings.governance()
         try:
-            main_target = resolve_role(ROLE_CHAT, gov, catalog, secret_default)
+            main_target = resolve_role_target(role_obj, "main", gov, catalog, secret_default)
         except ModelTargetUnavailableError:
             gov, reverted = gov.revert_deep_bindings()
             if reverted:
@@ -368,11 +388,17 @@ class AppState:
                 settings.warnings.append(
                     f"模型表 deep 已无有效模型，已将 {', '.join(reverted)} 自动退回 default 表"
                 )
-            main_target = resolve_role(ROLE_CHAT, gov, catalog, secret_default)
+            main_target = resolve_role_target(role_obj, "main", gov, catalog, secret_default)
         for warning in main_target.warnings:
             settings.warnings.append(warning)
         provider, model_id = main_target.primary.provider, main_target.primary.model_id
-        mode = settings.get("boundary.default_mode")
+        configured_mode = settings.get("boundary.default_mode")
+        role_cap = getattr(role_obj, "sandbox_mode", None)
+        mode = narrow_mode(configured_mode, role_cap)
+        if mode != configured_mode:
+            settings.warnings.append(
+                f"角色 {role_id} 的权限上限为 {mode}，本次按更严模式启动。"
+            )
         approval = settings.get("boundary.default_approval")
         scope = scope_of(catalog, config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
 
@@ -446,6 +472,7 @@ class AppState:
                 memory_entry=memory_target.primary if memory_target is not None else None,
                 governance=settings.governance,
                 secret_default_ref=secret_default,
+                role=role_obj,
             )
         except BaseException:
             if isinstance(memory, MemoryHost):
@@ -483,7 +510,15 @@ class AppState:
             work_modes=tuple(modes),
             active_main_target=main_target,
             interactive=bool(interactive),
+            instance_id=instance.id,
+            instance_display=instance.display_name,
+            role_id=role_id,
+            role_obj=role_obj,
         )
+        try:
+            session_roles.save(session_id, role_id, DB_FILE)
+        except Exception:
+            logging.getLogger(__name__).warning("记录会话角色失败", exc_info=True)
         state.completer.status_provider = state.command_status
         return state
 
@@ -513,21 +548,61 @@ class AppState:
     def delegation_owner(self) -> tuple[str, str]:
         return str(self.settings.get("memory.user_id")), self.session_id
 
+    def _current_instance_role_id(self) -> str:
+        try:
+            return instances.get_instance(instances.current_instance_id()).role
+        except instances.InstanceError:
+            return role_lib.DEFAULT_ROLE_ID
+
+    @staticmethod
+    def _role_for(role_id: str) -> Any:
+        role = role_lib.get_role(role_id)
+        if role is None:
+            logging.getLogger(__name__).warning("角色不存在，已回落 default：%s", role_id)
+            return role_lib.get_role(role_lib.DEFAULT_ROLE_ID) or role_lib.default_role()
+        return role
+
     def select_session(self, session: AgentSession | None, *, keep_work_mode: bool = False) -> None:
         """新建或续接 Agent 会话；除 `/fork` 显式保留外，工作模式重置回 default。
 
-        目标契约随会话持久化：离开会话时进行中的目标转暂停；`/fork` 复制一份暂停目标；
-        切回或续接恢复该会话的目标（进行中一律转暂停，需用户显式继续）。仅当注入系统
-        提示词的目标文本变化时重建执行体。重建失败时会话切换连同目标状态一并撤回。
+        目标契约与创建时的身份角色随会话持久化：离开会话时进行中的目标转暂停；`/fork`
+        复制一份暂停目标与角色；切回或续接恢复该会话的角色；新建会话取当前 Agent 的身份角色。
+        角色定义变化只在新建会话/下次启动时生效，当前会话不变。重建失败时会话切换连同
+        目标与角色状态一并撤回。
         """
         session_id = session.session_id if session is not None else new_session_id(self.settings)
         if session_id == self.session_id:
             return
         previous_session = self.session_id
-        previous_mode = self.work_mode
+        previous_work_mode = self.work_mode
         previous_goal = self.goal
         previous_injection = self.active_goal_sections()
         approved_before, context_before = set(self.approved), self.context_tokens
+        previous_role_id, previous_role_obj = self.role_id, self.role_obj
+        previous_target = self.active_main_target
+        previous_provider, previous_model = self.provider, self.model_id
+        previous_permission_mode = self.mode
+        if session is None:
+            role_id = self._current_instance_role_id()
+            role_save_needed = True
+        elif keep_work_mode:
+            stored = session_roles.load(session_id, DB_FILE) or session_roles.load(previous_session, DB_FILE)
+            role_id = stored or self._current_instance_role_id()
+            role_save_needed = True
+        else:
+            stored = session_roles.load(session_id, DB_FILE)
+            role_id = stored or self._current_instance_role_id()
+            role_save_needed = stored is None
+        role_obj = self._role_for(role_id)
+        new_target = resolve_role_target(
+            role_obj, "main", self.settings.governance(), self.catalog, self.secret_default_ref()
+        )
+        previous_signature = previous_target.signature if previous_target is not None else None
+        role_changed = (
+            role_id != previous_role_id
+            or role_obj != previous_role_obj
+            or new_target.signature != previous_signature
+        )
         copied_modes = False
         if self.interactive:
             if previous_goal is not None and previous_goal.status == STATUS_ACTIVE:
@@ -537,9 +612,16 @@ class AppState:
                 copied_modes = True
                 if previous_goal is not None:
                     goal_store.copy(previous_session, session_id, DB_FILE)
+                    goal_roles.copy(previous_session, session_id, DB_FILE)
         self.session_id = session_id
         self.approved.clear()
         self.context_tokens = None
+        if role_changed:
+            self.role_id = role_id
+            self.role_obj = role_obj
+            self.active_main_target = new_target
+            self.provider, self.model_id = new_target.primary.provider, new_target.primary.model_id
+            self.mode = narrow_mode(self.mode, getattr(role_obj, "sandbox_mode", None))
         loaded = goal_store.load(session_id, DB_FILE) if self.interactive else None
         target_before = loaded
         if loaded is not None:
@@ -554,10 +636,14 @@ class AppState:
             # 会话切换不能在目标会话上调用源模式的 on_switch。
             if not keep_work_mode:
                 self.work_mode = "default"
-            if self.work_mode != previous_mode or self.active_goal_sections() != previous_injection:
+            if (
+                self.work_mode != previous_work_mode
+                or role_changed
+                or self.active_goal_sections() != previous_injection
+            ):
                 self.rebuild_runnable()
         except Exception:
-            self.work_mode = previous_mode
+            self.work_mode = previous_work_mode
             if copied_modes:
                 for item in mode_store.list_for_session(session_id, DB_FILE):
                     if item.mode_id != "goal":
@@ -572,13 +658,24 @@ class AppState:
             self.session_id = previous_session
             self.approved.update(approved_before)
             self.context_tokens = context_before
+            if role_changed:
+                self.role_id = previous_role_id
+                self.role_obj = previous_role_obj
+                self.active_main_target = previous_target
+                self.provider, self.model_id = previous_provider, previous_model
+                self.mode = previous_permission_mode
             raise
         if self.interactive:
-            notify_work_mode_switch(self, previous_mode, "default", previous_session, db_file=DB_FILE)
+            notify_work_mode_switch(self, previous_work_mode, "default", previous_session, db_file=DB_FILE)
             for item in mode_store.list_for_session(session_id, DB_FILE):
                 if item.mode_id != "goal" and (item.status == STATUS_ACTIVE or item.run_authorized):
                     mode_store.save(replace(item, status=STATUS_PAUSED, run_authorized=False,
                                             pause_reason=PAUSE_RESTORE), DB_FILE)
+        if role_save_needed:
+            try:
+                session_roles.save(session_id, role_id, DB_FILE)
+            except Exception:
+                logging.getLogger(__name__).warning("记录会话角色失败", exc_info=True)
         self.shell_outputs.clear()
         if self.background_delegation is not None:
             self.background_delegation.cancel_owner(
@@ -748,17 +845,26 @@ class AppState:
         )
         previous = self.goal
         previous_mode = self.work_mode
+        previous_snapshot = goal_roles.load(self.session_id, DB_FILE)
         # `/goal` 是 goal 内置工作模式的入口命令：设定目标即进入 goal 模式并重建执行体。
         self.goal_clarifying = False
         self.work_mode = "goal"
         goal_store.save(self.session_id, goal, DB_FILE)
+        goal_roles.save(
+            self.session_id, self.role_id, role_lib.role_fingerprint(self.role_obj), DB_FILE
+        )
         try:
             self._apply_goal_state(goal)
         except Exception:
             if previous is None:
                 goal_store.delete(self.session_id, DB_FILE)
+                goal_roles.delete(self.session_id, DB_FILE)
             else:
                 goal_store.save(self.session_id, previous, DB_FILE)
+                if previous_snapshot is not None:
+                    goal_roles.save(self.session_id, previous_snapshot[0], previous_snapshot[1], DB_FILE)
+                else:
+                    goal_roles.delete(self.session_id, DB_FILE)
             self.goal = previous
             self.work_mode = previous_mode
             raise
@@ -787,6 +893,10 @@ class AppState:
             raise ValueError("当前处于 plan 模式，离开后目标保持暂停；如需现在继续请先切回 default 并显式继续")
         if self.goal_clarifying:
             raise ValueError("请先批准或取消当前目标草案")
+        snapshot = goal_roles.load(self.session_id, DB_FILE)
+        current_fp = role_lib.role_fingerprint(self.role_obj)
+        if snapshot is not None and (snapshot[0] != self.role_id or snapshot[1] != current_fp):
+            raise ValueError("当前生效角色与目标契约职责不兼容，目标保持暂停；请切回兼容角色或重新设定目标。")
         if goal.pause_kind == PAUSE_LIMIT or goal.turns >= goal.max_turns:
             goal = replace(goal, turns=0, turns_total=max(goal.turns_total, goal.turns))
         self.set_work_mode("goal")
@@ -813,6 +923,7 @@ class AppState:
         if previous is None:
             return
         goal_store.delete(self.session_id, DB_FILE)
+        goal_roles.delete(self.session_id, DB_FILE)
         try:
             self._apply_goal_state(None)
         except Exception:
@@ -848,6 +959,12 @@ class AppState:
         """统一更新权限写边界与审批偏好：先重建执行体，通过后再持久化为启动默认。"""
         if mode is not None and mode not in MODES:
             raise ValueError(f"未知权限模式：{mode}")
+        if mode is not None:
+            cap = getattr(getattr(self, "role_obj", None), "sandbox_mode", None)
+            if cap and narrow_mode(mode, cap) != mode:
+                raise ValueError(
+                    f"当前角色 {self.role_id} 的权限上限为 {narrow_mode(mode, cap)}，不能切换到 {mode}"
+                )
         if approval is not None and approval not in APPROVAL_POLICIES:
             raise ValueError(f"未知审批偏好：{approval}")
         prev_mode, prev_approval = self.mode, self.approval
@@ -1013,6 +1130,7 @@ class AppState:
             memory_entry=memory_target.primary if memory_target is not None else None,
             governance=self.settings.governance,
             secret_default_ref=secret_default,
+            role=self.role_obj,
         )
 
     def command_status(self) -> Dict[str, str]:
@@ -1207,7 +1325,7 @@ class AppState:
         old_main = self.resolved_main_target()
         old_mem = self.resolved_memory_target()
 
-        new_main = resolve_role(ROLE_CHAT, new_gov, self.catalog, secret_default)
+        new_main = resolve_role_target(self.role_obj, "main", new_gov, self.catalog, secret_default)
         resolve_role(ROLE_SUBAGENT, new_gov, self.catalog, secret_default)
         new_mem = (
             resolve_role(ROLE_MEMORY, new_gov, self.catalog, secret_default)
@@ -1292,7 +1410,7 @@ class AppState:
         if not deep_ok:
             gov, reverted_deep = gov.revert_deep_bindings()
 
-        new_main = resolve_role(ROLE_CHAT, gov, new_catalog, new_secret_default)
+        new_main = resolve_role_target(self.role_obj, "main", gov, new_catalog, new_secret_default)
         candidate_settings = self.settings.with_governance(gov) if reverted_deep else self.settings
         candidate_runnable = self._build_runnable_for(
             new_catalog, candidate_settings, new_main, new_secret_default, new_scope,
@@ -1337,7 +1455,9 @@ class AppState:
     def apply_settings(self) -> None:
         """配置改完：先试构，再落盘。"""
         new_catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
-        new_main = resolve_role(ROLE_CHAT, self.settings.governance(), new_catalog, self.secret_default_ref())
+        new_main = resolve_role_target(
+            self.role_obj, "main", self.settings.governance(), new_catalog, self.secret_default_ref()
+        )
         new_scope = scope_of(new_catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
         candidate_runnable = self._build_runnable_for(
             new_catalog, self.settings, new_main, self.secret_default_ref(), new_scope,

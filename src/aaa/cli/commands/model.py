@@ -35,7 +35,7 @@ from .models import _show as _show_capabilities
 from .shared import _menu
 
 _PICK_MANAGE_LIST = "__manage_list__"
-_PICK_MANAGE_ROLES = "__manage_roles__"
+_PICK_MANAGE_TYPES = "__manage_types__"
 _DIRECT_NOTE = "直绑单模型"
 
 
@@ -104,7 +104,7 @@ def _format_table_summary(state: AppState, name: str, gov: ModelGovernance) -> s
     kind = TABLE_KINDS[name]
     if not entries:
         if name == "fast":
-            return "未配置（自动回落 default）"
+            return "未配置（自动回落 DEFAULT）"
         if name == "default":
             return f"未配置（兜底 {state.secret_default_ref().display}）"
         return "未配置"
@@ -117,7 +117,7 @@ def _format_table_summary(state: AppState, name: str, gov: ModelGovernance) -> s
 def _print_apply_feedback(result: dict) -> None:
     if result.get("reverted_deep"):
         names = "、".join(result["reverted_deep"])
-        print(f"{GLYPH['dot']} deep 表已清空，模型类型 {names} 已自动退回 default 表。")
+        print(f"{GLYPH['dot']} DEEP 表已清空，模型类型 {names} 已自动退回 DEFAULT 表。")
     if result.get("rebuilt"):
         target = result["main_target"]
         think = f"（{target.primary.thinking}）" if target.primary.thinking != THINKING_DEFAULT else ""
@@ -142,7 +142,7 @@ def _show_tables(state: AppState) -> None:
         print(f"\n  [{heading}]")
         for name in names:
             entries = gov.table(name).entries
-            print(f"    {name}: {_format_table_summary(state, name, gov)}")
+            print(f"    {_tier_label(name)}: {_format_table_summary(state, name, gov)}")
             for idx, entry in enumerate(entries):
                 tag = "主" if idx == 0 else f"备{idx}"
                 think = f"  thinking={entry.thinking}" if TABLE_KINDS[name] == MODEL_KIND_LLM and entry.thinking != THINKING_DEFAULT else ""
@@ -256,20 +256,20 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
 
 def _model_list_command(state: AppState, arg: str, interactive: bool = False) -> bool:
     """返回 True 表示交互路径要求回到 `/model` 主菜单。"""
-    if arg == "show":
+    if arg.lower() == "show":
         _show_tables(state)
         return False
-    if arg in TABLE_NAMES:
-        _edit_single_table(state, arg)
+    if arg.lower() in TABLE_NAMES:
+        _edit_single_table(state, arg.lower())
         return False
     if arg:
-        print("用法：/model list [show | fast | default | deep | embedding]")
+        print("用法：/model list [show | FAST | DEFAULT | DEEP | embedding]")
         return False
     while True:
         gov = state.settings.governance()
         items = [picker.Item(None, "LLM 档位表", header=True)]
         for name in CHAT_TABLES:
-            items.append(picker.Item(name, f"{name:<10} {_format_table_summary(state, name, gov)}"))
+            items.append(picker.Item(name, f"{_tier_label(name):<10} {_format_table_summary(state, name, gov)}"))
         items.append(picker.Item(None, "embedding 表（重启生效，不跨模型 fallback）", header=True))
         for name in EMBED_TABLES:
             items.append(picker.Item(name, f"{name:<10} {_format_table_summary(state, name, gov)}"))
@@ -279,10 +279,14 @@ def _model_list_command(state: AppState, arg: str, interactive: bool = False) ->
         _edit_single_table(state, str(picked))
 
 
+def _tier_label(name: str) -> str:
+    return name.upper() if name in CHAT_TABLES else name
+
+
 def _format_role_binding(state: AppState, role_id: str, gov: ModelGovernance) -> str:
     binding = gov.role(role_id)
     if binding.table is not None:
-        raw_desc = f"表:{binding.table}"
+        raw_desc = f"表:{_tier_label(binding.table)}"
     else:
         assert binding.direct is not None
         think = f"[{binding.direct.thinking}]" if binding.direct.thinking != THINKING_DEFAULT else ""
@@ -300,7 +304,7 @@ def _format_role_binding(state: AppState, role_id: str, gov: ModelGovernance) ->
     return f"{raw_desc}  {target_desc}{extra}"
 
 
-def _show_roles(state: AppState) -> None:
+def _show_types(state: AppState) -> None:
     gov = state.settings.governance()
     print("模型类型绑定（第 3 层）")
     for heading, specs in roles_by_group():
@@ -309,7 +313,7 @@ def _show_roles(state: AppState) -> None:
             print(f"    {spec.id:<16} {spec.label:<10} {_format_role_binding(state, spec.id, gov)}")
 
 
-def _edit_single_role(state: AppState, role_id: str) -> None:
+def _edit_single_type(state: AppState, role_id: str) -> None:
     spec = ROLE_BY_ID[role_id]
     gov = state.settings.governance()
     allowed_tables = table_names_for_kind(spec.kind)
@@ -359,10 +363,10 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
 def _model_types_command(state: AppState, arg: str, interactive: bool = False) -> bool:
     """返回 True 表示交互路径要求回到 `/model` 主菜单。"""
     if arg == "show":
-        _show_roles(state)
+        _show_types(state)
         return False
     if arg in ROLE_BY_ID:
-        _edit_single_role(state, arg)
+        _edit_single_type(state, arg)
         return False
     if arg:
         print(f"用法：/model types [show | {' | '.join(ROLE_BY_ID)}]")
@@ -379,7 +383,7 @@ def _model_types_command(state: AppState, arg: str, interactive: bool = False) -
         picked = _menu(state, "模型类型绑定（第 3 层）", items)
         if picked in (picker.BACK, picker.ABORT):
             return interactive
-        _edit_single_role(state, str(picked))
+        _edit_single_type(state, str(picked))
 
 
 def _switch_main_interactive(state: AppState) -> None:
@@ -392,7 +396,7 @@ def _switch_main_interactive(state: AppState) -> None:
                                      description=_score_suffix(state, ref.provider, ref.model_id)))
     items.append(picker.Item(None, "模型治理（进阶）", header=True))
     items.append(picker.Item(_PICK_MANAGE_LIST, "管理模型候选档位与清单表（/model list）"))
-    items.append(picker.Item(_PICK_MANAGE_ROLES, "管理模型类型绑定（/model types）"))
+    items.append(picker.Item(_PICK_MANAGE_TYPES, "管理模型类型绑定（/model types）"))
 
     default_key = state.model_ref.display if state.model_ref in scope else None
 
@@ -409,7 +413,7 @@ def _switch_main_interactive(state: AppState) -> None:
             if _model_list_command(state, "", interactive=True):
                 continue
             return
-        if picked == _PICK_MANAGE_ROLES:
+        if picked == _PICK_MANAGE_TYPES:
             if _model_types_command(state, "", interactive=True):
                 continue
             return

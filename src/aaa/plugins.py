@@ -41,7 +41,13 @@ from agno.skills.loaders.local import LocalSkills
 from agno.tools.function import Function
 
 from .boundary.policy import set_tool_meta
-from .config.paths import HOME_DIR, MODES_DIR, USER_SKILLS_DEFAULT
+from .config.paths import (
+    COMMANDS_DIR,
+    EXTENSIONS_DIR,
+    HOME_DIR,
+    MODES_DIR,
+    USER_SKILLS_DEFAULT,
+)
 from .config.settings import _toml_value, parse_skill_dirs
 from .extensions.loader import PythonExtension, discover_python_extensions
 from .extensions.protocol import (
@@ -137,7 +143,7 @@ BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
     "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork", "goal", "work",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
-    "session", "new", "restart", "exit", "q",
+    "session", "new", "restart", "exit", "q", "agents", "roles",
 })
 RESERVED_MODE_IDS = frozenset({"default", "plan", "goal"})
 PLAN_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "plan-mode.md"
@@ -896,8 +902,8 @@ def force_close_mcp_sessions(timeout: float = 0.5) -> None:
     close_mcp_sessions(timeout=timeout)
 
 
-COMMANDS_DIR_DEFAULT = Path.home() / ".aaa" / "commands"
-EXTENSIONS_DIR_DEFAULT = Path.home() / ".aaa" / "extensions"
+COMMANDS_DIR_DEFAULT = COMMANDS_DIR
+EXTENSIONS_DIR_DEFAULT = EXTENSIONS_DIR
 
 MCP_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -953,8 +959,8 @@ def resolve_user_skill_dirs(
     raw = str(settings.get("skills.user_dirs") or "").strip()
     if not raw:
         return ()
-    if default_dirs is not None and raw == USER_SKILLS_DEFAULT:
-        return tuple(default_dirs)
+    if raw == USER_SKILLS_DEFAULT:
+        return fallback
     return parse_skill_dirs(raw)
 
 
@@ -1014,7 +1020,7 @@ def make_create_tools(settings: Optional["SettingsLike"] = None):
         return f"已创建 {kind}:{name} → {target}。{hint}。"
 
     def create_skill(name: str, content: str, force: bool = False) -> str:
-        """安装一个技能到当前配置的用户级技能目录（默认 `~/.aaa/skills/<name>/SKILL.md`）。
+        """安装一个技能到当前配置的用户级技能目录（默认当前 Agent 的 `skills/<name>/SKILL.md`）。
 
         Args:
             name: 技能名，[a-z0-9][a-z0-9_-]*；与目录名一致。
@@ -1068,7 +1074,7 @@ def make_create_tools(settings: Optional["SettingsLike"] = None):
         name="create_skill",
         description=(
             "安装 aaa 技能：把 SKILL.md 全文（frontmatter 含 name/description）写到"
-            "当前配置的用户级技能目录（默认 ~/.aaa/skills/<名>/；用户级技能关闭时拒绝创建）。"
+            "当前配置的用户级技能目录（默认当前 Agent 的 skills/<名>/；用户级技能关闭时拒绝创建）。"
             "同名已存在时默认拒绝（force=true 覆盖，需先向用户确认）。"
             "安装需用户确认，重启 aaa 生效。"
         ),

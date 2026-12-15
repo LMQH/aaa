@@ -300,6 +300,7 @@ def _edit_channel(
             "启用哪些模型",
             [picker.Item(model, model) for model in discovered],
             checked=[model for model in discovered if model in previous],
+            subtitle="可多选：上下移动，空格键勾选或取消，选好后按回车确认",
             theme=theme,
         )
         if chosen in (picker.BACK, picker.ABORT):

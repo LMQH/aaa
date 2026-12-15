@@ -286,21 +286,37 @@ try {
     $env:Path = "$bin$pathSep$env:Path"
 
     $runPath = $null
-    $aaa = Get-Command aaa -ErrorAction SilentlyContinue
-    if ($aaa) {
-        $runPath = Get-CommandFilePath $aaa
-    }
-    if (-not $runPath) {
-        foreach ($name in @("aaa.exe", "aaa")) {
-            $candidate = [System.IO.Path]::Combine($bin, $name)
-            if (Test-Path -LiteralPath $candidate) {
-                $runPath = $candidate
-                break
-            }
+    foreach ($name in @("aaa.exe", "aaa")) {
+        $candidate = [System.IO.Path]::Combine($bin, $name)
+        if (Test-Path -LiteralPath $candidate) {
+            $runPath = $candidate
+            break
         }
     }
     if (-not $runPath) {
-        throw "安装完成，但 aaa 不在 PATH；可直接执行 $bin\aaa"
+        throw "安装未完成：找不到 $bin\aaa"
+    }
+    $checkLayout = $true
+    if ($Version -or $Wheel) {
+        $usage = & $runPath --help
+        if ($LASTEXITCODE -ne 0) { throw "无法检查已安装的 aaa" }
+        $checkLayout = [bool]($usage -match "--post-install")
+    }
+    if ($checkLayout) {
+        if ($env:OS -eq "Windows_NT" -and [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+            # 旧版更新器将脚本 stdin 指向 NUL；仅在有控制台时重新连接键盘。
+            Push-Location -LiteralPath $bin
+            try {
+                & "$env:SystemRoot\System32\cmd.exe" /d /c '.\aaa.exe --post-install <CON'
+            } finally {
+                Pop-Location
+            }
+        } else {
+            & $runPath --post-install
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "升级尚未完成，请在终端运行 aaa 完成数据迁移。"
+        }
     }
     $versionOutput = & $runPath --version
     $exitCode = $LASTEXITCODE
