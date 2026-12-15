@@ -137,6 +137,7 @@ from .ui import (
 )
 from .update import run_update
 from .usage_stats import note_used
+from .work_mode_runtime import advance_work_mode_runtime
 
 # 退出码：0 成功，1 运行失败/会话不存在，2 用法/配置问题，130 被中断。
 logger = logging.getLogger(__name__)
@@ -1690,6 +1691,14 @@ def _run_application(
                 for line in contract_card_lines(contract):
                     print(sanitize(line))
                 print(f"{GLYPH['dot']} 契约草案已生成，输入 /goal 打开批准面板。")
+            mode_info = summary.get("work_mode_runtime")
+            if isinstance(mode_info, dict):
+                notice = mode_info.get("notice")
+                if notice:
+                    print(f"{GLYPH['dot']} {notice}")
+                next_prompt = mode_info.get("next")
+                if next_prompt and controller is not None:
+                    controller.goal_next = next_prompt
 
         def start_turn(text: str, images: Optional[List] = None, *, background_results=None,
                        auto_goal: bool = False) -> None:
@@ -1740,6 +1749,13 @@ def _run_application(
                     goal_info = {"notice": f"目标状态处理失败：{exc}"}
                 if goal_info is not None:
                     summary["goal"] = goal_info
+                try:
+                    mode_info = advance_work_mode_runtime(state, session_id, summary, user_text)
+                except Exception as exc:
+                    logger.exception("advancing work mode runtime failed")
+                    mode_info = {"notice": f"工作模式运行处理失败：{exc}", "next": None}
+                if mode_info is not None:
+                    summary["work_mode_runtime"] = mode_info
                 if (not background_wake and not auto_goal and not summary.get("error")
                         and not summary.get("cancelled") and not handle["cancel_requested"]):
                     if hasattr(state, "resolved_tiny_target"):
