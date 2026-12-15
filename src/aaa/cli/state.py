@@ -85,6 +85,7 @@ from ..sessions.goals import (
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
 from .errors import display_message, identify_exc
+from .goal_contract import GoalContract, parse_goal_contract
 from .render import sanitize
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
@@ -330,6 +331,12 @@ class AppState:
     active_plan_proposal: Optional[Any] = None
     # 当前会话的目标契约（完成条件 + 预算 + 状态）；持久化在 sessions.db 的 aaa_session_goal。
     goal: Optional[Goal] = None
+    # `/goal` 澄清阶段草案：批准前不写入正式目标、不启动无人值守续跑；澄清阶段强制只读。
+    goal_clarifying: bool = False
+    goal_draft_condition: str = ""
+    goal_draft_token_budget: Optional[int] = None
+    goal_draft_max_turns: Optional[int] = None
+    goal_contract_draft: Optional[GoalContract] = None
     # 是否交互主会话：目标模式只在交互主会话加载与注入。
     interactive: bool = False
     # 当前生效的主对话解析目标（单次 --model 覆盖时与持久化角色分离，不写盘）。
@@ -625,6 +632,86 @@ class AppState:
                 self.goal = previous
                 raise
 
+    def begin_goal_clarification(
+        self, condition: str, *, token_budget: Optional[int] = None,
+        max_turns: Optional[int] = None,
+    ) -> str:
+        """进入 goal 澄清阶段：记录草案、切到 goal 只读澄清，不设定正式目标。"""
+        if self.work_mode == "plan":
+            raise ValueError("当前处于 plan 模式，请先切回 default 再设定目标")
+        condition = str(condition or "").strip()
+        if not condition:
+            raise ValueError("目标条件不能为空")
+        previous = (self.goal_clarifying, self.goal_draft_condition, self.goal_draft_token_budget,
+                    self.goal_draft_max_turns, self.goal_contract_draft, self.work_mode)
+        try:
+            self.goal_draft_condition = condition
+            self.goal_draft_token_budget = token_budget
+            self.goal_draft_max_turns = max_turns
+            self.goal_contract_draft = None
+            self.goal_clarifying = True
+            if self.work_mode != "goal":
+                self.set_work_mode("goal")
+        except Exception:
+            (self.goal_clarifying, self.goal_draft_condition, self.goal_draft_token_budget,
+             self.goal_draft_max_turns, self.goal_contract_draft, self.work_mode) = previous
+            raise
+        return condition
+
+    def receive_goal_clarification(self, text: str) -> Optional[GoalContract]:
+        """解析澄清轮输出；补齐五节契约后保存为待批准草案。"""
+        if not self.goal_clarifying:
+            return None
+        contract = parse_goal_contract(text)
+        if contract is not None:
+            self.goal_contract_draft = contract
+        return contract
+
+    def approve_goal_contract(self) -> Goal:
+        """显式批准当前契约草案：写入正式目标并开始无人值守首轮。"""
+        contract = self.goal_contract_draft
+        if contract is None:
+            raise ValueError("当前没有待批准的目标契约草案")
+        labels = (
+            ("目标与完成条件", contract.outcome),
+            ("交付物与验收证据", contract.deliverables),
+            ("约束与不变项", contract.constraints),
+            ("边界", contract.boundaries),
+            ("何时停下问用户", contract.stop_conditions),
+        )
+        condition = "\n".join(f"{label}：{value}" for label, value in labels)
+        previous = (self.goal_clarifying, self.goal_contract_draft, self.goal_draft_condition,
+                    self.goal_draft_token_budget, self.goal_draft_max_turns)
+        self.goal_clarifying = False
+        try:
+            goal = self.set_goal(
+                condition,
+                token_budget=self.goal_draft_token_budget,
+                max_turns=self.goal_draft_max_turns,
+            )
+        except Exception:
+            (self.goal_clarifying, self.goal_contract_draft, self.goal_draft_condition,
+             self.goal_draft_token_budget, self.goal_draft_max_turns) = previous
+            raise
+        self.goal_contract_draft = None
+        self.goal_draft_condition = ""
+        self.goal_draft_token_budget = None
+        self.goal_draft_max_turns = None
+        return goal
+
+    def cancel_goal_clarification(self) -> None:
+        """取消澄清草案：不设定目标，保持 goal 模式。"""
+        self.goal_clarifying = False
+        self.goal_contract_draft = None
+        self.goal_draft_condition = ""
+        self.goal_draft_token_budget = None
+        self.goal_draft_max_turns = None
+        if self.work_mode == "goal":
+            try:
+                self.rebuild_runnable()
+            except Exception:
+                logging.getLogger(__name__).warning("rebuilding after cancel clarification failed", exc_info=True)
+
     def set_goal(self, condition: str, *, token_budget: Optional[int] = None,
                  max_turns: Optional[int] = None) -> Goal:
         """由用户设定（或替换）当前会话目标并开始持久化；注入生效失败则回滚。"""
@@ -637,6 +724,7 @@ class AppState:
         previous = self.goal
         previous_mode = self.work_mode
         # `/goal` 是 goal 内置工作模式的入口命令：设定目标即进入 goal 模式并重建执行体。
+        self.goal_clarifying = False
         self.work_mode = "goal"
         goal_store.save(self.session_id, goal, DB_FILE)
         try:
@@ -857,8 +945,10 @@ class AppState:
         return f"{prefix}{main.primary.model_id}{suffix}"
 
     def effective_sandbox_mode(self) -> str:
-        """模式阶段约束：只允许收窄权限；plan 阶段强制只读，不修改用户权限配置。"""
-        return "read-only" if self.work_mode == "plan" else self.mode
+        """模式阶段约束：只允许收窄权限；plan 与 goal 澄清阶段强制只读。"""
+        if self.work_mode == "plan" or self.goal_clarifying:
+            return "read-only"
+        return self.mode
 
     def _build_runnable_for(
         self,

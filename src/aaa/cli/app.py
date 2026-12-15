@@ -80,7 +80,11 @@ from .commands import (
     show_knowledge_status,
     show_memory_status,
 )
-from .commands.goal import goal_panel, goal_subcommand, set_goal_command
+from .commands.goal import (
+    begin_goal_clarification_command,
+    goal_panel,
+    goal_subcommand,
+)
 from .commands.passthrough import attach_outputs, neutralize_tag
 from .commands.work import work_command
 from .controller import Controller
@@ -88,11 +92,12 @@ from .errors import display_message, identify_exc
 from .git_status import read_status
 from .goal import (
     advance_session_goal,
+    build_clarification_prompt,
     build_continue_prompt,
     fmt_tokens,
-    format_status,
     goal_kickoff_message,
 )
+from .goal_contract import contract_card_lines
 from .key_input import (
     create_cli_input,
     extended_keys,
@@ -1680,6 +1685,11 @@ def _run_application(
                 next_prompt = goal_info.get("next")
                 if next_prompt and controller is not None:
                     controller.goal_next = next_prompt
+            contract = summary.get("goal_contract")
+            if contract is not None:
+                for line in contract_card_lines(contract):
+                    print(sanitize(line))
+                print(f"{GLYPH['dot']} 契约草案已生成，输入 /goal 打开批准面板。")
 
         def start_turn(text: str, images: Optional[List] = None, *, background_results=None,
                        auto_goal: bool = False) -> None:
@@ -1716,6 +1726,11 @@ def _run_application(
                     sandbox_policy_obj=policy_obj, on_usage=on_usage,
                 )
                 user_text = "" if (background_wake or auto_goal) else text
+                if getattr(state, "goal_clarifying", False) and not summary.get("error") \
+                        and not summary.get("cancelled") and not summary.get("interrupted"):
+                    contract = state.receive_goal_clarification(str(summary.get("content") or ""))
+                    if contract is not None:
+                        summary["goal_contract"] = contract
                 try:
                     goal_info = advance_session_goal(
                         state, session_id, summary, user_text, was_active=goal_was_active,
@@ -2013,23 +2028,25 @@ def _run_application(
                 session.completer = state.completer
                 if not argument:
                     action = goal_panel(state)
-                    if action == "resume" and state.goal is not None:
+                    if action == "start" and state.goal is not None:
+                        start_turn(goal_kickoff_message(state.goal))
+                    elif action == "resume" and state.goal is not None:
                         start_turn(build_continue_prompt(state.goal), auto_goal=True)
                     return
-                if argument.lower() in ("pause", "resume", "stop", "clear", "status"):
+                if argument.lower() in ("pause", "resume", "stop", "clear", "status", "approve", "cancel"):
                     action = goal_subcommand(state, argument)
-                    if action == "resume" and state.goal is not None:
+                    if action == "start" and state.goal is not None:
+                        start_turn(goal_kickoff_message(state.goal))
+                    elif action == "resume" and state.goal is not None:
                         start_turn(build_continue_prompt(state.goal), auto_goal=True)
                     return
                 try:
-                    goal = set_goal_command(state, argument)
+                    condition = begin_goal_clarification_command(state, argument)
                 except ValueError as exc:
                     print(f"{GLYPH['fail']} {exc}")
                     return
-                print(f"{GLYPH['ok']} 目标已设定")
-                for line in format_status(goal).splitlines():
-                    print(sanitize(line))
-                start_turn(goal_kickoff_message(goal))
+                print(f"{GLYPH['ok']} 已进入目标澄清阶段（只读）；模型产出契约后输入 /goal 批准")
+                start_turn(build_clarification_prompt(condition))
                 return
             if name in state.plugin_commands:
                 _, _, argument = text.partition(" ")

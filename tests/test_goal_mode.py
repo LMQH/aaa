@@ -699,6 +699,39 @@ class GoalStateTest(unittest.TestCase):
         self.assertIsNone(state.goal)
         self.assertNotIn("<active_goal>", state.runnable.instructions)
 
+    def test_goal_clarification_draft_approval_and_cancel(self) -> None:
+        state = self._start(interactive=True)
+        original_mode = state.mode
+        condition = state.begin_goal_clarification("修复登录并跑通测试", max_turns=4)
+        self.assertEqual(condition, "修复登录并跑通测试")
+        self.assertEqual(state.work_mode, "goal")
+        self.assertIsNone(state.goal)
+        self.assertEqual(state.effective_sandbox_mode(), "read-only")
+        text = """<goal_contract>
+<outcome>pytest 全部通过</outcome>
+<deliverables>修复代码与测试输出</deliverables>
+<constraints>不修改公开接口</constraints>
+<boundaries>仅限 src 与 tests</boundaries>
+<stop_conditions>需要改数据库时停下询问</stop_conditions>
+</goal_contract>"""
+        contract = state.receive_goal_clarification(text)
+        self.assertIsNotNone(contract)
+        self.assertIs(state.goal_contract_draft, contract)
+        approved = state.approve_goal_contract()
+        self.assertEqual(approved.max_turns, 4)
+        self.assertIn("目标与完成条件：pytest 全部通过", approved.condition)
+        self.assertIsNone(state.goal_contract_draft)
+        self.assertFalse(state.goal_clarifying)
+        self.assertEqual(state.effective_sandbox_mode(), original_mode)
+
+        state.clear_goal()
+        state.begin_goal_clarification("取消草案")
+        state.receive_goal_clarification(text)
+        state.cancel_goal_clarification()
+        self.assertIsNone(state.goal)
+        self.assertFalse(state.goal_clarifying)
+        self.assertIsNone(state.goal_contract_draft)
+
     def test_needs_user_reply_requires_judge_clearance(self) -> None:
         state = self._start(interactive=True)
         state.set_goal("阻塞解除测试")

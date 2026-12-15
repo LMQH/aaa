@@ -2,7 +2,9 @@
 
 from typing import Optional
 
+from ...config.paths import DB_FILE
 from ...sessions.goals import STATUS_ACTIVE, STATUS_PAUSED
+from ...sessions.work_modes import list_for_session
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
@@ -28,6 +30,17 @@ def _goal_choices(state: AppState):
     return items
 
 
+def _print_saved_modes(state: AppState) -> None:
+    try:
+        saved = [item for item in list_for_session(state.session_id, DB_FILE) if item.mode_id != "goal"]
+    except Exception:
+        saved = []
+    for item in saved:
+        elapsed = f"{item.elapsed_ms / 1000:.1f}s" if item.elapsed_ms else "0s"
+        print(f"{GLYPH['dot']} 已保存模式 {item.mode_id}：{item.status} · {elapsed}"
+              + (" · 模式不可用" if not item.available else ""))
+
+
 def work_command(state: AppState, argument: str) -> Optional[str]:
     """执行 `/work`；`resume` 返回 'resume' 供外层发起续跑轮，其余返回 None。"""
     argument = str(argument or "").strip()
@@ -38,6 +51,7 @@ def work_command(state: AppState, argument: str) -> Optional[str]:
             print(f"{GLYPH['fail']} {exc}")
             return None
     print(f"{GLYPH['dot']} 当前工作模式：{getattr(state, 'work_mode', 'default')}")
+    _print_saved_modes(state)
     if state.goal is None:
         print(f"{GLYPH['dot']} 当前会话没有任务。{WORK_USAGE}；设定目标请用 {goal_usage().split('；')[0]}")
         return None

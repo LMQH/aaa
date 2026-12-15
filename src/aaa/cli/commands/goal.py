@@ -5,6 +5,7 @@ from typing import Optional
 from ...sessions.goals import STATUS_ACTIVE, STATUS_PAUSED, Goal
 from .. import picker
 from ..goal import format_status, parse_goal_argument
+from ..goal_contract import contract_card_lines
 from ..goal_report import format_goal_report
 from ..render import sanitize
 from ..state import AppState
@@ -22,8 +23,41 @@ def set_goal_command(state: AppState, argument: str) -> Goal:
     return state.set_goal(condition, token_budget=budget, max_turns=turns)
 
 
+def begin_goal_clarification_command(state: AppState, argument: str) -> str:
+    """解析 `/goal <初始目标>` 并进入澄清草案阶段，返回初始条件。"""
+    condition, budget, turns = parse_goal_argument(argument, state.settings)
+    return state.begin_goal_clarification(condition, token_budget=budget, max_turns=turns)
+
+
 def goal_panel(state: AppState) -> Optional[str]:
-    """`/goal` 无参数时的状态面板；返回 'resume' 表示用户在面板里继续了目标。"""
+    """`/goal` 无参数时的状态面板；返回 'resume'/'start' 供外层触发续跑或首轮。"""
+    draft = getattr(state, "goal_contract_draft", None)
+    if getattr(state, "goal_clarifying", False) and draft is not None:
+        for line in contract_card_lines(draft):
+            print(sanitize(line))
+        picked = _menu(
+            state, "目标契约", [
+                picker.Item("approve", "批准并开始"),
+                picker.Item("continue", "继续修改"),
+                picker.Item("cancel", "取消"),
+            ],
+            subtitle="Enter 选择 · Esc 继续修改 · 只有显式批准才会开始执行",
+        )
+        if picked in (picker.BACK, picker.ABORT) or picked == "continue":
+            return None
+        if picked == "cancel":
+            state.cancel_goal_clarification()
+            print(f"{GLYPH['ok']} 已取消目标草案")
+            return None
+        if picked == "approve":
+            try:
+                state.approve_goal_contract()
+            except Exception as exc:
+                print(f"{GLYPH['fail']} {exc}")
+                return None
+            print(f"{GLYPH['ok']} 目标契约已批准")
+            return "start"
+        return None
     goal = state.goal
     if goal is None:
         print(f"{GLYPH['dot']} 当前没有目标。{goal_usage()}")
@@ -106,5 +140,13 @@ def goal_subcommand(state: AppState, name: str) -> Optional[str]:
     if action == "clear":
         state.clear_goal()
         print(f"{GLYPH['ok']} 目标已解除")
+        return None
+    if action == "approve":
+        state.approve_goal_contract()
+        print(f"{GLYPH['ok']} 目标契约已批准")
+        return "start"
+    if action == "cancel":
+        state.cancel_goal_clarification()
+        print(f"{GLYPH['ok']} 已取消目标草案")
         return None
     raise ValueError(goal_usage())

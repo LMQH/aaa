@@ -164,6 +164,23 @@ def parse_goal_argument(argument: str, settings) -> Tuple[str, Optional[int], Op
     return condition, budget, turns
 
 
+def build_clarification_prompt(condition: str) -> str:
+    """`/goal <初始目标>` 进入澄清阶段的只读工作指令。"""
+    return (
+        "进入目标澄清阶段。当前阶段强制只读，不得修改文件或执行有副作用的命令。\n"
+        f"初始目标：{condition}\n"
+        "请先只读调研、必要时向用户追问，凑齐以下五项后输出一个结构化块：\n"
+        "<goal_contract>\n"
+        "<outcome>目标与完成条件</outcome>\n"
+        "<deliverables>交付物与验收证据</deliverables>\n"
+        "<constraints>约束与不变项</constraints>\n"
+        "<boundaries>边界</boundaries>\n"
+        "<stop_conditions>何时停下问用户</stop_conditions>\n"
+        "</goal_contract>\n"
+        "只有显式批准后才会开始无人值守执行。"
+    )
+
+
 def goal_kickoff_message(goal: Goal) -> str:
     """`/goal` 设定后发出的首轮工作指令。"""
     return (
