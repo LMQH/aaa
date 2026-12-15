@@ -50,7 +50,7 @@ from ..model.governance import (
     resolve_role,
     resolve_table,
 )
-from ..model.provider import MODEL_KIND_CHAT
+from ..model.provider import MODEL_KIND_LLM
 from ..sandbox import Sandbox, SandboxResult, default_sandbox
 from .delegation_live_log import create_live_transcripts
 from .delegation_registry import (
@@ -316,7 +316,7 @@ def make_delegation_tools(
                 return resolve_role(ROLE_SUBAGENT, active_gov, catalog, effective_secret_default)
             return ResolvedTarget(
                 role_id=ROLE_SUBAGENT,
-                kind=MODEL_KIND_CHAT,
+                kind=MODEL_KIND_LLM,
                 service_type=SERVICE_AGENT,
                 requested_table=None,
                 effective_table=None,
@@ -331,12 +331,12 @@ def make_delegation_tools(
                 lowered, gov, catalog, effective_secret_default,
                 service_type=SERVICE_AGENT, role_id=ROLE_SUBAGENT,
             )
-        resolved = resolve_of(catalog, raw_model, models, kind=MODEL_KIND_CHAT)
+        resolved = resolve_of(catalog, raw_model, models, kind=MODEL_KIND_LLM)
         if not isinstance(resolved, Resolved):
             raise ValueError(f"委派模型不在可用 chat 范围或名称不唯一：{spec['model']}")
         return ResolvedTarget(
             role_id=ROLE_SUBAGENT,
-            kind=MODEL_KIND_CHAT,
+            kind=MODEL_KIND_LLM,
             service_type=SERVICE_AGENT,
             requested_table=None,
             effective_table=None,
@@ -621,14 +621,14 @@ def make_delegation_tools(
                 }
             except (ModelTargetUnavailableError, ValueError):
                 tables_info[table_name] = {"available": False, "reason": "未配置"}
-        chat_models = [
+        llm_models = [
             ref.display for ref in models
-            if not hasattr(catalog, "kind") or catalog.kind(ref.provider, ref.model_id) == MODEL_KIND_CHAT
+            if not hasattr(catalog, "kind") or catalog.kind(ref.provider, ref.model_id) == MODEL_KIND_LLM
         ]
         return encode({
             "entries": registry.discover(_owner(run_context)),
             "tables": tables_info,
-            "models": chat_models,
+            "models": llm_models,
             "tools": sorted(names),
         })
 

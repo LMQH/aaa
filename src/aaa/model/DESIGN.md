@@ -9,10 +9,10 @@
 - 模型身份是 `ModelRef(provider, model_id)` 一对，不拼字符串；显示与输入都是 `provider/model_id`。
 - `Channel` / `ChannelModel` 是冻结值对象；`api` 是协议名（`deepseek`、`openai-completions`、`openai`、`anthropic`、`gemini`、`moonshot`、`dashscope`、`minimax`、`openrouter`、`siliconflow`、`glm`），不是 Agno 类名。
 - `API_CLASSES` 是协议名到模型类加载器的唯一映射（惰性加载，避免启动即导入全部官方 SDK），新增协议只改这张表。
-- `build_model` / `build_title_model` 是唯一构造点。主模型的 `timeout` / `retries` / `retry_delay` 来自配置（`model.timeout`、`model.retries`、`model.retry_delay`），不写在渠道字段里；标题模型不带重试。`ChannelModel` 支持 `kind`（`chat` / `embedding`，缺省 `chat`）与 `dimensions`（嵌入维度）。
+- `build_model` / `build_title_model` 是唯一构造点。主模型的 `timeout` / `retries` / `retry_delay` 来自配置（`model.timeout`、`model.retries`、`model.retry_delay`），不写在渠道字段里；标题模型不带重试。`ChannelModel` 支持 `kind`（`llm` / `embedding`，缺省 `llm`）与 `dimensions`（嵌入维度）。
 - `Catalog` 复制入参渠道表，渠道只从它枚举；`refs`/`scope`/`resolve` 支持按 `kind` 严格隔离，`build_entry` 透传条目级思考强度。
 - **计划（`judge` 模型类型与术语对齐，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。按并行线固定术语统一为五层：Agent 实例（`/agents`，主实例 `main`/Amaterasu）、角色身份（`/roles`）、模型类型（`/model types`：`chat`、`judge`、`subagent`、`memory`、`tiny`、`knowledge_embed`、`memory_embed`）、模型档位（`DEFAULT`/`FAST`/`DEEP`）、工作模式（`/work`）。原 `main` 对话模型类型改为 `chat`，`/model roles` 更名 `/model types` 不留别名。新增通用模型类型 `judge`（展示“判定模型”，默认 `FAST`），独立绑定不占用 `tiny`，不是 `/roles` 角色身份；可与 `chat` 绑定同一底层模型但独立调用、上下文、不带工具，用量按模型类型分别归因，可供任意工作模式声明判定任务。
-- 跨渠道有序候选与四层解析收敛在 `model/governance.py`（跨模块设计见 `docs/model-governance-design.md`）：`chat` 固定三表（`fast`/`default`/`deep`）+ `embedding` 单表（严禁运行期跨模型 fallback），6 个固定角色显式标注 `Agent` / `AI 服务` 与种类；旧同渠道自动 `fallbacks` 已移除。
+- 跨渠道有序候选与四层解析收敛在 `model/governance.py`（跨模块设计见 `docs/model-governance-design.md`）：`llm` 固定三表（`fast`/`default`/`deep`）+ `embedding` 单表（严禁运行期跨模型 fallback），6 个固定角色显式标注 `Agent` / `AI 服务` 与种类；旧同渠道自动 `fallbacks` 已移除。
 - 思考强度在 `provider.py` 经 `describe_thinking_support` 映射至 Agno 原生字段：`default` 严格零注入，仅将经过实际请求载荷验证的协议与代际标 `supported=True`，兼容端点给出风险提示。
 - `ChannelModel.context_window` 为 0 表示未声明：解析顺序是声明 > 能力字典 > `model.default_context_window`；窗口、最大输出、单价、能否看图都按同一顺序取值。
 
@@ -27,11 +27,11 @@
 
 ## 渠道预置
 
-- `provider.PRESETS` 是 `/provide` 向导的一键渠道表（官方三家 + 国内六家 + OpenRouter + 本地三家）；`preset_for(id)` 查表，未知返回 `None`。
+- `provider.PRESETS` 是 `/provide` 向导的一键渠道表（国外三家 + 国内七家 + OpenRouter + 本地三家）；`preset_for(id)` 查表，未知返回 `None`。
 - 站点平铺，一个站点一个渠道；展示名一律品牌/产品名、不加地区括号，确需区分国内/国际时用渠道 id 后缀（国内品牌 zhipu、国际 z.ai），当前都不加。
 - 预置只填配置（`id`/`label`/`api`/`base_url`/`local`），构造仍走 `build_model`；每条 `api` 必须在 `API_CLASSES` 里，`base_url` 为 https（本地服务为 `http://localhost`）、无尾斜杠。
 - 本地三家（`ollama`/`lmstudio`/`unsloth`，`local=True`）是本机 OpenAI 兼容服务，协议一律 `openai-completions`；向导中 Base URL 以默认端口预填可改，Key 默认占位 `local`（Unsloth 需其 Studio 生成的真 Key）。
-- 官方三家（`openai`/`anthropic`/`gemini`）与国内五家各落专用协议，不退到 `openai-completions`；`glm` 是唯一例外，指向 aaa 的 `GLM(OpenAILike)` 最小适配类（`glm.py`；Agno 无 zhipu/glm，不覆盖采样与 thinking 参数，`max_tokens` 不设，实测被默认上限截断再按模型补）。官方 SDK（`anthropic`、`google-genai`）进基础依赖；加载器仍惰性，避免启动即导入全部 SDK。`anthropic`/`gemini` 端点锁官方（Agno 类不暴露 `base_url`，预置地址仅作展示与探查目标；`gemini` 亦不收 `max_tokens`，模型条目该字段对其无效），构造参数按类签名裁剪；两者为原生协议，模型探查不适用，照旧回落手填。
+- 国外三家（`openai`/`anthropic`/`gemini`）与国内各专用协议渠道不退到 `openai-completions`；`glm` 是唯一例外，指向 aaa 的 `GLM(OpenAILike)` 最小适配类（`glm.py`；Agno 无 zhipu/glm，不覆盖采样与 thinking 参数，`max_tokens` 不设，实测被默认上限截断再按模型补）。Vendor SDK（`anthropic`、`google-genai`）进基础依赖；加载器仍惰性，避免启动即导入全部 SDK。`anthropic`/`gemini` 端点锁官方（Agno 类不暴露 `base_url`，预置地址仅作展示与探查目标；`gemini` 亦不收 `max_tokens`，模型条目该字段对其无效），构造参数按类签名裁剪；两者为原生协议，模型探查不适用，照旧回落手填。
 - 智谱按量 API 与 Coding Plan 订阅分列两条预置（`glm` 与 `zhipu-coding-plan`）：官方密钥互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效；协议同为 `glm`，只差端点。
 - 向导新建渠道先问「平台」：菜单按「厂商直连 / 聚合平台 / 本地服务」三节展示（`group` 字段，节名为小节头、导航自动跳过），选预置跳过「协议」，渠道 id 预填、`name` 写预置展示名；远程预置连「Base URL」一并跳过，本地预置以默认端点预填可改；自定义入口命名 `Custom（OpenAILike）`，走原流程（协议菜单 + 手填地址）。用法表在 `docs/extending/models-and-channels.md`。
 

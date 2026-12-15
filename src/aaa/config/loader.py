@@ -17,8 +17,8 @@ import yaml
 
 from ..model.provider import (
     DEFAULT_API,
-    MODEL_KIND_CHAT,
     MODEL_KIND_EMBEDDING,
+    MODEL_KIND_LLM,
     MODEL_KINDS,
     parse_cost,
 )
@@ -137,12 +137,12 @@ def _models(provider_id: str, raw: Dict, settings: Settings) -> List[Dict]:
             entry = dict(item)
             raw_kind = entry.get("kind")
             if raw_kind is None or raw_kind == "":
-                kind = MODEL_KIND_CHAT
+                kind = MODEL_KIND_LLM
             elif isinstance(raw_kind, str) and raw_kind.strip() in MODEL_KINDS:
                 kind = raw_kind.strip()
             else:
                 raise ConfigError(
-                    f"渠道 {provider_id} 模型 {entry.get('id')} 的 kind 非法：{raw_kind!r}（仅支持 chat / embedding）"
+                    f"渠道 {provider_id} 模型 {entry.get('id')} 的 kind 非法：{raw_kind!r}（仅支持 llm / embedding）"
                 )
             if kind == MODEL_KIND_EMBEDDING:
                 entry["kind"] = MODEL_KIND_EMBEDDING
@@ -188,28 +188,28 @@ def _legacy_id(item: Dict, index: int, taken: Dict[str, Dict]) -> str:
 
 
 def _default_pair(channels: Dict[str, Dict], default, legacy_model) -> tuple:
-    """默认模型：结构化配置优先，且优先选中 chat 模型；失效时回落到首个可用 chat 模型。"""
+    """默认模型：结构化配置优先，且优先选中 LLM 模型；失效时回落到首个可用 LLM 模型。"""
     if isinstance(default, dict):
         provider, model = default.get("provider"), default.get("model")
     else:
         provider, model = next(iter(channels)), legacy_model
 
-    def chat_ids(channel_id: str) -> List[str]:
+    def llm_ids(channel_id: str) -> List[str]:
         return [
             item["id"]
             for item in channels[channel_id]["models"]
-            if (item.get("kind") or MODEL_KIND_CHAT) == MODEL_KIND_CHAT
+            if (item.get("kind") or MODEL_KIND_LLM) == MODEL_KIND_LLM
         ]
 
     if provider in channels:
-        ids = chat_ids(provider)
+        ids = llm_ids(provider)
         if model in ids:
             return provider, model
         if ids:
             return provider, ids[0]
 
     for channel_id in channels:
-        ids = chat_ids(channel_id)
+        ids = llm_ids(channel_id)
         if ids:
             return channel_id, ids[0]
 

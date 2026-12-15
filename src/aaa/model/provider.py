@@ -18,13 +18,13 @@ from agno.models.base import Model
 
 DEFAULT_API = "deepseek"
 
-MODEL_KIND_CHAT = "chat"
+MODEL_KIND_LLM = "llm"
 MODEL_KIND_EMBEDDING = "embedding"
-MODEL_KINDS = (MODEL_KIND_CHAT, MODEL_KIND_EMBEDDING)
+MODEL_KINDS = (MODEL_KIND_LLM, MODEL_KIND_EMBEDDING)
 
 
 def _api_class(module_path: str, class_name: str, extra: str) -> Callable[[], Type[Model]]:
-    """协议类的惰性加载器：官方 SDK 不进基础依赖，缺了给出可操作的安装提示。"""
+    """协议类的惰性加载器：Vendor SDK 不进基础依赖，缺了给出可操作的安装提示。"""
 
     def load() -> Type[Model]:
         try:
@@ -72,7 +72,7 @@ class ProviderPreset:
     group: str = GROUP_DIRECT  # 菜单分组（纯展示，不影响选择与落盘）
 
 
-# 官方三家 + 国内六家 + 全球聚合商 OpenRouter + 本地三家。展示名不加地区后缀；
+# 国外三家 + 国内七家 + 全球聚合商 OpenRouter + 本地三家。展示名不加地区后缀；
 # 确需区分国内/国际时用 id 后缀区分（国内品牌 zhipu，国际 z.ai）。
 # 本地服务（local=True）端点为本机默认端口，向导中预填可改。
 PRESETS: Tuple[ProviderPreset, ...] = (
@@ -107,6 +107,10 @@ PRESETS: Tuple[ProviderPreset, ...] = (
     ProviderPreset(
         id="minimax", label="MiniMax", api="minimax",
         base_url="https://api.minimax.chat/v1",
+    ),
+    ProviderPreset(
+        id="deepseek", label="DeepSeek", api="deepseek",
+        base_url="https://api.deepseek.com",
     ),
     ProviderPreset(
         id="openrouter", label="OpenRouter", api="openrouter",
@@ -233,7 +237,7 @@ class ChannelModel:
     # 用户声明优先于能力字典；None 表示没声明，交给字典（再没有就是未知）。
     vision: Optional[bool] = None
     max_images: Optional[int] = None
-    kind: str = MODEL_KIND_CHAT
+    kind: str = MODEL_KIND_LLM
     dimensions: Optional[int] = None
 
 

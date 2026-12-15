@@ -158,16 +158,16 @@ EXIT_CANCELLED = 130
 def _parse_cli_model_arg(catalog, raw: str):
     """解析 `--model <ref>[:<thinking>]`：先完整匹配模型 id，防止含冒号模型名（如 qwen3:32b）被误切。"""
     from ..model.governance import THINKING_DEFAULT, THINKING_LEVELS
-    from ..model.provider import MODEL_KIND_CHAT
+    from ..model.provider import MODEL_KIND_LLM
 
     text = (raw or "").strip()
-    direct = catalog.resolve(text, kind=MODEL_KIND_CHAT)
+    direct = catalog.resolve(text, kind=MODEL_KIND_LLM)
     if isinstance(direct, (Resolved, Ambiguous)):
         return direct, THINKING_DEFAULT
     if ":" in text:
         head, suffix = text.rsplit(":", 1)
         if suffix in THINKING_LEVELS:
-            return catalog.resolve(head, kind=MODEL_KIND_CHAT), suffix
+            return catalog.resolve(head, kind=MODEL_KIND_LLM), suffix
     return direct, THINKING_DEFAULT
 
 
@@ -190,7 +190,7 @@ def apply_options(state: AppState, options: Options) -> None:
                 names = "、".join(ref.display for ref in result.candidates)
                 _fail(f"模型引用有歧义：{options.model} 命中 {names}，请加渠道前缀。", options)
             if not isinstance(result, Resolved):
-                _fail(f"没有匹配的 chat 模型：{options.model}", options)
+                _fail(f"没有匹配的 LLM 模型：{options.model}", options)
             try:
                 state.set_model(result.ref.provider, result.ref.model_id, persist=False, thinking=thinking)
             except (ModelTargetUnavailableError, ValueError) as exc:

@@ -17,7 +17,7 @@ from . import capabilities
 from .governance import THINKING_DEFAULT, TableEntry
 from .provider import (
     DEFAULT_API,
-    MODEL_KIND_CHAT,
+    MODEL_KIND_LLM,
     Channel,
     ChannelModel,
     Cost,
@@ -81,7 +81,7 @@ def from_config(config: Dict, settings: SettingsLike, directory: Optional[dict] 
                     cost=parse_cost(item.get("cost")),
                     vision=item.get("vision"),
                     max_images=item.get("max_images"),
-                    kind=item.get("kind") or MODEL_KIND_CHAT,
+                    kind=item.get("kind") or MODEL_KIND_LLM,
                     dimensions=item.get("dimensions"),
                 )
                 for item in raw.get("models") or []
@@ -209,7 +209,7 @@ class Catalog:
 
     def kind(self, provider: str, model_id: str) -> str:
         model = self.require(provider, model_id)[1]
-        return model.kind or MODEL_KIND_CHAT
+        return model.kind or MODEL_KIND_LLM
 
     def dimensions(self, provider: str, model_id: str) -> Optional[int]:
         model = self.require(provider, model_id)[1]
@@ -220,7 +220,7 @@ class Catalog:
             ModelRef(channel.id, model.id)
             for channel in self._channels.values()
             for model in channel.models
-            if kind is None or (model.kind or MODEL_KIND_CHAT) == kind
+            if kind is None or (model.kind or MODEL_KIND_LLM) == kind
         )
 
     def scope(self, patterns: Iterable[str], kind: Optional[str] = None) -> Tuple[ModelRef, ...]:

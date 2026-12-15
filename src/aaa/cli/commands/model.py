@@ -25,7 +25,7 @@ from ...model.governance import (
     roles_by_group,
     table_names_for_kind,
 )
-from ...model.provider import MODEL_KIND_CHAT, describe_thinking_support
+from ...model.provider import MODEL_KIND_LLM, describe_thinking_support
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
@@ -60,7 +60,7 @@ _THINKING_LABELS = {
 
 
 def _ask_thinking(state: AppState, provider: str, model_id: str, default: str = THINKING_DEFAULT) -> Optional[str]:
-    """两步交互第二步：为具体 chat 模型选择思考档位（默认预选 default）。"""
+    """两步交互第二步：为具体 LLM 模型选择思考档位（默认预选 default）。"""
     ch, mod = state.catalog.require(provider, model_id)
     api = ch.api_for(mod)
     items = []
@@ -109,7 +109,7 @@ def _format_table_summary(state: AppState, name: str, gov: ModelGovernance) -> s
             return f"未配置（兜底 {state.secret_default_ref().display}）"
         return "未配置"
     first = entries[0]
-    think = f" [{first.thinking}]" if kind == MODEL_KIND_CHAT and first.thinking != THINKING_DEFAULT else ""
+    think = f" [{first.thinking}]" if kind == MODEL_KIND_LLM and first.thinking != THINKING_DEFAULT else ""
     extra = f"  +{len(entries) - 1} 备选" if len(entries) > 1 else ""
     return f"{first.display}{think}{extra}"
 
@@ -138,14 +138,14 @@ def _show_tables(state: AppState) -> None:
     gov = state.settings.governance()
     secret_default = state.secret_default_ref()
     print("模型清单表（第 2 层）")
-    for heading, names in (("chat 档位表", CHAT_TABLES), ("embedding 表（运行期不跨模型 fallback，重启生效）", EMBED_TABLES)):
+    for heading, names in (("LLM 档位表", CHAT_TABLES), ("embedding 表（运行期不跨模型 fallback，重启生效）", EMBED_TABLES)):
         print(f"\n  [{heading}]")
         for name in names:
             entries = gov.table(name).entries
             print(f"    {name}: {_format_table_summary(state, name, gov)}")
             for idx, entry in enumerate(entries):
                 tag = "主" if idx == 0 else f"备{idx}"
-                think = f"  thinking={entry.thinking}" if TABLE_KINDS[name] == MODEL_KIND_CHAT and entry.thinking != THINKING_DEFAULT else ""
+                think = f"  thinking={entry.thinking}" if TABLE_KINDS[name] == MODEL_KIND_LLM and entry.thinking != THINKING_DEFAULT else ""
                 print(f"      [{tag}] {entry.display}{think}")
             try:
                 resolved = resolve_table(name, gov, state.catalog, secret_default)
@@ -165,7 +165,7 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
             items.append(picker.Item(None, "当前有序清单（首位为主模型）", header=True))
             for idx, entry in enumerate(entries):
                 tag = "主" if idx == 0 else f"备{idx}"
-                think = f"  [{entry.thinking}]" if kind == MODEL_KIND_CHAT else ""
+                think = f"  [{entry.thinking}]" if kind == MODEL_KIND_LLM else ""
                 items.append(picker.Item(("entry", idx), f"[{tag}] {entry.display}{think}"))
         items.append(picker.Item(None, "操作", header=True))
         items.append(picker.Item(("add", None), "＋ 添加模型"))
@@ -196,7 +196,7 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
             if ref_pick in (picker.BACK, picker.ABORT):
                 continue
             thinking = THINKING_DEFAULT
-            if kind == MODEL_KIND_CHAT:
+            if kind == MODEL_KIND_LLM:
                 picked_thinking = _ask_thinking(state, ref_pick.provider, ref_pick.model_id)
                 if picked_thinking is None:
                     continue
@@ -226,7 +226,7 @@ def _edit_single_table(state: AppState, table_name: str) -> None:
                 ops.append(picker.Item("up", "上移一位"))
             if idx < len(entries) - 1:
                 ops.append(picker.Item("down", "下移一位"))
-            if kind == MODEL_KIND_CHAT:
+            if kind == MODEL_KIND_LLM:
                 ops.append(picker.Item("thinking", f"修改思考强度（当前：{entry.thinking}）"))
             ops.append(picker.Item("delete", "移出此表"))
             op = _menu(state, f"编辑 {entry.display}", ops)
@@ -267,7 +267,7 @@ def _model_list_command(state: AppState, arg: str, interactive: bool = False) ->
         return False
     while True:
         gov = state.settings.governance()
-        items = [picker.Item(None, "chat 档位表", header=True)]
+        items = [picker.Item(None, "LLM 档位表", header=True)]
         for name in CHAT_TABLES:
             items.append(picker.Item(name, f"{name:<10} {_format_table_summary(state, name, gov)}"))
         items.append(picker.Item(None, "embedding 表（重启生效，不跨模型 fallback）", header=True))
@@ -343,7 +343,7 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
     else:
         ref = payload
         thinking = THINKING_DEFAULT
-        if spec.kind == MODEL_KIND_CHAT:
+        if spec.kind == MODEL_KIND_LLM:
             picked_thinking = _ask_thinking(state, ref.provider, ref.model_id)
             if picked_thinking is None:
                 return
@@ -414,7 +414,7 @@ def _switch_main_interactive(state: AppState) -> None:
                 continue
             return
         # 具体模型：进入第二步选思考强度，Esc 回到模型列表
-        resolved = state.catalog.resolve(str(picked), scope, kind=MODEL_KIND_CHAT)
+        resolved = state.catalog.resolve(str(picked), scope, kind=MODEL_KIND_LLM)
         if not isinstance(resolved, Resolved):
             print(f"没有匹配的可切换模型：{picked}")
             return
@@ -470,7 +470,7 @@ def _model_command(state: AppState, argument: str) -> None:
 
     scope = state.scope()
     if not scope:
-        print("没有可切换的 chat 模型：检查 secret.yaml 的 providers 与 enabled_models。")
+        print("没有可切换的 LLM 模型：检查 secret.yaml 的 providers 与 enabled_models。")
         return
 
     if head in ("next", "prev") and not tail:
@@ -490,17 +490,17 @@ def _model_command(state: AppState, argument: str) -> None:
             thinking = tail
         else:
             ref_text = arg
-    result = state.catalog.resolve(ref_text, scope, kind=MODEL_KIND_CHAT)
+    result = state.catalog.resolve(ref_text, scope, kind=MODEL_KIND_LLM)
     if isinstance(result, Ambiguous):
         print(f"多个渠道都有 {ref_text}，请加渠道前缀：")
         for ref in result.candidates:
             print(f"  {ref.display}")
         return
     if isinstance(result, NotFound):
-        if isinstance(state.catalog.resolve(ref_text, kind=MODEL_KIND_CHAT), Resolved):
+        if isinstance(state.catalog.resolve(ref_text, kind=MODEL_KIND_LLM), Resolved):
             print(f"{ref_text} 不在可切换范围：检查 enabled_models。")
         else:
-            print(f"没有匹配的可切换 chat 模型：{ref_text}")
+            print(f"没有匹配的可切换 LLM 模型：{ref_text}")
         return
     try:
         target = state.set_model(result.ref.provider, result.ref.model_id, persist=True, thinking=thinking)

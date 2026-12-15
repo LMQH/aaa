@@ -21,13 +21,14 @@
 | Zhipu Coding Plan | `zhipu-coding-plan` | `glm` | `https://open.bigmodel.cn/api/coding/paas/v4` |
 | Qwen | `dashscope` | `dashscope` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | MiniMax | `minimax` | `minimax` | `https://api.minimax.chat/v1` |
+| DeepSeek | `deepseek` | `deepseek` | `https://api.deepseek.com` |
 | OpenRouter | `openrouter` | `openrouter` | `https://openrouter.ai/api/v1` |
 | SiliconFlow | `siliconflow` | `siliconflow` | `https://api.siliconflow.cn/v1` |
 | Ollama | `ollama` | `openai-completions` | `http://localhost:11434/v1` |
 | LM Studio | `lmstudio` | `openai-completions` | `http://localhost:1234/v1` |
 | Unsloth | `unsloth` | `openai-completions` | `http://localhost:8888/v1` |
 
-预置只填协议与地址，不猜参数；平台菜单按「厂商直连 / 聚合平台 / 本地服务」三节分组展示，末节为 `Custom（OpenAILike）`——OpenAI 兼容自定义端点，手动选协议与填地址。展示名一律品牌/产品名，不加地区括号（智谱国内品牌 zhipu、国际 z.ai），确需区分国内/国际时用渠道 id 后缀，当前都不加。`glm` 走 aaa 的最小适配类（智谱 OpenAI 兼容端点，不覆盖采样与 thinking 参数）；官方三家（`openai`/`anthropic`/`gemini`）与其余国内渠道用 Agno 对应模型类，官方 SDK（`anthropic`、`google-genai`）随包附带。Anthropic 与 Gemini 是原生协议，模型探查不适用——探查失败照旧回落手填。智谱的按量 API 与 Coding Plan 订阅是两个渠道（`glm` 与 `zhipu-coding-plan`）——官方 Key 互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效。本地三家（Ollama、LM Studio、Unsloth）是本机 OpenAI 兼容服务：Base URL 以默认端口预填、向导中可改；Ollama 与 LM Studio 无鉴权，Key 回车用占位 `local` 即可，Unsloth 填其 Studio（Settings → API）生成的 `sk-unsloth-…`。
+- 预置只填协议与地址，不猜参数；平台菜单按「厂商直连 / 聚合平台 / 本地服务」三节分组展示，末节为 `Custom（OpenAILike）`——OpenAI 兼容自定义端点，手动选协议与填地址。展示名一律品牌/产品名，不加地区括号（智谱国内品牌 zhipu、国际 z.ai），确需区分国内/国际时用渠道 id 后缀，当前都不加。`glm` 走 aaa 的最小适配类（智谱 OpenAI 兼容端点，不覆盖采样与 thinking 参数）；国外三家（`openai`/`anthropic`/`gemini`）与其余国内渠道用 Agno 对应模型类，Vendor SDK（`anthropic`、`google-genai`）随包附带。Anthropic 与 Gemini 是原生协议，模型探查不适用——探查失败照旧回落手填。智谱的按量 API 与 Coding Plan 订阅是两个渠道（`glm` 与 `zhipu-coding-plan`）——官方 Key 互不通用，订阅 Key 只在 `/api/coding/paas/v4` 生效。本地三家（Ollama、LM Studio、Unsloth）是本机 OpenAI 兼容服务：Base URL 以默认端口预填、向导中可改；Ollama 与 LM Studio 无鉴权，Key 回车用占位 `local` 即可，Unsloth 填其 Studio（Settings → API）生成的 `sk-unsloth-…`。
 
 ## 结构（v2）
 

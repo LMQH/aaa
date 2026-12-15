@@ -65,9 +65,9 @@ aaa
 
 第一次启动会自动进入中文配置向导，不用手改任何配置文件：
 
-1. 用键盘上下键选择你使用的 AI 平台——已内置 **13 家主流平台与本地模型一键预设**：
-   - **国内平台**：Kimi、Zhipu（智谱）、Zhipu Coding Plan、Qwen（通义千问）、MiniMax
-   - **国际与聚合**：OpenAI、Anthropic、Gemini、OpenRouter、SiliconFlow（硅基流动）
+1. 用键盘上下键选择你使用的 AI 平台——已内置 **14 家主流平台与本地模型一键预设**：
+   - **国内平台**：DeepSeek、Kimi、Zhipu（智谱）、Zhipu Coding Plan、Qwen（通义千问）、MiniMax
+   - **国外与聚合**：OpenAI、Anthropic、Gemini、OpenRouter、SiliconFlow（硅基流动）
    - **本地离线运行**：Ollama、LM Studio、Unsloth
    - 也支持填入任意自定义兼容接口地址。
 2. 粘贴你的 API Key（本地模型无需密钥），挑选常用模型，按回车保存。
@@ -189,7 +189,7 @@ aaa
 - **技能与技能包**（默认读取 `~/.aaa/skills/` 与 `~/.agents/skills/`，写入落首项 `<技能名>/SKILL.md`）：放一个 `SKILL.md` 即可被自动发现；把相关技能放进同一分组目录并附 `PACK.md` 即组成技能包，可通过 `/plugin` 整包启停；对话中输入 `$技能名` 即可显式调用。可在 `/config`「扩展与日志」中一键启停用户级技能发现（`skills.user_enabled`）或指定多个自定义目录（`skills.user_dirs`，重启生效）。
 - **自定义斜杠命令**（`~/.aaa/commands/<命令名>.md`）：把高频固定指令写成 Markdown 模板，下次启动即可直接通过 `/<命令名>` 触发并进入补全菜单。
 - **自定义协作模式**（`~/.aaa/modes/<模式名>.md`）：用 Markdown 编写自定义工作姿态（例如专属的评审态、写作态），经 `/<模式名>` 或 `Shift+Tab` 切换，不影响权限边界与工具面。
-- **自定义模型渠道与搜索服务**：除内置 13 家模型平台预设外，可通过 `/provide` 接入任意 OpenAI / Anthropic / Gemini 兼容端点与本地推理服务；内置网页搜索支持按需开启并切换 12 家搜索服务（默认关闭）。
+- **自定义模型渠道与搜索服务**：除内置 14 家模型平台预设外，可通过 `/provide` 接入任意 OpenAI / Anthropic / Gemini 兼容端点与本地推理服务；内置网页搜索支持按需开启并切换 12 家搜索服务（默认关闭）。
 
 ### 外部工具与协议扩展
 

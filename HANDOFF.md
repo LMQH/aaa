@@ -117,6 +117,8 @@
 
 ## 待定 / 阻塞
 
+- **ChatGPT Plan 技术验证（2026-12-16，暂停，等待账号订阅就绪）**：C1 已完成——本地 mock 确认 Agno `OpenAIResponses` 默认发送 `stream:true`、`store:false`、`developer` 消息、顶层函数工具及 `reasoning`/`include` 字段。真实 SIWC 登录停在 C2：动态注册与浏览器回调成功（回调含 scope `chatgpt.tokens.use.direct`），但 token exchange 返回 `400 invalid_grant`；未保存 token，未调用 `/v1/models` 或 `/v1/responses`。当前账号没有可用的 ChatGPT 订阅套餐；**等 owner 准备好合格订阅账号后再继续 C2-C7，当前不继续验证**；届时可先用已签发 `client_id` 重试授权确认账号资格。
+- **订阅限额与 API 余额查看（2026-12-15，后续独立计划）**：单独设计查看所有 ChatGPT 订阅限额与各渠道 API 余额（仅当 API 返回相关参数）的命令；不纳入 `chatgpt-plan` 设计，不修改现有 `/usage`，当前不实施。
 - **Windows OS 沙箱（后置专项）**：macOS Seatbelt 与 Linux `bwrap` 已落地；Windows OS 沙箱（Restricted Token + 目录 ACL + MIC）按排期列为独立后置专项，当前显式返回不可用并由外层降级为逐条审批（非交互/子代理硬拒）。
 - **隔离强度**：命令与子进程在受限模式下为 OS 内核级文件写隔离（macOS Seatbelt 同时拦截新建尚不存在的 `.git`/`.agents`/`.aws`/`.aaa`；Linux `bwrap` 以 `--ro-bind` 保护已存在的顶层受保护子目录，不为不存在路径在宿主机工作区建占位文件）；内置文件工具在全平台为进程内 `SandboxPolicy` 强校验。读与网络不在 OS 沙箱层拦截。
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。
@@ -142,12 +144,14 @@
 
 ## 待办方向（owner 2026-11-25 列入）
 
-四项大方向，均未拆解；每项动工前先出方案（边界、契约、验收），不直接实施：
+以下大方向，均未拆解；每项动工前先出方案（边界、契约、验收），不直接实施：
 
 1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grill-me、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品战略已定稿（纯工程语义），见 [`docs/product-design.md`](docs/product-design.md)（确立「三层叙事隔离」、三步演进路线与 `v0.1.0` 首发 6 条硬门禁：以「四层模型治理与思考强度」为 `v0.1.0` 末条功能线，收口后全面功能冻结，经 GitHub Release + 本机 `testPyPI` 彩排后直接发布正式 `PyPI`；`miniviking` 保留随包构建、默认关闭不纳入首版主推与必测）；可选前置 Router 技术层单列设计与进度记录 [`docs/router-design.md`](docs/router-design.md)（留待第二阶段）。待 `v0.1.0` 发版收口后，再逐条复核对齐架构与模块 `DESIGN.md`。
+5. Agent 实例与角色体系（owner 2026-12-16 定稿，未实施；实施规格见 [`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）：实例层（`/agents`）与共享角色身份层（`/roles`）分离；主实例固定为 `main`（显示名 Amaterasu，承接现有数据），另有多个可自定义标识的分实例，实例间配置与数据完全独立；主实例固定唯一、不可删除；实例主身份默认角色 `default`、可切换；主智能体可把角色作为子代理调用（实例内、权限只收窄）；原 `/model roles` 改名为 `/model types`，`main` 模型类型改名 `chat`，档位用大写 `DEFAULT`/`FAST`/`DEEP`。暂不做常驻服务、跨实例互调与共享记忆；「无标识分实例的启动引用方式」与仓库级角色库留待后续确认。
+6. `/team` 与 `/workflow` 命令（owner 2026-12-16 列入，后续单开讨论）：`/team` 管理智能体团队机制，可把当前 Agent 角色编排进团队；`/workflow` 将 Agent 资产、Team 资产与 Workflow 资产有机结合并联动适配。当前不展开讨论与实现。
 
 ## 异步委派验证
 

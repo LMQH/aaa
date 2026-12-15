@@ -11,8 +11,8 @@ from ...config.loader import CONFIG_VERSION, SECRET_FILE, probe_models, save_con
 from ...model.provider import (
     API_CLASSES,
     DEFAULT_API,
-    MODEL_KIND_CHAT,
     MODEL_KIND_EMBEDDING,
+    MODEL_KIND_LLM,
     PRESETS,
     ProviderPreset,
 )
@@ -96,7 +96,7 @@ def configure(existing: Optional[Dict], settings, *, persist: bool = True) -> Op
 
     default = _default_choice(providers, base.get("default"), theme)
     if default is None:
-        print("没有可用的 chat 模型，配置未保存。")
+        print("没有可用的 LLM 模型，配置未保存。")
         return None
 
     config = {
@@ -114,7 +114,7 @@ def configure(existing: Optional[Dict], settings, *, persist: bool = True) -> Op
 def _choose_existing_action(provider_id: str, can_delete: bool, theme: str) -> Optional[str]:
     items = [
         picker.Item("edit", "编辑渠道连接与模型列表"),
-        picker.Item("kinds", "设置模型种类与维度（chat / embedding）"),
+        picker.Item("kinds", "设置模型种类与维度（LLM / embedding）"),
     ]
     if can_delete:
         items.append(picker.Item("delete", f"删除渠道 {provider_id}"))
@@ -127,7 +127,7 @@ def _edit_model_kinds(models: List[Dict], theme: str) -> Optional[List[Dict]]:
     while True:
         items = []
         for idx, item in enumerate(updated):
-            kind = item.get("kind") or MODEL_KIND_CHAT
+            kind = item.get("kind") or MODEL_KIND_LLM
             dim = f" dim={item['dimensions']}" if kind == MODEL_KIND_EMBEDDING and item.get("dimensions") else ""
             items.append(picker.Item(idx, f"{item['id']}  [{kind}{dim}]"))
         items.append(picker.Item("done", "完成并保存"))
@@ -138,11 +138,11 @@ def _edit_model_kinds(models: List[Dict], theme: str) -> Optional[List[Dict]]:
             return updated
         idx = int(picked)
         entry = updated[idx]
-        cur_kind = entry.get("kind") or MODEL_KIND_CHAT
+        cur_kind = entry.get("kind") or MODEL_KIND_LLM
         new_kind = picker.choose(
             f"{entry['id']} 的模型种类",
             [
-                picker.Item(MODEL_KIND_CHAT, "chat（对话模型）"),
+                picker.Item(MODEL_KIND_LLM, "LLM（对话模型）"),
                 picker.Item(MODEL_KIND_EMBEDDING, "embedding（向量嵌入模型）"),
             ],
             default=cur_kind,
@@ -324,7 +324,7 @@ def _edit_channel(
                 f"{model} 的模型种类",
                 [
                     picker.Item(MODEL_KIND_EMBEDDING, "embedding（向量嵌入模型）"),
-                    picker.Item(MODEL_KIND_CHAT, "chat（对话模型）"),
+                    picker.Item(MODEL_KIND_LLM, "LLM（对话模型）"),
                 ],
                 default=MODEL_KIND_EMBEDDING,
                 theme=theme,
@@ -379,7 +379,7 @@ def _default_choice(providers: Dict[str, Dict], current, theme: str) -> Optional
         f"{pid}/{item['id']}"
         for pid, raw in providers.items()
         for item in raw.get("models") or []
-        if (item.get("kind") or MODEL_KIND_CHAT) == MODEL_KIND_CHAT
+        if (item.get("kind") or MODEL_KIND_LLM) == MODEL_KIND_LLM
     ]
     if not references:
         return None

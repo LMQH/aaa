@@ -69,7 +69,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | 命令 | 作用 |
 |---|---|
 | `/help` | 打印命令表 |
-| `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
+| `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`llm`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
 | `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管模型类型绑定；`/model info` / `refresh` 查刷能力字典 |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
@@ -185,15 +185,15 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 | 输入 | 行为 |
 |---|---|
-| `/model` | 选择具体 `chat` 模型后设置思考档，底部快捷进入 `list`/`types` |
-| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `chat` 绑定，不改动 `default` 表） |
-| `/model gw/gpt-4o [high]` | 精确直绑主对话至具体 `chat` 模型与可选思考档（跨会话持久生效） |
-| `/model next`、`/model prev` | 在可切换 `chat` 范围内循环；不足两个时提示 |
-| `/model list [show]` | 查看或交互管理第 2 层清单表（`chat` 三表有序跨渠道候选；`embedding` 单表不跨模型 fallback、重启生效） |
+| `/model` | 选择具体 LLM 模型后设置思考档，底部快捷进入 `list`/`types` |
+| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `chat` 模型类型绑定，不改动 `default` 表） |
+| `/model gw/gpt-4o [high]` | 精确直绑主对话至具体 LLM 模型与可选思考档（跨会话持久生效） |
+| `/model next`、`/model prev` | 在可切换 LLM 范围内循环；不足两个时提示 |
+| `/model list [show]` | 查看或交互管理第 2 层清单表（`llm` 三表有序跨渠道候选；`embedding` 单表不跨模型 fallback、重启生效） |
 | `/model types [show]` | 查看或交互管理 7 类模型绑定；`/model types judge` 直接配置工作模式判定模型 |
 | `/model info` / `/model refresh` | 查看当前模型能力来源 / 从 models.dev 刷新能力字典并重建执行体 |
 
-交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 `chat` 模型可切换。
+交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 LLM 模型可切换。
 
 ## `/permissions`：沙箱权限与审批偏好
 

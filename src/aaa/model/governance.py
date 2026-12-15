@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .provider import MODEL_KIND_CHAT, MODEL_KIND_EMBEDDING, MODEL_KINDS
+from .provider import MODEL_KIND_EMBEDDING, MODEL_KIND_LLM, MODEL_KINDS
 
 # 第 2 层：固定清单表名与所属种类
 CHAT_TABLE_FAST = "fast"
@@ -21,9 +21,9 @@ EMBED_TABLE_DEFAULT = "embedding"
 EMBED_TABLES: Tuple[str, ...] = (EMBED_TABLE_DEFAULT,)
 
 TABLE_KINDS: Dict[str, str] = {
-    CHAT_TABLE_FAST: MODEL_KIND_CHAT,
-    CHAT_TABLE_DEFAULT: MODEL_KIND_CHAT,
-    CHAT_TABLE_DEEP: MODEL_KIND_CHAT,
+    CHAT_TABLE_FAST: MODEL_KIND_LLM,
+    CHAT_TABLE_DEFAULT: MODEL_KIND_LLM,
+    CHAT_TABLE_DEEP: MODEL_KIND_LLM,
     EMBED_TABLE_DEFAULT: MODEL_KIND_EMBEDDING,
 }
 TABLE_NAMES: Tuple[str, ...] = (*CHAT_TABLES, *EMBED_TABLES)
@@ -67,11 +67,11 @@ ROLE_KNOWLEDGE_EMBED = "knowledge_embed"
 ROLE_MEMORY_EMBED = "memory_embed"
 
 ROLE_SPECS: Tuple[RoleSpec, ...] = (
-    RoleSpec(ROLE_CHAT, "对话模型", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "runtime"),
-    RoleSpec(ROLE_SUBAGENT, "委派默认", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "immediate"),
-    RoleSpec(ROLE_MEMORY, "记忆抽取/蒸馏", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "runtime"),
-    RoleSpec(ROLE_TINY, "标题等轻任务", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "immediate"),
-    RoleSpec(ROLE_JUDGE, "目标判定", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "immediate"),
+    RoleSpec(ROLE_CHAT, "对话模型", SERVICE_AGENT, MODEL_KIND_LLM, CHAT_TABLE_DEFAULT, "runtime"),
+    RoleSpec(ROLE_SUBAGENT, "委派默认", SERVICE_AGENT, MODEL_KIND_LLM, CHAT_TABLE_DEFAULT, "immediate"),
+    RoleSpec(ROLE_MEMORY, "记忆抽取/蒸馏", SERVICE_AI, MODEL_KIND_LLM, CHAT_TABLE_FAST, "runtime"),
+    RoleSpec(ROLE_TINY, "标题等轻任务", SERVICE_AI, MODEL_KIND_LLM, CHAT_TABLE_FAST, "immediate"),
+    RoleSpec(ROLE_JUDGE, "目标判定", SERVICE_AI, MODEL_KIND_LLM, CHAT_TABLE_FAST, "immediate"),
     RoleSpec(
         ROLE_KNOWLEDGE_EMBED,
         "知识库向量化",
@@ -198,7 +198,7 @@ class ModelGovernance:
         changed: List[str] = []
         new_roles = dict(self.roles)
         for spec in ROLE_SPECS:
-            if spec.kind != MODEL_KIND_CHAT:
+            if spec.kind != MODEL_KIND_LLM:
                 continue
             binding = self.role(spec.id)
             if binding.table == CHAT_TABLE_DEEP:
@@ -334,7 +334,7 @@ def serialize_governance(
         rows: List[Dict[str, str]] = []
         for entry in entries:
             row = {"provider": entry.provider, "model": entry.model_id}
-            if TABLE_KINDS[name] == MODEL_KIND_CHAT and entry.thinking != THINKING_DEFAULT:
+            if TABLE_KINDS[name] == MODEL_KIND_LLM and entry.thinking != THINKING_DEFAULT:
                 row["thinking"] = entry.thinking
             rows.append(row)
         tables_out[name] = rows
@@ -346,7 +346,7 @@ def serialize_governance(
             roles_out[spec.id] = binding.table
         elif binding.direct is not None:
             row = {"provider": binding.direct.provider, "model": binding.direct.model_id}
-            if spec.kind == MODEL_KIND_CHAT and binding.direct.thinking != THINKING_DEFAULT:
+            if spec.kind == MODEL_KIND_LLM and binding.direct.thinking != THINKING_DEFAULT:
                 row["thinking"] = binding.direct.thinking
             roles_out[spec.id] = row
     return tables_out, roles_out
@@ -390,7 +390,7 @@ def _validate_entries(
         except ValueError:
             warnings.append(f"{label} 中的 {entry.display} 已失效（渠道或模型不存在），已跳过")
             continue
-        actual_kind = getattr(model, "kind", MODEL_KIND_CHAT) or MODEL_KIND_CHAT
+        actual_kind = getattr(model, "kind", MODEL_KIND_LLM) or MODEL_KIND_LLM
         if actual_kind != expected_kind:
             warnings.append(
                 f"{label} 中的 {entry.display} 种类为 {actual_kind}（需要 {expected_kind}），已跳过"
@@ -413,7 +413,7 @@ def resolve_direct(
     if kind not in MODEL_KINDS:
         raise ValueError(f"未知模型种类：{kind}")
     _, model = catalog.require(entry.provider, entry.model_id)
-    actual_kind = getattr(model, "kind", MODEL_KIND_CHAT) or MODEL_KIND_CHAT
+    actual_kind = getattr(model, "kind", MODEL_KIND_LLM) or MODEL_KIND_LLM
     if actual_kind != kind:
         raise ModelTargetUnavailableError(
             f"{entry.display} 是 {actual_kind} 模型，不能用于需要 {kind} 模型的场景。"
@@ -452,7 +452,7 @@ def resolve_table(
     valid, warnings = _validate_entries(table.entries, kind, f"模型表 {table_name}", catalog)
 
     if valid:
-        allow_fallbacks = kind == MODEL_KIND_CHAT and service_type == SERVICE_AGENT
+        allow_fallbacks = kind == MODEL_KIND_LLM and service_type == SERVICE_AGENT
         fallbacks = valid[1:] if allow_fallbacks else ()
         return ResolvedTarget(
             role_id=role_id,
@@ -470,7 +470,7 @@ def resolve_table(
         fallback_entry = _secret_default_entry(catalog, secret_default_ref)
         if fallback_entry is None:
             raise ModelTargetUnavailableError(
-                "默认模型表 default 没有可用的 chat 模型，请检查 secret.yaml 或运行 /provide。"
+                "默认模型表 default 没有可用的 LLM 模型，请检查 secret.yaml 或运行 /provide。"
             )
         if table.entries:
             warnings.append(
@@ -478,7 +478,7 @@ def resolve_table(
             )
         return ResolvedTarget(
             role_id=role_id,
-            kind=MODEL_KIND_CHAT,
+            kind=MODEL_KIND_LLM,
             service_type=service_type,
             requested_table=table_name,
             effective_table=CHAT_TABLE_DEFAULT,
@@ -502,7 +502,7 @@ def resolve_table(
         merged_warnings.extend(default_resolved.warnings)
         return ResolvedTarget(
             role_id=role_id,
-            kind=MODEL_KIND_CHAT,
+            kind=MODEL_KIND_LLM,
             service_type=service_type,
             requested_table=CHAT_TABLE_FAST,
             effective_table=default_resolved.effective_table,
@@ -530,13 +530,13 @@ def _secret_default_entry(catalog: Any, secret_default_ref: Optional[Any]) -> Op
                 return TableEntry(provider, model_id, THINKING_DEFAULT)
             try:
                 _, model = catalog.require(provider, model_id)
-                if (getattr(model, "kind", MODEL_KIND_CHAT) or MODEL_KIND_CHAT) == MODEL_KIND_CHAT:
+                if (getattr(model, "kind", MODEL_KIND_LLM) or MODEL_KIND_LLM) == MODEL_KIND_LLM:
                     return TableEntry(provider, model_id, THINKING_DEFAULT)
             except ValueError:
                 pass
-    chat_refs = catalog.refs(kind=MODEL_KIND_CHAT) if hasattr(catalog, "refs") else ()
-    if chat_refs:
-        first = chat_refs[0]
+    llm_refs = catalog.refs(kind=MODEL_KIND_LLM) if hasattr(catalog, "refs") else ()
+    if llm_refs:
+        first = llm_refs[0]
         return TableEntry(first.provider, first.model_id, THINKING_DEFAULT)
     return None
 
@@ -673,8 +673,8 @@ def table_names_for_kind(kind: str) -> Tuple[str, ...]:
 def roles_by_group() -> Tuple[Tuple[str, Tuple[RoleSpec, ...]], ...]:
     """供 `/model types` 按服务类型与种类分组展示的稳定顺序。"""
     return (
-        ("Agent · chat", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AGENT and s.kind == MODEL_KIND_CHAT)),
-        ("AI 服务 · chat", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AI and s.kind == MODEL_KIND_CHAT)),
+        ("Agent · LLM", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AGENT and s.kind == MODEL_KIND_LLM)),
+        ("AI 服务 · LLM", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AI and s.kind == MODEL_KIND_LLM)),
         (
             "AI 服务 · embedding",
             tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AI and s.kind == MODEL_KIND_EMBEDDING),

@@ -66,7 +66,7 @@ from ..model.governance import (
     resolve_role,
     resolve_table,
 )
-from ..model.provider import MODEL_KIND_CHAT, Channel, ChannelModel
+from ..model.provider import MODEL_KIND_LLM, Channel, ChannelModel
 from ..runtime.agent import build_agent
 from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
@@ -374,7 +374,7 @@ class AppState:
         provider, model_id = main_target.primary.provider, main_target.primary.model_id
         mode = settings.get("boundary.default_mode")
         approval = settings.get("boundary.default_approval")
-        scope = scope_of(catalog, config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
+        scope = scope_of(catalog, config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
 
         project = plugins.project_dirs() if bool(settings.get("project.enabled")) else None
         user_skill_dirs = plugins.resolve_user_skill_dirs(settings, default_dirs=SKILLS_DIRS)
@@ -934,7 +934,7 @@ class AppState:
         if not callable(getattr(self.catalog, "require", None)):
             return ResolvedTarget(
                 role_id=ROLE_CHAT,
-                kind=MODEL_KIND_CHAT,
+                kind=MODEL_KIND_LLM,
                 service_type=SERVICE_AGENT,
                 requested_table=None,
                 effective_table=None,
@@ -943,7 +943,7 @@ class AppState:
             )
         return resolve_direct(
             entry,
-            MODEL_KIND_CHAT,
+            MODEL_KIND_LLM,
             SERVICE_AGENT,
             self.catalog,
             role_id=ROLE_CHAT,
@@ -1124,8 +1124,8 @@ class AppState:
         self.previous_cwd = previous_cwd
 
     def scope(self) -> Tuple[ModelRef, ...]:
-        """可切换范围：enabled_models 模式匹配后的 chat 模型。"""
-        return scope_of(self.catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
+        """可切换范围：enabled_models 模式匹配后的 LLM 模型。"""
+        return scope_of(self.catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
 
     def review_root(self) -> Path:
         """文件改动 diff 预览的根：统一文件工具读根为文件系统锚点。"""
@@ -1133,7 +1133,7 @@ class AppState:
         return Path(cwd.anchor) if cwd.anchor else Path("/")
 
     def set_model_table(self, table_name: str, *, persist: bool = True) -> ResolvedTarget:
-        """将主对话切换到指定 chat 档位表：先校验与试构，通过后再写盘。"""
+        """将主对话切换到指定 LLM 档位表：先校验与试构，通过后再写盘。"""
         gov = self.settings.governance()
         target = resolve_table(
             table_name,
@@ -1166,10 +1166,10 @@ class AppState:
         persist: bool = True,
         thinking: str = THINKING_DEFAULT,
     ) -> ResolvedTarget:
-        """将主对话切换到具体 chat 模型：先校验与试构，通过后再持久化更新 chat 类型绑定。"""
+        """将主对话切换到具体 LLM 模型：先校验与试构，通过后再持久化更新 chat 类型绑定。"""
         target = resolve_direct(
             TableEntry(provider, model_id, thinking),
-            MODEL_KIND_CHAT,
+            MODEL_KIND_LLM,
             SERVICE_AGENT,
             self.catalog,
             role_id=ROLE_CHAT,
@@ -1280,7 +1280,7 @@ class AppState:
         new_catalog = from_config(config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
         new_secret_default = ModelRef(default["provider"], default["model"])
-        new_scope = scope_of(new_catalog, config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
+        new_scope = scope_of(new_catalog, config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
 
         gov = self.settings.governance()
         reverted_deep: Tuple[str, ...] = ()
@@ -1338,7 +1338,7 @@ class AppState:
         """配置改完：先试构，再落盘。"""
         new_catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         new_main = resolve_role(ROLE_CHAT, self.settings.governance(), new_catalog, self.secret_default_ref())
-        new_scope = scope_of(new_catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
+        new_scope = scope_of(new_catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
         candidate_runnable = self._build_runnable_for(
             new_catalog, self.settings, new_main, self.secret_default_ref(), new_scope,
         )

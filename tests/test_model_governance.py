@@ -30,7 +30,7 @@ from aaa.model.governance import (
     resolve_role,
     resolve_table,
 )
-from aaa.model.provider import MODEL_KIND_CHAT, MODEL_KIND_EMBEDDING
+from aaa.model.provider import MODEL_KIND_EMBEDDING, MODEL_KIND_LLM
 
 
 def _sample_config() -> dict:
@@ -89,21 +89,21 @@ class ModelKindAndLoaderTest(unittest.TestCase):
         }
         normalized = config_loader.normalize_config(raw, settings)
         assert normalized is not None
-        # default 自动优先选择 chat 模型，而非首个 embedding 模型
+        # default 自动优先选择 LLM 模型，而非首个 embedding 模型
         self.assertEqual(normalized["default"], {"provider": "main", "model": "gpt-main"})
 
         catalog = from_config(normalized, settings)
         self.assertEqual(catalog.kind("emb-only", "bge-m3"), MODEL_KIND_EMBEDDING)
         self.assertEqual(catalog.dimensions("emb-only", "bge-m3"), 1024)
-        self.assertEqual(catalog.kind("main", "gpt-main"), MODEL_KIND_CHAT)
+        self.assertEqual(catalog.kind("main", "gpt-main"), MODEL_KIND_LLM)
         self.assertIsNone(catalog.dimensions("main", "gpt-main"))
 
-        self.assertEqual(catalog.refs(kind=MODEL_KIND_CHAT), (ModelRef("main", "gpt-main"),))
+        self.assertEqual(catalog.refs(kind=MODEL_KIND_LLM), (ModelRef("main", "gpt-main"),))
         self.assertEqual(
             catalog.refs(kind=MODEL_KIND_EMBEDDING),
             (ModelRef("emb-only", "bge-m3"), ModelRef("main", "bge-local")),
         )
-        self.assertIsInstance(catalog.resolve("bge-m3", kind=MODEL_KIND_CHAT), NotFound)
+        self.assertIsInstance(catalog.resolve("bge-m3", kind=MODEL_KIND_LLM), NotFound)
         resolved = catalog.resolve("bge-m3", kind=MODEL_KIND_EMBEDDING)
         self.assertIsInstance(resolved, Resolved)
         self.assertEqual(resolved.ref, ModelRef("emb-only", "bge-m3"))
@@ -237,7 +237,7 @@ class GovernanceResolutionTest(unittest.TestCase):
         self.assertEqual(resolved.fallbacks, (TableEntry("beta", "chat-b"),))
         self.assertEqual(len(resolved.warnings), 3)
 
-        # 禁止把 chat 角色绑到 embedding 表，也禁止把 embedding 角色绑到 chat 表
+        # 禁止把 llm 种类的模型类型绑到 embedding 表，也禁止把 embedding 种类的模型类型绑到 llm 表
         with self.assertRaises(ValueError):
             gov.with_role(ROLE_CHAT, RoleBinding.for_table(EMBED_TABLE_DEFAULT))
         with self.assertRaises(ValueError):
@@ -397,7 +397,7 @@ class P2ChatWiringAndLedgerAttributionTest(unittest.TestCase):
             tools = make_delegation_tools(
                 registry,
                 self.catalog,
-                self.catalog.refs(kind=MODEL_KIND_CHAT),
+                self.catalog.refs(kind=MODEL_KIND_LLM),
                 self.secret_default,
                 lambda **kw: [],
                 self.settings,

@@ -6,7 +6,7 @@
 
 ## Problem Statement
 
-当前 `aaa` 已具备多渠道预置（13 家平台与自定义端点）、模型能力字典、内置知识库、外置记忆引擎与 Agno 原生 `fallback_models` 装配点，但在模型治理与多任务消费上存在五类明确缺口：
+当前 `aaa` 已具备多渠道预置（14 家平台与自定义端点）、模型能力字典、内置知识库、外置记忆引擎与 Agno 原生 `fallback_models` 装配点，但在模型治理与多任务消费上存在五类明确缺口：
 
 1. **所有对话与后台任务硬绑同一主模型**：主对话、内置记忆（Agno `MemoryManager`）、外置记忆蒸馏（`miniviking` 默认继承）、会话标题生成与默认委派全部绑死主模型，无法按能力强弱分流，也无法让持久化委派资产与具体厂商模型解耦。
 2. **嵌入模型配置割裂且分散在 `/config` 与插件中**：内置知识库在 `/config` 中平铺了 4 个独立连接键（`knowledge.embed_base_url` / `embed_model` / `embed_api_key_env` / `embed_dimensions`），与 `/provide` 的渠道与密钥体系割裂；`miniviking` 使用外部嵌入 API 时还要另填一套端点与密钥。

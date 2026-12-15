@@ -1,6 +1,6 @@
 # 四层模型治理与思考强度设计
 
-状态：**已实现（2026-12-07）**。本文件维护 `aaa` 四层模型治理、`chat`/`embedding` 双种类隔离、条目级思考强度、跨渠道账本归因与控制面分工的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/model-slots-spec.md`（留存用于审核与校对）。
+状态：**已实现（2026-12-07）**。本文件维护 `aaa` 四层模型治理、`llm`/`embedding` 双种类隔离、条目级思考强度、跨渠道账本归因与控制面分工的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/model-slots-spec.md`（留存用于审核与校对）。
 
 关联：`docs/architecture.md`、`docs/commands.md`、`docs/memory.md`、`docs/delegation-design.md`、`src/aaa/model/DESIGN.md`、`src/aaa/config/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/memory/DESIGN.md`、`src/aaa/knowledge/DESIGN.md`、`src/aaa/usage/DESIGN.md`、`src/aaa/cli/DESIGN.md`。
 
@@ -11,18 +11,18 @@
 
 | 层 | 职责 | 落盘与管理入口 |
 | :--- | :--- | :--- |
-| 1 模型源 | 渠道连接、密钥、模型条目（含 `kind`：`chat`/`embedding`，嵌入模型附 `dimensions`）与能力/价目档案 | `~/.aaa/secret.yaml` · `/provide` |
-| 2 模型清单表 | 按种类分表：`chat` 三张（`fast` / `default` / `deep`）+ `embedding` 单张（`embedding`） | `~/.aaa/config.toml` `[model_tables.*]` · `/model list` |
+| 1 模型源 | 渠道连接、密钥、模型条目（含 `kind`：`llm`/`embedding`，嵌入模型附 `dimensions`）与能力/价目档案 | `~/.aaa/secret.yaml` · `/provide` |
+| 2 模型清单表 | 按种类分表：`llm` 三张（`fast` / `default` / `deep`）+ `embedding` 单张（`embedding`） | `~/.aaa/config.toml` `[model_tables.*]` · `/model list` |
 | 3 模型类型 | 7 类固定用途，显式标注服务类型（`Agent` / `AI 服务`）与种类；绑定清单表或具体模型 | `~/.aaa/config.toml` `[model_types]` · `/model types` |
 | 4 任务消费 | 主对话、判定、委派、记忆、标题、知识库与记忆向量化，由消费模块指定 | 零配置面 |
 
 ## 二、清单表与种类不变量（第 2 层）
 
-- **`chat` 三表（`fast` / `default` / `deep`）**：每张表对用户是一条有序列表。首位有效项为主模型，失效按序顺延；仅 `Agent` 角色在运行期将剩余有效项作为 Agno 原生 `Agent(fallback_models=...)` 顺序候选（允许显式跨渠道候选）。每条模型项独立携带可选思考档 `thinking`。
+- **`llm` 三表（`fast` / `default` / `deep`）**：每张表对用户是一条有序列表。首位有效项为主模型，失效按序顺延；仅 `Agent` 角色在运行期将剩余有效项作为 Agno 原生 `Agent(fallback_models=...)` 顺序候选（允许显式跨渠道候选）。每条模型项独立携带可选思考档 `thinking`。
 - **`embedding` 单表（`embedding`）**：配置期按序取首位有效嵌入模型，**运行期严格禁止跨模型 fallback**（不同嵌入模型的向量维度与语义空间不兼容）；变更重启生效，换渠道、换模型或换维度即切换向量索引空间，旧数据不迁移也不自动删除。
-- **跨种类强制隔离**：`chat` 表/角色拒收 `embedding` 模型，`embedding` 表/角色拒收 `chat` 模型。
+- **跨种类强制隔离**：`llm` 表/模型类型拒收 `embedding` 模型，`embedding` 表/模型类型拒收 `llm` 模型。
 - **空表回落语义**：
-  - `default` 空/全失效 → 兜底 `secret.yaml` 默认 `chat` 模型；
+  - `default` 空/全失效 → 兜底 `secret.yaml` 默认 `llm` 模型；
   - `fast` 空/全失效 → 自动回落 `default` 表（未配置时静默，配置全失效时告警）；
   - `deep` 空/全失效 → 主动请求（`/model deep`、`--model deep`、新委派）直接拒绝并提示配置，绝不静默降级；但清空在用/已绑定 `deep` 或 `/provide` 删渠道致 `deep` 全失效时，保证正常运行优先，自动将指向 `deep` 的角色退回 `default` 表并落盘明示；
   - `embedding` 空/全失效 → 不造假默认，内置知识库降级关闭并提示。
@@ -32,11 +32,11 @@
 
 | 服务类型 | 种类 | 模型类型 | 默认绑定 | 生效方式 | 关键边界 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Agent | `chat` | `chat` | `default` 表 | `runtime` | `/model` 切换持久化更新 `chat`，跨会话生效且不改 `default` 表；`--model` 单次不写盘 |
-| Agent | `chat` | `subagent` | `default` 表 | `immediate` | 委派定义接受表名（优先引导以解耦持久化资产）或具体 `chat` 模型；每次调用实时读取已生效治理配置，无需重建主 Agent；子 `Agent` 继承表内 fallback |
-| AI 服务 | `chat` | `memory` | `fast` 表 | `runtime`（内置）/ `restart`（外置） | 仅取首位有效主模型，不自建重试循环 |
-| AI 服务 | `chat` | `tiny` | `fast` 表 | `immediate` | 会话标题生成，无重试，失败降级首句截断 |
-| AI 服务 | `chat` | `judge` | `fast` 表 | `immediate` | 工作模式判定与阻塞解除判断，独立调用，不带工具 |
+| Agent | `llm` | `chat` | `default` 表 | `runtime` | `/model` 切换持久化更新 `chat`，跨会话生效且不改 `default` 表；`--model` 单次不写盘 |
+| Agent | `llm` | `subagent` | `default` 表 | `immediate` | 委派定义接受表名（优先引导以解耦持久化资产）或具体 `llm` 模型；每次调用实时读取已生效治理配置，无需重建主 Agent；子 `Agent` 继承表内 fallback |
+| AI 服务 | `llm` | `memory` | `fast` 表 | `runtime`（内置）/ `restart`（外置） | 仅取首位有效主模型，不自建重试循环 |
+| AI 服务 | `llm` | `tiny` | `fast` 表 | `immediate` | 会话标题生成，无重试，失败降级首句截断 |
+| AI 服务 | `llm` | `judge` | `fast` 表 | `immediate` | 工作模式判定与阻塞解除判断，独立调用，不带工具 |
 | AI 服务 | `embedding` | `knowledge_embed` | `embedding` 表 | `restart` | 内置知识库索引按 `<provider>-<model>-<dimensions>-<身份哈希>` 无歧义隔离，仅支持 OpenAI 兼容端点 |
 | AI 服务 | `embedding` | `memory_embed` | `embedding` 表 | `restart` | 外置记忆语义向量化；`miniviking` 本地 GGUF 归插件自管，保持 `aaa` 本体轻量 |
 
