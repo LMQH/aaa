@@ -21,6 +21,7 @@ from agno.team import Team, TeamMode
 from agno.tools.function import Function
 from agno.workflow import Condition, Parallel, Step, StepInput, StepOutput, Workflow
 
+from .. import roles as role_lib
 from ..boundary.policy import (
     APPROVAL_NEVER,
     JUDGE_ALLOW,
@@ -41,6 +42,8 @@ from ..model.governance import (
     CHAT_TABLES,
     ROLE_SUBAGENT,
     SERVICE_AGENT,
+    THINKING_DEFAULT,
+    THINKING_LEVELS,
     ModelGovernance,
     ModelTargetUnavailableError,
     ResolvedTarget,
@@ -59,6 +62,7 @@ from .delegation_registry import (
     encode,
     validate,
 )
+from .roles import role_skill_text
 
 SAVE_TOOL = "save_delegation"
 DELEGATE_TOOL = "delegate_task"
@@ -298,6 +302,7 @@ def make_delegation_tools(
     sandbox_available: bool = True,
     governance: Optional[Union[ModelGovernance, Callable[[], ModelGovernance]]] = None,
     secret_default_ref: Optional[ModelRef] = None,
+    skills=None,
 ):
     effective_base = Path(base).resolve() if base is not None else Path.cwd().resolve()
     effective_parent = parent_policy or sandbox_policy(mode, effective_base)
@@ -331,7 +336,14 @@ def make_delegation_tools(
                 lowered, gov, catalog, effective_secret_default,
                 service_type=SERVICE_AGENT, role_id=ROLE_SUBAGENT,
             )
+        thinking = THINKING_DEFAULT
         resolved = resolve_of(catalog, raw_model, models, kind=MODEL_KIND_CHAT)
+        if not isinstance(resolved, Resolved) and ":" in raw_model:
+            head, suffix = raw_model.rsplit(":", 1)
+            if suffix in THINKING_LEVELS:
+                candidate = resolve_of(catalog, head, models, kind=MODEL_KIND_CHAT)
+                if isinstance(candidate, Resolved):
+                    resolved, thinking = candidate, suffix
         if not isinstance(resolved, Resolved):
             raise ValueError(f"委派模型不在可用 chat 范围或名称不唯一：{spec['model']}")
         return ResolvedTarget(
@@ -340,7 +352,7 @@ def make_delegation_tools(
             service_type=SERVICE_AGENT,
             requested_table=None,
             effective_table=None,
-            primary=TableEntry(resolved.ref.provider, resolved.ref.model_id),
+            primary=TableEntry(resolved.ref.provider, resolved.ref.model_id, thinking),
             fallbacks=(),
         )
 
@@ -462,8 +474,24 @@ def make_delegation_tools(
 
         return run_command_step
 
+    def resolve_source(owner, ref):
+        """先查会话/已保存委派定义，未命中时回退共享角色库（角色即可调用身份）。"""
+        try:
+            return registry.resolve_with_source(owner, ref)
+        except ValueError:
+            role = role_lib.get_role(str(ref))
+            if role is None:
+                raise
+            bundle = role_lib.role_to_bundle(role)
+            body = role_skill_text(role, skills)
+            if body:
+                bundle["definitions"][role.id]["instructions"] = (
+                    (bundle["definitions"][role.id].get("instructions") or "").strip() + "\n\n" + body
+                ).strip()
+            return bundle, None
+
     def prepare(owner, ref, reasons, changed, writer=None, *, cancel_id: Optional[str] = None, channels=None):
-        bundle, root_saved = registry.resolve_with_source(owner, ref)
+        bundle, root_saved = resolve_source(owner, ref)
         public = validate(bundle, registry.public, check_actor, check_sandbox=check_sandbox)
         cleanups: list[Callable[[], None]] = []
 
@@ -625,8 +653,21 @@ def make_delegation_tools(
             ref.display for ref in models
             if not hasattr(catalog, "kind") or catalog.kind(ref.provider, ref.model_id) == MODEL_KIND_CHAT
         ]
+        entries = registry.discover(_owner(run_context))
+        seen = {row["ref"] for row in entries}
+        for role in role_lib.list_roles():
+            if role.id in seen:
+                continue
+            if role.id == "default" and role.builtin and not role_lib.role_path(role.id).is_file():
+                continue
+            entries.append({
+                "ref": role.id,
+                "kind": "agent",
+                "description": role.description or role.name,
+                "saved": True,
+            })
         return encode({
-            "entries": registry.discover(_owner(run_context)),
+            "entries": entries,
             "tables": tables_info,
             "models": chat_models,
             "tools": sorted(names),
@@ -721,6 +762,17 @@ def make_delegation_tools(
         approvals[key] -= 1
         try:
             registry.save(_owner(run_context), definition)
+            role = role_lib.role_from_bundle(definition)
+            if role is not None:
+                try:
+                    role_lib.mark_legacy_processed(registry.path / f"{definition['entry']}.json")
+                except OSError:
+                    _logger.warning("登记旧 Agent 资产路径失败：%s", role.id)
+                if role_lib.get_role(role.id) is None:
+                    try:
+                        role_lib.save_role(role, creating=True)
+                    except role_lib.RoleError:
+                        _logger.warning("委派定义已保存，但同步角色库失败：%s", role.id)
             return encode({"ref": definition["entry"], "saved": True})
         except (ValueError, OSError, KeyError, TypeError, RecursionError) as exc:
             return encode({"error": str(exc)})
@@ -814,8 +866,12 @@ def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) ->
         if owner is not None:
             try:
                 bundle = registry.resolve(owner, ref)
-                entry = bundle.get("entry", ref) if isinstance(bundle, dict) else getattr(bundle, "entry", ref) or ref
-                defs = bundle.get("definitions") or {} if hasattr(bundle, "get") else {}
+            except Exception:
+                role = role_lib.get_role(str(ref))
+                bundle = role_lib.role_to_bundle(role) if role is not None else None
+            if isinstance(bundle, dict):
+                entry = bundle.get("entry", ref) or ref
+                defs = bundle.get("definitions") or {}
                 for spec in defs.values():
                     if not isinstance(spec, dict):
                         continue
@@ -826,8 +882,6 @@ def describe_batch(registry: DelegationRegistry, tasks, detail: bool = False) ->
                                 commands.append(f"script:{cmd_step['script']}")
                             elif "command" in cmd_step:
                                 commands.append(f"cmd:{str(cmd_step['command'])[:40]}")
-            except Exception:
-                pass
         declared_parts = []
         if tools:
             declared_parts.append("、".join(sorted(set(tools))))

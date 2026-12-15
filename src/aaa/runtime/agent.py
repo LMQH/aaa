@@ -27,6 +27,7 @@ from ..memory.host import ActiveMemory, MemoryHost
 from ..model.catalog import Catalog, ModelRef, vision_of, window_of
 from ..model.governance import THINKING_DEFAULT, ModelGovernance, TableEntry
 from ..plugins import PackSkills
+from ..roles import AgentRole
 from ..sandbox import Sandbox, default_sandbox
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
@@ -34,6 +35,7 @@ from ..tools.builtin.web_search import build_web_search
 from .delegation import make_delegation_tools
 from .delegation_registry import DelegationRegistry
 from .prompt import instructions_for, project_instructions
+from .roles import role_prompt_block, select_tools
 
 
 class SettingsLike(Protocol):
@@ -222,6 +224,7 @@ def system_instructions(
     collaboration_mode: str = "default",
     collaboration_prompt: str = "",
     active_goal: str = "",
+    role_prompt: str = "",
 ) -> str:
     """系统提示词正文（技能索引由 Agno skills 注入，不在这里）；build_agent 与 /insight 同源。"""
     instructions = instructions_for(
@@ -233,6 +236,7 @@ def system_instructions(
         collaboration_mode=collaboration_mode,
         collaboration_prompt=collaboration_prompt,
         active_goal=active_goal,
+        role_prompt=role_prompt,
     )
     if isinstance(memory, MemoryHost):
         instructions = _host_instructions(memory, instructions)
@@ -301,6 +305,7 @@ def build_agent(
     memory_entry: Optional[TableEntry] = None,
     governance: Optional[Union[ModelGovernance, Callable[[], ModelGovernance]]] = None,
     secret_default_ref: Optional[ModelRef] = None,
+    role: Optional[AgentRole] = None,
 ) -> Agent:
     """构造 Agent 实例：Provider + Tools + 会话持久化 + 原生压缩 + 记忆。
 
@@ -341,8 +346,13 @@ def build_agent(
             sandbox_available=sandbox_ok,
             governance=governance,
             secret_default_ref=secret_default_ref,
+            skills=skills,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
+    if role is not None and role.tools is not None:
+        all_tools, missing_tools = select_tools(all_tools, role)
+        if missing_tools:
+            logger.warning("角色 %s 声明的工具不可用：%s", role.id, "、".join(missing_tools))
 
     model_instance = _build_entry(catalog, main_entry)
     memory_model_instance = (
@@ -359,6 +369,7 @@ def build_agent(
         collaboration_mode=collaboration_mode,
         collaboration_prompt=collaboration_prompt,
         active_goal=active_goal,
+        role_prompt=role_prompt_block(role, skills),
     )
     blocks_text = extension_prompt_blocks(
         extensions, mode, cap=int(settings.get("project.instructions_max_chars")),

@@ -188,6 +188,17 @@ def narrow_sandbox_policy(
     return sandbox_policy(MODE_WRITE, workspace)
 
 
+def narrow_mode(configured_mode: str, cap_mode: Optional[str]) -> str:
+    """按可选角色权限上限收窄模式；未知上限按只读上限处理，绝不放宽。"""
+    if configured_mode not in _MODE_RANK:
+        raise KeyError(f"未知权限模式：{configured_mode}")
+    if not cap_mode:
+        return configured_mode
+    if cap_mode not in _MODE_RANK:
+        return MODE_READ
+    return cap_mode if _MODE_RANK[cap_mode] <= _MODE_RANK[configured_mode] else configured_mode
+
+
 def can_write(target: Path, base: Path) -> bool:
     """便捷校验：目标路径在 `workspace-write` 下能否直接写入。"""
     return sandbox_policy(MODE_WRITE, base).can_write(target)

@@ -71,7 +71,9 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/help` | 打印命令表 |
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
-| `/model` | 模型统一入口：切主对话模型（选后设思考档，直绑单模型，跨会话持久；模型候选档位为进阶能力，经 `/model list` 管理）；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管第 2 层清单表；`/model roles [show]` 管第 3 层角色绑定；`/model info` / `refresh` 查刷能力字典 |
+| `/model` | 模型统一入口：切主对话模型（选后设思考档，直绑单模型，跨会话持久；模型候选档位为进阶能力，经 `/model list` 管理）；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管第 2 层清单表；`/model types [show]` 管第 3 层模型类型绑定（`chat`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）；`/model info` / `refresh` 查刷能力字典 |
+| `/agents` | Agent 实例面板：查看、新建、修改显示名与主身份、删除分实例（主实例 `main`/Amaterasu 固定、不可删除）；启动时用 `aaa --agent <标识>` 选择实例 |
+| `/roles` | 共享角色库面板：查看、新建、编辑、复制、删除角色定义；角色可作实例主身份或由主智能体委派为子代理 |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
 | `/default` | 切回默认协作模式 |
 | `/plan` | 进入规划模式（协作模式，见「协作模式」节）；再敲一次切回 `default` |
@@ -183,16 +185,16 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## `/model`：四层模型切换与治理
 
-统一收口主对话切换、第 2 层清单表（`fast`/`default`/`deep`/`embedding`）、第 3 层角色绑定（`main`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。
+统一收口主对话切换、第 2 层清单表（`FAST`/`DEFAULT`/`DEEP`/`embedding`）、第 3 层模型类型绑定（`chat`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。
 
 | 输入 | 行为 |
 |---|---|
-| `/model` | 列表选择：顶部三张 `chat` 表，中部可切换 `chat` 模型（选中具体模型后第二步选思考档），底部快捷进入 `list`/`roles` |
-| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `main` 角色，不改动 `default` 表） |
+| `/model` | 列表选择：顶部三张 `chat` 表，中部可切换 `chat` 模型（选中具体模型后第二步选思考档），底部快捷进入 `list`/`types` |
+| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `chat` 模型类型，不改动 `DEFAULT` 表） |
 | `/model gw/gpt-4o [high]` | 精确直绑主对话至具体 `chat` 模型与可选思考档（跨会话持久生效） |
 | `/model next`、`/model prev` | 在可切换 `chat` 范围内循环；不足两个时提示 |
 | `/model list [show]` | 查看或交互管理第 2 层清单表（`chat` 三表有序跨渠道候选；`embedding` 单表不跨模型 fallback、重启生效） |
-| `/model roles [show]` | 查看或交互管理第 3 层 6 个角色绑定（显式分组 `Agent · chat`、`AI 服务 · chat`、`AI 服务 · embedding`） |
+| `/model types [show]` | 查看或交互管理第 3 层 6 个模型类型绑定（显式分组 `Agent · chat`、`AI 服务 · chat`、`AI 服务 · embedding`） |
 | `/model info` / `/model refresh` | 查看当前模型能力来源 / 从 models.dev 刷新能力字典并重建执行体 |
 
 交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 `chat` 模型可切换。

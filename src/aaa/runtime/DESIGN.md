@@ -7,7 +7,7 @@
 ## 拥有者与不变量
 
 - `build_agent` 是主 Agent 的唯一装配入口。
-- **计划（工作模式重构，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。协作模式更名为工作模式，提示词块改为 `<work_mode name="…">`；目标契约并入 `goal` 工作模式状态，移除独立 `<active_goal>` 注入轴。宿主按用户权限、角色工具范围与模式阶段约束取交集，`plan` 与 `goal` 澄清强制只读且只收窄不修改权限配置。模型档位/模型切换安全暂停后重建执行体并保留契约与有效证据，角色身份切换检查职责兼容性；压缩/恢复/重建后重新注入独立保存的任务状态，不依赖压缩摘要。`judge` 是通用判定模型类型，判定与主执行使用独立调用、上下文且无工具。现行注入规则在实施前保持。
+- **计划（工作模式重构，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。协作模式更名为工作模式，提示词块改为 `<work_mode name="…">`；目标契约并入 `goal` 工作模式状态，移除独立 `<active_goal>` 注入轴。宿主按用户权限、角色工具范围与模式阶段约束取交集，`plan` 与 `goal` 澄清强制只读且只收窄不修改权限配置。模型档位/模型切换安全暂停后重建执行体并保留契约与有效证据、不重新批准目标；角色身份不热切，恢复暂停目标时检查当前生效角色职责与契约是否兼容、不兼容保持暂停；压缩/恢复/重建后重新注入独立保存的任务状态，不依赖压缩摘要。`judge` 是通用判定模型类型，判定与主执行使用独立调用、上下文且无工具。现行注入规则在实施前保持。
 - 切换模型、权限模式、交互偏好、协作模式，或目标条件注入发生变化，均重建执行体，不原地改模型或 fallback 配置；协作模式只改提示词，不改权限轴、交互偏好轴与工具面，也不改会话 id。
 - 持久化固定为 `~/.aaa/data/sessions.db`（`SqliteDb`）；`metadata={"cwd": …}` 写进会话记录，是 `-c` 的目录归属依据。
 - 压缩参数全部来自 `context`（其值来自 `config.toml`）：阈值 `compact_threshold(window, settings)`、`uncompacted_runs=history_runs(settings)`、预算 `compaction_budget(settings)`，并开启压缩消息存储/搜索与溢出即压缩。
@@ -18,7 +18,7 @@
 - `knowledge` 只经装配点接入：内置是 Agno `Knowledge`（向量库默认 LanceDB、嵌入走 OpenAI 兼容端点，索引按嵌入模型分目录）；外置由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，同样传给 `Agent(knowledge=…)`。检索工具由 Agno 原生注入，说明块由 `system_instructions` 合成，`add_knowledge_to_context` 关闭——没有轮前自动注入。
 - Agent 只使用应用传入的生效来源：内置保留 Agno 原生 `MemoryManager`（同一 model/db）；外置只借用宿主召回与观察回调，不创建原生 manager；关闭两者都不用。装配不发现、不创建外置引擎。
 - 不启用治理策略；知识库只按 `knowledge.source` 装配，关闭时不构造。`add_history_to_context` 与 `num_history_runs` 负责把同会话历史带进下一轮。
-- 主对话（`main`）、内置记忆（`memory`）与委派（`subagent`）按第 3 层模型角色装配：主 Agent 与委派子 Agent 消费表内显式跨渠道有序 `fallback_models` 与条目思考强度；内置 `MemoryManager` 仅消费 `memory` 角色首位有效主模型；委派工具（`list_delegations`/`register_delegation`/`delegate_task`）每次调用实时读取已生效的模型治理配置（`governance` 可传动态读取器），改绑 `subagent` 或编辑/清空仅供委派用的表无需重建主 Agent 即可在下次委派生效；委派定义接受 `chat` 表名（`fast`/`default`/`deep`）与具体 `chat` 模型，空 `deep` 与 `embedding` 模型显式拒绝。
+- 主对话（`chat`）、内置记忆（`memory`）与委派（`subagent`）按第 3 层模型类型装配：主 Agent 与委派子 Agent 消费表内显式跨渠道有序 `fallback_models` 与条目思考强度；内置 `MemoryManager` 仅消费 `memory` 模型类型首位有效主模型；委派工具（`list_delegations`/`register_delegation`/`delegate_task`）每次调用实时读取已生效的模型治理配置（`governance` 可传动态读取器），改绑 `subagent` 或编辑/清空仅供委派用的表无需重建主 Agent 即可在下次委派生效；委派定义接受 `chat` 档位表名（`FAST`/`DEFAULT`/`DEEP`）与具体 `chat` 模型，空 `DEEP` 与 `embedding` 模型显式拒绝；共享角色定义可作实例主身份或委派子代理被调用，模型绑定默认随使用场景（主身份走 `chat`、子代理走 `subagent`），工具范围只收窄不放宽；旧资产迁移保留的 `sandbox_mode` 作为权限上限，主身份启动与会话切换时取更严模式，拒绝通过权限面板放宽。
 - `fallback_models` 为空时传 `None`，不传空列表。
 
 ## 对外接口

@@ -41,12 +41,17 @@ MAX_ROWS = 10
 
 @dataclass(frozen=True)
 class Item:
-    """一个可选项；`description` 只做说明，不参与回车结果。`header` 为分组标题，不可选。"""
+    """一个可选项；`description` 只做说明，不参与回车结果。`header` 为分组标题，不可选。
+
+    `segments` 可给出 `((style_class, text), ...)` 用于非选中行的分段着色；label 仍用于
+    筛选与宽度计算。
+    """
 
     value: Any
     label: str
     description: str = ""
     header: bool = False
+    segments: Optional[tuple] = None
 
 
 def _same(left: Any, right: Any) -> bool:
@@ -115,16 +120,29 @@ def row_fragments(
     prefix_width = pointer_width + mark_width
     label_width = max(1, min(label_width, width - prefix_width - 4))
     marker = pointer if selected else " " * pointer_width
-    label = ellipsize(item.label, label_width)
-    padding = " " * max(2, label_width - display_width(label) + 2)
     room = width - prefix_width - label_width - 2
     fragments = [
         ("class:picker.pointer" if selected else "", marker),
     ]
     if mark:
         fragments.append((mark_style, mark))
-    fragments.extend(_label_segments(label, "class:picker.selected" if selected else "", matched or set()))
-    fragments.append(("class:picker.description", padding))
+    if item.segments and not selected:
+        rendered = []
+        remaining = label_width
+        for style, text in item.segments:
+            if remaining <= 0:
+                break
+            piece = ellipsize(str(text), remaining)
+            rendered.append((style, piece))
+            remaining -= display_width(piece)
+        used = sum(display_width(text) for _, text in rendered)
+        fragments.extend(rendered)
+        fragments.append(("class:picker.description", " " * max(2, label_width - used + 2)))
+    else:
+        label = ellipsize(item.label, label_width)
+        padding = " " * max(2, label_width - display_width(label) + 2)
+        fragments.extend(_label_segments(label, "class:picker.selected" if selected else "", matched or set()))
+        fragments.append(("class:picker.description", padding))
     if item.description and room > 4:
         fragments.append(("class:picker.description", ellipsize(item.description, room)))
     return fragments
@@ -294,10 +312,11 @@ class _Chooser:
         budget = self.visible_rows()
         start = max(0, min(len(self.filtered) - budget, self.index - budget // 2))
         shown = self.filtered[start:start + budget]
-        label_width = min(
-            max(display_width(item.label) for item in shown),
-            max(8, width // 2),
-        )
+        visible = [item for item in shown if not item.header]
+        has_description = any(item.description for item in visible)
+        max_label = max((display_width(item.label) for item in visible), default=1)
+        label_cap = max(8, width // 2) if has_description else max(8, width - 6)
+        label_width = min(max_label, label_cap)
         fragments = []
         for offset, item in enumerate(shown):
             if item.header:
@@ -357,6 +376,7 @@ def _run_chooser(
     *,
     theme: str,
     on_toggle: Optional[Callable[[Any], Optional[bool]]] = None,
+    shortcuts: Optional[dict] = None,
 ) -> Any:
     session = get_app_session()
     kb = KeyBindings()
@@ -431,6 +451,14 @@ def _run_chooser(
             return
         chooser.type_text(data)
 
+    for key, action in (shortcuts or {}).items():
+        def _shortcut(event, action=action) -> None:
+            item = chooser.current()
+            value = item.value if item is not None and not item.header else None
+            done(event, action(value) if callable(action) else action)
+
+        kb.add(key, eager=True)(_shortcut)
+
     def title_height() -> int:
         return 2 if chooser.subtitle else 1
 
@@ -471,13 +499,17 @@ def choose(
     default: Any = None,
     subtitle: str = "",
     theme: str = "default",
+    shortcuts: Optional[dict] = None,
 ) -> Any:
-    """弹出单选选择器；返回选中值、`BACK`（Esc）或 `ABORT`（Ctrl-C）。"""
+    """弹出单选选择器；返回选中值、`BACK`（Esc）或 `ABORT`（Ctrl-C）。
+
+    `shortcuts` 把单个按键映射到返回值或 `callable(当前项 value) -> 返回值`。
+    """
     entries = list(items)
     if not entries:
         return BACK
     chooser = _Chooser(title, entries, default, subtitle)
-    return _run_chooser(chooser, theme=theme)
+    return _run_chooser(chooser, theme=theme, shortcuts=shortcuts)
 
 
 def choose_many(

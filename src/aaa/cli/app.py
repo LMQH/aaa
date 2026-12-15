@@ -49,6 +49,7 @@ from ..boundary.policy import (
     MODE_READ,
     sandbox_policy,
 )
+from ..config import instances as instances_mod
 from ..config.loader import ConfigError, load_config
 from ..config.paths import ANIMATIONS_DIR, DELEGATION_RUNS_FILE, HISTORY_FILE
 from ..config.settings import load_settings
@@ -698,6 +699,11 @@ def build_restart_argv(
     if not launcher:
         launcher = [sys.executable, "-m", "aaa"]
     preserved: List[str] = []
+    for index, arg in enumerate(app_args):
+        if arg == "--agent" and index + 1 < len(app_args):
+            preserved.extend(["--agent", app_args[index + 1]])
+        elif arg.startswith("--agent="):
+            preserved.append(arg)
     if "--trust-repo" in app_args:
         preserved.append("--trust-repo")
     if resume_session_id:
@@ -722,6 +728,15 @@ def main(argv: Optional[List[str]] = None) -> None:
                 stream.reconfigure(encoding="utf-8")
             except (AttributeError, ValueError, OSError):
                 pass
+    current_instance = instances_mod.current_instance_id()
+    if os.environ.get("AAA_AGENT_INVALID"):
+        print(f"{GLYPH['fail']} 实例标识无效：{os.environ['AAA_AGENT_INVALID']}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+    try:
+        instances_mod.get_instance(current_instance)
+    except instances_mod.InstanceError as exc:
+        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
     settings = load_settings()
     for warning in settings.warnings:
         print(warning, file=sys.stderr)
@@ -730,6 +745,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         argv,
         default_approval=str(settings.get("boundary.default_approval")),
     )
+    if options.agent and options.agent != current_instance:
+        print(
+            f"{GLYPH['fail']} 实例选择需要在启动命令中传入：aaa --agent {options.agent}",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE)
     if options.update:
         # 生命周期子命令：不进会话、不要求渠道已配置，直接升级后退出。
         raise SystemExit(run_update())
@@ -769,27 +790,35 @@ def main(argv: Optional[List[str]] = None) -> None:
     trusted = trust_mod.ensure(project, interactive=options.interactive, always=options.trust_repo)
 
     try:
-        state = AppState.start(config, settings, trusted=trusted, interactive=options.interactive)
-    except MemoryEngineError as exc:
-        error_type, error_id = identify_exc(exc)
-        logger.error("startup error: error_type=%s error_id=%s message=%s",
-                     error_type, error_id, exc)
-        _emit_startup_error(options, str(exc), error_type, error_id)
-        print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
-              file=sys.stderr)
-        print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
+        lock_handle = instances_mod.acquire_lock(current_instance)
+    except instances_mod.InstanceError as exc:
+        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
-    restart_request: Optional[Dict[str, Optional[str]]] = None
     try:
-        restart_request = _run_application(state, options, project=project, trusted=trusted)
+        try:
+            state = AppState.start(config, settings, trusted=trusted, interactive=options.interactive)
+        except MemoryEngineError as exc:
+            error_type, error_id = identify_exc(exc)
+            logger.error("startup error: error_type=%s error_id=%s message=%s",
+                         error_type, error_id, exc)
+            _emit_startup_error(options, str(exc), error_type, error_id)
+            print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
+                  file=sys.stderr)
+            print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE)
+        restart_request: Optional[Dict[str, Optional[str]]] = None
+        try:
+            restart_request = _run_application(state, options, project=project, trusted=trusted)
+        finally:
+            state.close_memory()
+            state.close_knowledge()
+            if state.background_delegation is not None:
+                state.background_delegation.dispose()
+            plugins.close_mcp_sessions()
+            shutdown_all_managed_jobs()
+            clear_credentials(state.runnable)
     finally:
-        state.close_memory()
-        state.close_knowledge()
-        if state.background_delegation is not None:
-            state.background_delegation.dispose()
-        plugins.close_mcp_sessions()
-        shutdown_all_managed_jobs()
-        clear_credentials(state.runnable)
+        instances_mod.release_lock(lock_handle)
     if restart_request is not None:
         exec_restart(restart_request.get("resume_id"))
 

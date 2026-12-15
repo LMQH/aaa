@@ -1,8 +1,27 @@
-"""应用家目录与文件布局。路径与文件位置只在这里定义。"""
+"""应用家目录与文件布局。路径与文件位置只在这里定义。
 
+- 全局根 `BASE_HOME_DIR`（默认 ~/.aaa）容纳共享角色库 `roles/` 与实例目录 `instances/`；
+- 主实例 `main` 直接使用全局根，兼容既有全部数据；
+- 分实例使用 `instances/<标识>/` 作为自己的完整家目录。
+"""
+
+import os
+import re
 from pathlib import Path
 
-HOME_DIR = Path.home() / ".aaa"
+_AGENT_ID_SAFE = re.compile(r"^(?:main|[a-z0-9][a-z0-9_-]{0,31}|[1-9][0-9]*)$")
+
+BASE_HOME_DIR = Path(os.environ.get("AAA_BASE_HOME") or (Path.home() / ".aaa")).expanduser()
+AGENT_ID = os.environ.get("AAA_AGENT", "main") or "main"
+if AGENT_ID == "main" or not _AGENT_ID_SAFE.fullmatch(AGENT_ID):
+    HOME_DIR = BASE_HOME_DIR
+else:
+    HOME_DIR = BASE_HOME_DIR / "instances" / AGENT_ID
+
+INSTANCES_DIR = BASE_HOME_DIR / "instances"
+ROLES_DIR = BASE_HOME_DIR / "roles"
+INSTANCE_FILE = HOME_DIR / "instance.json"
+
 DATA_DIR = HOME_DIR / "data"
 MEMORY_DATA_ROOT = HOME_DIR / "memory"
 LOG_DIR = HOME_DIR / "logs"

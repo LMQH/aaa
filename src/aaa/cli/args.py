@@ -33,6 +33,8 @@ class Options:
     resume: Optional[str] = None
     # 直接信任当前仓库的项目级可执行扩展（始终），不再询问。
     trust_repo: bool = False
+    # 启动实例：标识由包入口解析并决定实例根目录；此处保留参数供校验。
+    agent: Optional[str] = None
     # 随消息发送的本地图片路径（可重复）。
     images: List[str] = field(default_factory=list)
 
@@ -50,6 +52,10 @@ def build_parser(
         description="终端 agent harness。不带参数进入交互 REPL；`aaa update` 升级已安装版本。",
     )
     parser.add_argument("--version", action="version", version=f"aaa {_package_version()}")
+    parser.add_argument(
+        "--agent", metavar="ID",
+        help="启动指定 Agent 实例；省略打开主实例 main（Amaterasu）",
+    )
     parser.add_argument("message", nargs="?", help="首条消息；非交互模式下省略则从 stdin 读取")
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
@@ -106,5 +112,6 @@ def parse_args(
         continue_session=namespace.continue_session,
         resume=namespace.resume,
         trust_repo=namespace.trust_repo,
+        agent=namespace.agent,
         images=list(namespace.images),
     )

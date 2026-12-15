@@ -142,12 +142,14 @@
 
 ## 待办方向（owner 2026-11-25 列入）
 
-四项大方向，均未拆解；每项动工前先出方案（边界、契约、验收），不直接实施：
+以下大方向，均未拆解；每项动工前先出方案（边界、契约、验收），不直接实施：
 
 1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grill-me、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品战略已定稿（纯工程语义），见 [`docs/product-design.md`](docs/product-design.md)（确立「三层叙事隔离」、三步演进路线与 `v0.1.0` 首发 6 条硬门禁：以「四层模型治理与思考强度」为 `v0.1.0` 末条功能线，收口后全面功能冻结，经 GitHub Release + 本机 `testPyPI` 彩排后直接发布正式 `PyPI`；`miniviking` 保留随包构建、默认关闭不纳入首版主推与必测）；可选前置 Router 技术层单列设计与进度记录 [`docs/router-design.md`](docs/router-design.md)（留待第二阶段）。待 `v0.1.0` 发版收口后，再逐条复核对齐架构与模块 `DESIGN.md`。
+5. Agent 实例与角色体系（owner 2026-12-16 定稿，**已实施**；实施规格见 [`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）：实例层（`/agents`）与共享角色身份层（`/roles`）分离；主实例固定为 `main`（显示名 Amaterasu，承接现有数据），另有多个分实例（标识可自定义，未填则系统编号 `[1]`…`[N]`，不回收）；实例间配置与数据完全独立；主实例固定唯一、不可删除；实例主身份默认角色 `default`、可切换；角色即原 Agent 资产，归并进共享角色库（Team/Workflow 资产同理，后续单开），用户与 AI 创建共用一套定义；主智能体可把角色作为子代理调用（实例内、权限只收窄，子代理默认不能再派）；每实例可独立选择记忆引擎；原 `/model roles` 改名为 `/model types`，`main` 模型类型改名 `chat`，档位用大写 `DEFAULT`/`FAST`/`DEEP`。暂不做常驻服务、跨实例互调、跨实例概况/后台通知/汇总、跨进程写冲突检测与共享记忆。跨线边界已与工作模式线对齐：一实例一进程；角色身份不热切，恢复暂停目标时检查职责兼容；模型/档位切换安全暂停重建、不重新批准。
+6. `/team` 与 `/workflow` 命令（owner 2026-12-16 列入，后续单开讨论）：`/team` 管理智能体团队机制，可把当前 Agent 角色编排进团队；`/workflow` 将 Agent 资产、Team 资产与 Workflow 资产有机结合并联动适配。当前不展开讨论与实现。
 
 ## 异步委派验证
 
@@ -176,6 +178,21 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### Agent 实例与角色体系（2026-12-16）
+
+- 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13）；离线假模型与临时目录隔离 HOME/实例根。
+- 命令或人工步骤：
+  1. `uvx --offline ruff check` 本次涉及的源码与 `tests/test_instances_roles.py`
+  2. `./tests/run.sh`
+  3. `PYTHONPATH=src:tests .venv/bin/python -B -m unittest test_instances_roles test_goal_mode test_model_governance test_delegation test_cli_menu test_collaboration_modes`
+  4. `PYTHONPATH=src .venv/bin/python -m aaa --agent <临时实例> --version` 与不存在的 `--agent missing` 启动校验（临时 `AAA_BASE_HOME`）
+- 预期依据：`docs/plans/agent-instance-spec.md` 与 `docs/plans/work-mode-spec.md` 对齐后的边界。
+- 结果：ruff 全过；全量离线回归 **982 项 OK（skipped=1）**；新增定向测试覆盖实例隔离/编号/进程锁、共享角色库、模型类型更名与旧配置迁移、角色绑定解析与工具收窄、面板列表与新建流程、目标恢复角色兼容性；临时实例启动 `--version` 返回 0，不存在实例返回 2 并提示。角色作为子代理的委派链路离线试跑通过（返回 `qa ok`）。
+- 复核修复（2026-12-16）：旧 Agent 导入改为一次性路径账本，删除角色后不会再次自动导入；旧资产 `sandbox_mode` 作为主身份权限上限，启动/切换会话取更严模式，权限面板拒绝放宽；真实 PTY 走查通过 `/agents` 运行态颜色与完整状态行、`n` 新建、`/roles` 列表面板、`n/e/d` 快捷键及删除二次确认；选择器无描述列时允许标签使用完整宽度。
+- 证据位置：`tests/test_instances_roles.py`、`src/aaa/config/instances.py`、`src/aaa/roles.py`、`src/aaa/runtime/roles.py`、`src/aaa/boundary/policy.py`、`src/aaa/cli/commands/{agents,roles}.py`、`src/aaa/cli/picker.py`。
+- 未覆盖风险：真实渠道下的角色委派与技能自动加载未跑；旧版 `[model_roles]` 仅用单元测试验证迁移；`/team`、`/workflow` 按既定计划后续单开。
+
 
 ### Windows 安装脚本（2026-12-15，待下次发版）
 

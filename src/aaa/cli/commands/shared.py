@@ -33,10 +33,10 @@ def _theme(state: AppState) -> str:
     return str(settings.get("ui.theme")) if settings is not None else "default"
 
 
-def _menu(state: AppState, title: str, choices, *, default=None, subtitle: str = ""):
+def _menu(state: AppState, title: str, choices, *, default=None, subtitle: str = "", shortcuts=None):
     """统一选择器：`❯` 前缀、强调色、输入即筛选、Esc 返回。"""
     return picker.choose(
-        title, choices, default=default, subtitle=subtitle, theme=_theme(state)
+        title, choices, default=default, subtitle=subtitle, theme=_theme(state), shortcuts=shortcuts
     )
 
 

@@ -1,6 +1,6 @@
-"""四层模型治理内核：清单表、模型角色、种类强约束与单向解析。
+"""四层模型治理内核：清单表、模型类型、种类强约束与单向解析。
 
-层级严格单向：任务消费（代码写死） → 模型角色 → 模型清单表或具体模型 → 模型条目 → Provider。
+层级严格单向：任务消费（代码写死） → 模型类型 → 模型清单表或具体模型 → 模型条目 → Provider。
 本模块不 import `config`、`runtime` 或 `cli`，保持 `model` 层零包内上行依赖。
 """
 
@@ -58,7 +58,8 @@ class RoleSpec:
     apply: str
 
 
-ROLE_MAIN = "main"
+ROLE_CHAT = "chat"
+ROLE_MAIN = ROLE_CHAT  # 兼容旧常量名；对外模型类型标识已由 main 更名为 chat
 ROLE_SUBAGENT = "subagent"
 ROLE_MEMORY = "memory"
 ROLE_TINY = "tiny"
@@ -66,7 +67,7 @@ ROLE_KNOWLEDGE_EMBED = "knowledge_embed"
 ROLE_MEMORY_EMBED = "memory_embed"
 
 ROLE_SPECS: Tuple[RoleSpec, ...] = (
-    RoleSpec(ROLE_MAIN, "主对话", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "runtime"),
+    RoleSpec(ROLE_CHAT, "主对话", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "runtime"),
     RoleSpec(ROLE_SUBAGENT, "委派默认", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "immediate"),
     RoleSpec(ROLE_MEMORY, "记忆抽取/蒸馏", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "runtime"),
     RoleSpec(ROLE_TINY, "标题等轻任务", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "immediate"),
@@ -156,7 +157,7 @@ class ModelGovernance:
     def role(self, role_id: str) -> RoleBinding:
         spec = ROLE_BY_ID.get(role_id)
         if spec is None:
-            raise ValueError(f"未知模型角色：{role_id}")
+            raise ValueError(f"未知模型类型：{role_id}")
         return self.roles.get(role_id) or RoleBinding.for_table(spec.default_table)
 
     def with_table(self, name: str, entries: Sequence[TableEntry]) -> "ModelGovernance":
@@ -174,14 +175,14 @@ class ModelGovernance:
     def with_role(self, role_id: str, binding: RoleBinding) -> "ModelGovernance":
         spec = ROLE_BY_ID.get(role_id)
         if spec is None:
-            raise ValueError(f"未知模型角色：{role_id}")
+            raise ValueError(f"未知模型类型：{role_id}")
         if binding.table is not None:
             table_kind = TABLE_KINDS.get(binding.table)
             if table_kind is None:
                 raise ValueError(f"未知模型表：{binding.table}")
             if table_kind != spec.kind:
                 raise ValueError(
-                    f"角色 {role_id} 需要 {spec.kind} 模型，不能绑定 {table_kind} 表 {binding.table}"
+                    f"模型类型 {role_id} 需要 {spec.kind} 模型，不能绑定 {table_kind} 表 {binding.table}"
                 )
         elif binding.direct is not None and spec.kind == MODEL_KIND_EMBEDDING:
             binding = RoleBinding.for_entry(
@@ -218,7 +219,7 @@ class ModelGovernance:
 
 
 def default_governance() -> ModelGovernance:
-    """默认治理状态：四张空表 + 六个角色指向各自默认表。"""
+    """默认治理状态：四张空表 + 六个模型类型指向各自默认表。"""
     tables = {name: ModelTable(name=name, kind=TABLE_KINDS[name], entries=()) for name in TABLE_NAMES}
     roles = {spec.id: RoleBinding.for_table(spec.default_table) for spec in ROLE_SPECS}
     return ModelGovernance(tables=tables, roles=roles)
@@ -253,36 +254,39 @@ def parse_governance(
 
     if raw_roles is not None:
         if not isinstance(raw_roles, dict):
-            warnings.append("model_roles 必须是角色映射，已忽略")
+            warnings.append("model_types 必须是模型类型映射，已忽略")
         else:
             for role_id, raw_val in raw_roles.items():
+                # 旧配置键 main 迁移为 chat；旧节名 model_roles 也按模型类型读取。
+                if role_id == "main":
+                    role_id = ROLE_CHAT
                 spec = ROLE_BY_ID.get(role_id)
                 if spec is None:
-                    warnings.append(f"未知模型角色已忽略：model_roles.{role_id}")
+                    warnings.append(f"未知模型类型已忽略：model_types.{role_id}")
                     continue
                 if isinstance(raw_val, str):
                     table_name = raw_val.strip()
                     table_kind = TABLE_KINDS.get(table_name)
                     if table_kind is None:
                         warnings.append(
-                            f"model_roles.{role_id} 引用了未知表 {table_name!r}，已回落 {spec.default_table}"
+                            f"model_types.{role_id} 引用了未知表 {table_name!r}，已回落 {spec.default_table}"
                         )
                         continue
                     if table_kind != spec.kind:
                         warnings.append(
-                            f"model_roles.{role_id} 需要 {spec.kind} 模型，不能绑定 {table_kind} 表 {table_name}，已回落 {spec.default_table}"
+                            f"model_types.{role_id} 需要 {spec.kind} 模型，不能绑定 {table_kind} 表 {table_name}，已回落 {spec.default_table}"
                         )
                         continue
                     gov = gov.with_role(role_id, RoleBinding.for_table(table_name))
                 elif isinstance(raw_val, dict):
-                    entry = _parse_entry(raw_val, spec.kind, f"model_roles.{role_id}", warnings)
+                    entry = _parse_entry(raw_val, spec.kind, f"model_types.{role_id}", warnings)
                     if entry is not None:
                         gov = gov.with_role(role_id, RoleBinding.for_entry(entry))
                     else:
-                        warnings.append(f"model_roles.{role_id} 配置无效，已回落 {spec.default_table}")
+                        warnings.append(f"model_types.{role_id} 配置无效，已回落 {spec.default_table}")
                 else:
                     warnings.append(
-                        f"model_roles.{role_id} 必须是表名或模型条目，已回落 {spec.default_table}"
+                        f"model_types.{role_id} 必须是表名或模型条目，已回落 {spec.default_table}"
                     )
 
     return gov, warnings
@@ -548,7 +552,7 @@ def resolve_role(
     """按第 3 层角色解析最终执行目标：绑表走表解析，直绑失效回落默认表并告警。"""
     spec = ROLE_BY_ID.get(role_id)
     if spec is None:
-        raise ValueError(f"未知模型角色：{role_id}")
+        raise ValueError(f"未知模型类型：{role_id}")
     binding = gov.role(role_id)
     if binding.table is not None:
         return resolve_table(
@@ -578,7 +582,7 @@ def resolve_role(
             role_id=role_id,
         )
         warn = (
-            f"角色 {role_id} 直绑模型 {binding.direct.display} 不可用（{exc}），"
+            f"模型类型 {role_id} 直绑模型 {binding.direct.display} 不可用（{exc}），"
             f"已回落至 {spec.default_table} 表"
         )
         return ResolvedTarget(
@@ -599,7 +603,7 @@ def audit_target(resolved: ResolvedTarget, catalog: Any) -> Tuple[str, ...]:
         return ()
     warnings: List[str] = []
     primary = resolved.primary
-    label = f"表 {resolved.effective_table}" if resolved.effective_table else f"角色 {resolved.role_id or 'main'}"
+    label = f"表 {resolved.effective_table}" if resolved.effective_table else f"模型类型 {resolved.role_id or ROLE_CHAT}"
 
     primary_vision = catalog.vision(primary.provider, primary.model_id) if hasattr(catalog, "vision") else None
     primary_window = catalog.window(primary.provider, primary.model_id) if hasattr(catalog, "window") else 0
@@ -669,7 +673,7 @@ def table_names_for_kind(kind: str) -> Tuple[str, ...]:
 
 
 def roles_by_group() -> Tuple[Tuple[str, Tuple[RoleSpec, ...]], ...]:
-    """供 `/model roles` 按服务类型与种类分组展示的稳定顺序。"""
+    """供 `/model types` 按服务类型与种类分组展示的稳定顺序。"""
     return (
         ("Agent · chat", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AGENT and s.kind == MODEL_KIND_CHAT)),
         ("AI 服务 · chat", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AI and s.kind == MODEL_KIND_CHAT)),

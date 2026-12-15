@@ -41,7 +41,13 @@ from agno.skills.loaders.local import LocalSkills
 from agno.tools.function import Function
 
 from .boundary.policy import set_tool_meta
-from .config.paths import HOME_DIR, MODES_DIR, USER_SKILLS_DEFAULT
+from .config.paths import (
+    COMMANDS_DIR,
+    EXTENSIONS_DIR,
+    HOME_DIR,
+    MODES_DIR,
+    USER_SKILLS_DEFAULT,
+)
 from .config.settings import _toml_value, parse_skill_dirs
 from .extensions.loader import PythonExtension, discover_python_extensions
 from .extensions.protocol import CollaborationModeSpec
@@ -132,7 +138,7 @@ BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
     "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork", "goal",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
-    "session", "new", "restart", "exit", "q",
+    "session", "new", "restart", "exit", "q", "agents", "roles",
 })
 RESERVED_MODE_IDS = frozenset({"default", "plan", "goal"})
 PLAN_MODE_PROMPT_FILE = Path(__file__).parent / "runtime" / "prompts" / "plan-mode.md"
@@ -807,8 +813,8 @@ def force_close_mcp_sessions(timeout: float = 0.5) -> None:
     close_mcp_sessions(timeout=timeout)
 
 
-COMMANDS_DIR_DEFAULT = Path.home() / ".aaa" / "commands"
-EXTENSIONS_DIR_DEFAULT = Path.home() / ".aaa" / "extensions"
+COMMANDS_DIR_DEFAULT = COMMANDS_DIR
+EXTENSIONS_DIR_DEFAULT = EXTENSIONS_DIR
 
 MCP_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
