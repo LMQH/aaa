@@ -70,11 +70,11 @@ def instructions_for(
     *,
     approval: str = APPROVAL_ON_REQUEST,
     sandbox_available: bool = True,
-    collaboration_mode: str = "default",
-    collaboration_prompt: str = "",
+    work_mode: str = "default",
+    work_mode_prompt: str = "",
     active_goal: str = "",
 ) -> str:
-    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引 → 协作模式 → 已批准的目标。"""
+    """装配顺序：基础指令 → 用户追加 → 项目指令 → 当前目录 → 权限与交互策略 → 工具指引 → 工作模式 → 已批准的目标。"""
     parts = [_optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM.md")]
     append = _optional(APPEND_SYSTEM_PROMPT_FILE)
     if append:
@@ -96,14 +96,14 @@ def instructions_for(
     for name, triggers in SECTIONS:
         if any(tool in tools for tool in triggers):
             parts.append(_prune(_builtin(f"{name}.md"), tools))
-    # 协作模式放在系统指令最末尾（所有工具说明之后），避免被前文写工具指引稀释。
-    if collaboration_mode != "default" and collaboration_prompt.strip():
+    # 工作模式放在系统指令最末尾（所有工具说明之后），避免被前文写工具指引稀释。
+    if work_mode != "default" and work_mode_prompt.strip():
         parts.append(
-            f'<collaboration_mode name="{collaboration_mode}">\n'
-            f"{collaboration_prompt.strip()}\n"
-            "</collaboration_mode>"
+            f'<work_mode name="{work_mode}">\n'
+            f"{work_mode_prompt.strip()}\n"
+            "</work_mode>"
         )
-    # 当前会话目标契约放在协作模式之后：它不属于任何模式，切换模式不影响它。
+    # 当前会话目标契约放在工作模式之后：它不属于任何模式，切换模式不影响它。
     if active_goal.strip():
         rules = _builtin("active-goal.md")
         parts.append(f"<active_goal>\n{active_goal.strip()}\n{rules}\n</active_goal>")

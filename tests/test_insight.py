@@ -30,7 +30,7 @@ SEGMENT_SPEC = [
 ]
 
 
-def _fake_state(*, memory=None, runs=None, window=None, delegation=None, collaboration_mode="default"):
+def _fake_state(*, memory=None, runs=None, window=None, delegation=None, work_mode="default"):
     if runs is None:
         messages = [
             SimpleNamespace(role="user", content="问题一"),
@@ -55,8 +55,8 @@ def _fake_state(*, memory=None, runs=None, window=None, delegation=None, collabo
         catalog=catalog, runnable=agent, session_id="s",
         memory=memory, knowledge=None, plugin_skills=[],
         delegation=delegation,
-        collaboration_mode=collaboration_mode,
-        collaboration_prompt=lambda m: "计划模式指令" if m == "plan" else "",
+        work_mode=work_mode,
+        work_mode_prompt=lambda m: "计划模式指令" if m == "plan" else "",
     )
 
 
@@ -231,17 +231,17 @@ class CollectTest(unittest.TestCase):
             captured.update(kwargs)
             return "系统提示 + 计划模式"
 
-        state = _fake_state(collaboration_mode="plan")
+        state = _fake_state(work_mode="plan")
         state.approval = "hitl"
         state.sandbox = SimpleNamespace(probe=lambda: SimpleNamespace(available=False))
         data = _patched_collect(state, instructions_mock=fake_sys)
 
         self.assertEqual(captured["approval"], "hitl")
         self.assertFalse(captured["sandbox_available"])
-        self.assertEqual(captured["collaboration_mode"], "plan")
-        self.assertEqual(captured["collaboration_prompt"], "计划模式指令")
+        self.assertEqual(captured["work_mode"], "plan")
+        self.assertEqual(captured["work_mode_prompt"], "计划模式指令")
         by = {seg.en_name: seg for seg in data.segments}
-        self.assertIn("协作模式 (plan)", by["Base Prompt"].source)
+        self.assertIn("工作模式 (plan)", by["Base Prompt"].source)
 
     def test_base_prompt_forwards_approved_goal(self) -> None:
         captured = {}

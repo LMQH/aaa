@@ -287,7 +287,7 @@ class SlashCompleter(Completer):
                     status = dict(self.status_provider() or {})
                 except Exception:
                     status = {}
-            active_collab = status.get("collaboration_mode", "")
+            active_collab = status.get("work_mode", "")
             status_map = {
                 "/memory": status.get("memory"),
                 "/knowledge": status.get("knowledge"),
@@ -314,7 +314,7 @@ class SlashCompleter(Completer):
                 else:
                     shown_desc = description
                 item = _prefix_completion(command, text, shown_desc, command=True)
-                icon = ICONS.get(command) or ("▸" if description.startswith("[协作模式]") else "›")
+                icon = ICONS.get(command) or ("▸" if description.startswith("[工作模式]") else "›")
                 item.display = FormattedText([
                     ("class:completion-icon", icon + " "),
                     *item.display,

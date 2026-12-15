@@ -535,7 +535,7 @@ def main() -> int:
                 print("--- P2.14 视觉与运行态（PTY）")
                 visual_case(record)
             if not selected or "P2.15" in selected:
-                print("--- P2.15 协作模式与 plan 闭环（PTY）")
+                print("--- P2.15 工作模式与 plan 闭环（PTY）")
                 from pty_cases import collaboration_case
                 collaboration_case(record)
             if not selected or "P2.16" in selected:

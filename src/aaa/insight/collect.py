@@ -164,10 +164,10 @@ def _sandbox_available(state: Any) -> bool:
         return False
 
 
-def _collaboration_prompt(state: Any, collab_mode: str) -> str:
+def _work_mode_prompt(state: Any, collab_mode: str) -> str:
     if collab_mode == "default":
         return ""
-    renderer = getattr(state, "collaboration_prompt", None)
+    renderer = getattr(state, "work_mode_prompt", None)
     if callable(renderer):
         try:
             return str(renderer(collab_mode) or "").strip()
@@ -286,7 +286,7 @@ def _base_prompt_source(
     if project_instructions(project_max_chars):
         parts.append("项目 AGENTS.md")
     if collab_mode != "default" and collab_prompt:
-        parts.append(f"协作模式 ({collab_mode})")
+        parts.append(f"工作模式 ({collab_mode})")
     if active_goal:
         parts.append("已批准的目标")
     if _has_memory_guidance(memory):
@@ -308,8 +308,8 @@ def collect(state: Any) -> Insight:
     project_max_chars = int(state.settings.get("project.instructions_max_chars"))
     approval = getattr(state, "approval", APPROVAL_ON_REQUEST) or APPROVAL_ON_REQUEST
     sandbox_ok = _sandbox_available(state)
-    collab_mode = getattr(state, "collaboration_mode", "default") or "default"
-    collab_prompt = _collaboration_prompt(state, collab_mode)
+    collab_mode = getattr(state, "work_mode", "default") or "default"
+    collab_prompt = _work_mode_prompt(state, collab_mode)
     active_goal = _active_goal(state)
 
     instructions = system_instructions(
@@ -317,8 +317,8 @@ def collect(state: Any) -> Insight:
         project_max_chars=project_max_chars,
         approval=approval,
         sandbox_available=sandbox_ok,
-        collaboration_mode=collab_mode,
-        collaboration_prompt=collab_prompt,
+        work_mode=collab_mode,
+        work_mode_prompt=collab_prompt,
         active_goal=active_goal,
     )
     base_note = ""
@@ -330,7 +330,7 @@ def collect(state: Any) -> Insight:
     blocks_text = extension_prompt_blocks(
         getattr(state, "extension_registry", None), state.mode,
         cap=project_max_chars,
-        collaboration_mode=collab_mode,
+        work_mode=collab_mode,
     )
     if blocks_text:
         instructions = f"{instructions}\n\n{blocks_text}"

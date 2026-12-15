@@ -703,7 +703,7 @@ class DelegationInheritanceAndPlanDecouplingTest(unittest.TestCase):
             self.assertEqual(judge("delegate_task", {}, ws, MODE_WRITE, approval=APPROVAL_ON_REQUEST, sandbox_available=False)[0], JUDGE_CONFIRM)
             self.assertEqual(judge("delegate_task", {}, ws, MODE_WRITE, approval=APPROVAL_HITL, sandbox_available=False)[0], JUDGE_CONFIRM)
             self.assertEqual(judge("delegate_task", {}, ws, MODE_WRITE, approval=APPROVAL_NEVER, sandbox_available=False)[0], JUDGE_ALLOW)
-            # Plan 协作模式不改变工具面也不被 sandbox 模块感知
+            # Plan 工作模式不改变工具面也不被 sandbox 模块感知
             import aaa.sandbox as sandbox_mod
 
             self.assertFalse(hasattr(sandbox_mod, "plan_mode"))

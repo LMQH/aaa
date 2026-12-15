@@ -45,7 +45,7 @@ class MarkdownTest(unittest.TestCase):
             "- OpenCode 的武器是「开放」：开源代码 + 任意模型供应商（200+）+ 免费模型入口，"
             "还主动兼容 .claude/skills 和 .agents/skills 两套路径——它押注的是标准开放生态。\n"
             "- aaa（我从本会话观察到的）：深度绑定中文生态——模型表走智谱渠道、内置飞书（lark）"
-            "整个技能包、文档全中文；委派机制、三轴权限、可编程协作模式这些治理深度才是护城河。\n"
+            "整个技能包、文档全中文；委派机制、三轴权限、可编程工作模式这些治理深度才是护城河。\n"
         )
         out = plain(render_markdown(md, width=80, color=True))
         compact = "".join(out.split())

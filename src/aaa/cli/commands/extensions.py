@@ -1,4 +1,4 @@
-"""`/plugin`、`/skills` 与 `/mcp`：MCP 插件、技能包、协作模式与技能清单。"""
+"""`/plugin`、`/skills` 与 `/mcp`：MCP 插件、技能包、工作模式与技能清单。"""
 
 from pathlib import Path
 
@@ -24,7 +24,7 @@ def _set_pack_enabled(pack: SkillPack) -> None:
 
 
 def _file_modes(state: AppState) -> list:
-    """全部协作模式声明文件（含已停用，与加载态无关）：`/plugin` 管理入口。"""
+    """全部工作模式声明文件（含已停用，与加载态无关）：`/plugin` 管理入口。"""
     modes = []
     settings = getattr(state, "settings", None)
     project = (
@@ -44,15 +44,15 @@ def _set_mode_enabled(path: Path) -> None:
     try:
         enabled = plugin_mod.toggle_mode(path)
     except OSError as exc:
-        print(f"协作模式 {path.stem} 未改动：{sanitize(str(exc))}")
+        print(f"工作模式 {path.stem} 未改动：{sanitize(str(exc))}")
         return
-    print(f"{GLYPH['ok']} 协作模式 {path.stem} 已{'启用' if enabled else '停用'}（重启生效）")
+    print(f"{GLYPH['ok']} 工作模式 {path.stem} 已{'启用' if enabled else '停用'}（重启生效）")
 
 
 def _plugin_command(state: AppState, argument: str) -> None:
-    """查看或启停 MCP 插件、技能包与协作模式文件；重启生效。
+    """查看或启停 MCP 插件、技能包与工作模式文件；重启生效。
 
-    带参数时先匹配 MCP 插件（保持既有用法），再匹配技能包与协作模式。
+    带参数时先匹配 MCP 插件（保持既有用法），再匹配技能包与工作模式。
     """
     exts = state.plugin_extensions
     packs = list(getattr(state, "skill_pack_info", None) or [])
@@ -71,14 +71,14 @@ def _plugin_command(state: AppState, argument: str) -> None:
         if mode is not None:
             _set_mode_enabled(mode)
             return
-        print(f"插件、技能包或协作模式不存在：{argument}"
+        print(f"插件、技能包或工作模式不存在：{argument}"
               "（插件在 ~/.aaa/extensions/<name>/extension.toml；技能包是技能根下的分组目录；"
-              "协作模式在 ~/.aaa/modes/<id>.md 或仓库 .aaa/modes/<id>.md）")
+              "工作模式在 ~/.aaa/modes/<id>.md 或仓库 .aaa/modes/<id>.md）")
         return
     if not exts and not packs and not modes:
-        print("没有发现插件、技能包或协作模式。插件放在 ~/.aaa/extensions/<name>/extension.toml（[mcp] 段）；"
+        print("没有发现插件、技能包或工作模式。插件放在 ~/.aaa/extensions/<name>/extension.toml（[mcp] 段）；"
               "技能根下建分组目录（内放技能，附 PACK.md 描述）即成包；"
-              "协作模式放在 ~/.aaa/modes/<id>.md。")
+              "工作模式放在 ~/.aaa/modes/<id>.md。")
         return
     items = []
     checked = []
@@ -101,10 +101,10 @@ def _plugin_command(state: AppState, argument: str) -> None:
             if ext.enabled:
                 checked.append(token)
     if modes:
-        items.append(picker.Item(None, "协作模式", header=True))
+        items.append(picker.Item(None, "工作模式", header=True))
         for path, source, enabled in modes:
             token = ("mode", path.stem, path)
-            items.append(picker.Item(token, f"{path.stem} [{_SOURCE_LABELS.get(source, source)}]", "协作模式"))
+            items.append(picker.Item(token, f"{path.stem} [{_SOURCE_LABELS.get(source, source)}]", "工作模式"))
             initial_state[token[:2]] = bool(enabled)
             if enabled:
                 checked.append(token)
@@ -125,7 +125,7 @@ def _plugin_command(state: AppState, argument: str) -> None:
 
     theme = str(state.settings.get("ui.theme")) if getattr(state, "settings", None) is not None else "default"
     picker.choose_many(
-        "插件、技能包与协作模式（修改后重启生效）",
+        "插件、技能包与工作模式（修改后重启生效）",
         items,
         checked=checked,
         theme=theme,

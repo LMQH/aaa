@@ -174,12 +174,12 @@ Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
             repl.send("start-background\r")
             assert repl.wait_for("dispatch-returned", 5), repl.buffer[-1600:]
             repl.buffer = repl.buffer.partition("dispatch-returned")[2]
-            assert repl.wait_for("⇧Tab 切换协作模式", 5), repl.buffer[-1600:]
+            assert repl.wait_for("⇧Tab 切换工作模式", 5), repl.buffer[-1600:]
             repl.buffer = ""
             repl.send("foreground-input\r")
             assert repl.wait_for("foreground-complete", 5), repl.buffer[-1600:]
             repl.buffer = repl.buffer.partition("foreground-complete")[2]
-            assert repl.wait_for("⇧Tab 切换协作模式", 5), repl.buffer[-1600:]
+            assert repl.wait_for("⇧Tab 切换工作模式", 5), repl.buffer[-1600:]
             (work / "release").touch()
             assert repl.wait_for("automatic-delivery-complete", 5), repl.buffer[-1600:]
             match = re.search(r"后台任务 ([a-f0-9]+)/1 已完成", repl.buffer)
@@ -283,7 +283,7 @@ main()
             return
         # 第二轮：同类写入被拒绝，本轮中止，文件不落盘。
         repl.buffer = ""
-        if not repl.wait_for("⇧Tab 切换协作模式", timeout=10):
+        if not repl.wait_for("⇧Tab 切换工作模式", timeout=10):
             record(name, "FAIL", f"第一轮结束后未回到空闲；尾部：{repl.buffer[-300:]!r}")
             return
         repl.buffer = ""
@@ -507,7 +507,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
                 return
         repl.buffer = ""
         repl.send("/config ui.motion none\r")
-        if not repl.wait_for("⇧Tab 切换协作模式", 10):
+        if not repl.wait_for("⇧Tab 切换工作模式", 10):
             record(name, "FAIL", f"动效切换后未回到空闲；尾部：{repl.buffer[-300:]!r}")
             return
         # 运行中 Esc：草稿原样保留、绝不自动发送；打断完成后草稿可按 Enter 正常发送。
@@ -528,7 +528,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
             record(name, "FAIL", f"打断后未以取消收尾；尾部：{repl.buffer[-400:]!r}")
             return
         # 等运行彻底收尾（handle 清空后的空闲提示），再按 Enter 提交草稿。
-        if not repl.wait_for("⇧Tab 切换协作模式", 15):
+        if not repl.wait_for("⇧Tab 切换工作模式", 15):
             record(name, "FAIL", f"打断后未回到空闲；尾部：{repl.buffer[-400:]!r}")
             return
         time.sleep(0.5)
@@ -544,12 +544,12 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
 
 
 def collaboration_case(record) -> None:
-    """P2.15：协作模式——Shift+Tab/`/plan` 切换、plan 闭环四选一、`$grill-me` 显式调用。
+    """P2.15：工作模式——Shift+Tab/`/plan` 切换、plan 闭环四选一、`$grill-me` 显式调用。
 
     核验：切换不改权限档、普通文本自然收尾、`<proposed_plan>` 触发四选一面板、
     「继续规划 / 执行当前会话 / 清空上下文并执行 / 退出不执行」各分支、`$` 补全与展开。
     """
-    name = "P2.15 协作模式与 plan 闭环（PTY）"
+    name = "P2.15 工作模式与 plan 闭环（PTY）"
     home = _home()
     modes_dir = home / ".aaa" / "modes"
     modes_dir.mkdir(parents=True, exist_ok=True)
@@ -609,7 +609,7 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
 
     def wait_idle(timeout: float = 20.0) -> bool:
         """等控制器空闲（运行与标题生成结束后），再继续下一步输入。"""
-        return repl.wait_for("⇧Tab 切换协作模式", timeout)
+        return repl.wait_for("⇧Tab 切换工作模式", timeout)
 
     try:
         if not wait_idle(10):
@@ -618,7 +618,7 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         # Shift+Tab：default → plan；角标出现且权限档不变（无 Mode 变更输出）。
         repl.buffer = ""
         repl.send("\x1b[Z")
-        if not repl.wait_for("协作模式：plan", 10):
+        if not repl.wait_for("工作模式：plan", 10):
             record(name, "FAIL", f"Shift+Tab 未切入 plan；尾部：{repl.buffer[-500:]!r}")
             return
         if not repl.wait_for("▸ PLAN", 5):
@@ -677,7 +677,7 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         # /plan 再入；第 2 项：清空上下文并执行——新会话仅带计划正文。
         repl.buffer = ""
         repl.send("/plan\r")
-        if not repl.wait_for("协作模式：plan", 10):
+        if not repl.wait_for("工作模式：plan", 10):
             record(name, "FAIL", f"/plan 未切入；尾部：{repl.buffer[-400:]!r}")
             return
         repl.buffer = ""
@@ -700,7 +700,7 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         # 第 4 项：退出 Plan 模式但不执行。
         repl.buffer = ""
         repl.send("/plan\r")
-        if not repl.wait_for("协作模式：plan", 10):
+        if not repl.wait_for("工作模式：plan", 10):
             record(name, "FAIL", f"/plan 未再切入；尾部：{repl.buffer[-400:]!r}")
             return
         repl.buffer = ""
@@ -803,7 +803,7 @@ _session_query.generate_title = lambda *args, **kwargs: "GOAL"
 
     def wait_idle(timeout: float = 20.0) -> bool:
         """等控制器空闲后再继续下一步输入。"""
-        return repl.wait_for("⇧Tab 切换协作模式", timeout)
+        return repl.wait_for("⇧Tab 切换工作模式", timeout)
 
     def wait_buffer(*patterns: str, timeout: float = 10.0) -> bool:
         """先看已累积的缓冲区，再等新输出：用于同一屏里同时出现多个文案的判断。"""
@@ -1163,7 +1163,7 @@ Catalog.title_model = lambda *args, **kwargs: FakeModel([text("title")])
     def settle() -> None:
         """等输入框回到空闲态：右下角的空闲提示在下一次重绘时出现。"""
         repl.buffer = ""
-        assert repl.wait_for("⇧Tab 切换协作模式", 8), repl.buffer[-1600:]
+        assert repl.wait_for("⇧Tab 切换工作模式", 8), repl.buffer[-1600:]
 
     def refuse_while_approving(trigger: str, draft_keys: str, target: Path, *, split: bool = False) -> None:
         """审批待决时提交 `>` 草稿：只提示、不拒绝审批；清掉草稿后仍能批准。

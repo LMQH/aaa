@@ -87,5 +87,5 @@ def parse_plan(text: str) -> PlanParseResult:
 
 
 def plan_command_ids(modes) -> Tuple[str, ...]:
-    """非 default 协作模式的顶层命令 id 列表（`/<id>`），保持注册表顺序。"""
+    """非 default 工作模式的顶层命令 id 列表（`/<id>`），保持注册表顺序。"""
     return tuple(m.id for m in modes if m.id != "default" and m.enabled)

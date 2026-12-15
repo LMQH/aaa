@@ -318,13 +318,13 @@ class SlashCommandUxTest(unittest.TestCase):
         completer = SlashCompleter(
             [],
             Settings(),
-            extra_commands=[("/plan", "[协作模式] 先规划后执行")],
+            extra_commands=[("/plan", "[工作模式] 先规划后执行")],
             status_provider=lambda: {
                 "mode": "workspace-write",
                 "approval": "hitl",
                 "memory": "miniviking",
                 "knowledge": "内置",
-                "collaboration_mode": "plan",
+                "work_mode": "plan",
             },
         )
         for prefix, expected in (

@@ -3,7 +3,7 @@
 只对「会执行代码、拉起外部进程或向模型注入指令」的项目级内容生效：
 - animations、memory_engines：进程内代码；
 - extensions：MCP 声明，会 spawn 外部命令（工具调用的确认跟随权限模式，加载仍需仓库信任）；
-- modes：协作模式提示词正文，直接注入系统提示词决定模型行为。
+- modes：工作模式提示词正文，直接注入系统提示词决定模型行为。
 纯文本（commands、AGENTS.md）与用户目录技能不经过本模块；项目级技能纳入 `skills`
 类别——其正文与 `scripts/` 执行面（owner 已接受该信任面，见 `docs/extending/skills.md`）
 都随仓库信任一起确认，未信任时整个项目技能目录不加载。
@@ -31,7 +31,7 @@ KIND_LABELS = {
     "knowledge_engines": "知识引擎",
     "extensions": "MCP 扩展",
     "skills": "技能（含可执行脚本）",
-    "modes": "协作模式",
+    "modes": "工作模式",
 }
 # 记录值：`<指纹>` 只信任该内容；`*` 始终信任；`!<指纹>` 该内容已拒绝。
 ALWAYS = "*"

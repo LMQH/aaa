@@ -19,7 +19,7 @@ CONFIG_FILE = HOME_DIR / "config.toml"
 SYSTEM_PROMPT_FILE = HOME_DIR / "SYSTEM.md"
 APPEND_SYSTEM_PROMPT_FILE = HOME_DIR / "APPEND_SYSTEM.md"
 HISTORY_FILE = HOME_DIR / "history"
-# 扩展点：自定义斜杠命令、插件（MCP）、技能、协作模式、记忆引擎、启动动画的发现目录。
+# 扩展点：自定义斜杠命令、插件（MCP）、技能、工作模式、记忆引擎、启动动画的发现目录。
 COMMANDS_DIR = HOME_DIR / "commands"
 EXTENSIONS_DIR = HOME_DIR / "extensions"
 MODES_DIR = HOME_DIR / "modes"
