@@ -432,7 +432,10 @@ def advance_goal(
     turns = goal.turns + 1
     turns_total = max(goal.turns_total, goal.turns) + 1
     tokens_used = goal.tokens_used + turn_tokens(summary)
-    base = replace(goal, turns=turns, turns_total=turns_total, tokens_used=tokens_used)
+    base = replace(
+        goal, turns=turns, turns_total=turns_total,
+        tokens_used=tokens_used, resume_run_id="",
+    )
 
     def exhausted(current: Goal) -> Optional[GoalOutcome]:
         # token 仅作只读统计，不再作为停止条件。
@@ -480,6 +483,19 @@ def advance_goal(
                 f"本轮{failure_text}，{base_delay * failures:.1f} 秒后自动重试 {failures}/{retries}。",
                 "上一轮遇到瞬时故障未完成，请重试并继续推进目标。",
                 retry_delay=base_delay * failures,
+            )
+        if transient and had_side_effects and summary.get("run_id"):
+            resumed = replace(
+                failed, resume_run_id=str(summary["run_id"]),
+                stop_reason=f"{failure_text}（Agno 原生续接）",
+            )
+            limit = exhausted(resumed)
+            if limit is not None:
+                return limit
+            return GoalOutcome(
+                resumed, True,
+                f"本轮{failure_text}，使用 Agno 原生续接从当前运行继续，不重复已执行操作。",
+                "继续上次未完成的运行，不要重复已经执行过的工具操作。",
             )
         if transient and had_side_effects:
             reason = f"{failure_text}（已执行工具，禁止盲目重放）"

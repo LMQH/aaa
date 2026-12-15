@@ -1054,8 +1054,13 @@ def stream_run(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    continue_run_id: Optional[str] = None,
 ) -> Dict:
-    """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。"""
+    """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。
+
+    `continue_run_id` 非空时通过 Agno 原生 `continue_run` 从同一 run 继续（错误恢复），
+    不新起一轮重放已执行工具。
+    """
     render = emitter or HumanEmitter()
     approved = approved if approved is not None else set()
     context = {}
@@ -1069,12 +1074,20 @@ def stream_run(
     )
     if memory is not None:
         user_id = user_id or memory.user_id
-    return _drain(
-        agent,
-        lambda: agent.run(
+    start_events = (
+        (lambda: agent.continue_run(
+            run_id=continue_run_id, session_id=session_id, user_id=user_id,
+            stream=True, stream_events=True, metadata=metadata,
+        ))
+        if continue_run_id else
+        (lambda: agent.run(
             text, session_id=session_id, user_id=user_id, stream=True, stream_events=True,
             metadata=metadata, images=images, **context,
-        ),
+        ))
+    )
+    return _drain(
+        agent,
+        start_events,
         session_id, approved, render, user_id, judge_base, judge_mode, confirm_detail, handle,
         metadata=metadata,
         memory=memory,
@@ -1649,4 +1662,6 @@ def _drain(
             logger.exception("render close failed")
     summary["content"] = "".join(pieces)
     summary["tool_log"] = tool_log
+    if run_id:
+        summary["run_id"] = run_id
     return summary

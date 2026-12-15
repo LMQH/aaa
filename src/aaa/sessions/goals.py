@@ -55,6 +55,7 @@ class Goal:
     pause_kind: str = ""
     evidence: str = ""
     acceptance: Tuple[dict, ...] = ()
+    resume_run_id: str = ""
     created_at: float = 0.0
     updated_at: float = 0.0
 
@@ -95,6 +96,7 @@ def _encode(goal: Goal, session_id: str):
         "pause_kind": goal.pause_kind,
         "evidence": goal.evidence,
         "acceptance": list(goal.acceptance),
+        "resume_run_id": goal.resume_run_id,
     }
     return work_mode_store.WorkModeState(
         session_id=session_id,
@@ -131,6 +133,7 @@ def _decode(state) -> Goal:
         acceptance=tuple(
             item for item in (data.get("acceptance") or ()) if isinstance(item, dict)
         ),
+        resume_run_id=str(data.get("resume_run_id") or ""),
         created_at=state.created_at,
         updated_at=state.updated_at,
     )

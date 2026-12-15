@@ -1726,6 +1726,10 @@ def _run_application(
 
             def worker(emitter, handle):
                 remember_session(str(Path.cwd()), session_id)
+                resume_run_id = (
+                    getattr(state.goal, "resume_run_id", "")
+                    if auto_goal and state.goal is not None else ""
+                )
                 summary = stream_run(
                     agent, text, session_id, state.approved, emitter=emitter,
                     user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
@@ -1736,6 +1740,7 @@ def _run_application(
                     delegation_results=background_results, background_wake=background_wake,
                     approval=approval, sandbox_available=sandbox_available,
                     sandbox_policy_obj=policy_obj, on_usage=on_usage,
+                    continue_run_id=resume_run_id or None,
                 )
                 user_text = "" if (background_wake or auto_goal) else text
                 if getattr(state, "goal_clarifying", False) and not summary.get("error") \

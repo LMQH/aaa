@@ -313,6 +313,16 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertIn("禁止盲目重放", side_effect_pause.goal.stop_reason)
         self.assertIsNone(side_effect_pause.next_prompt)
 
+        # 有 run_id 时改用 Agno 原生续接，不重放整轮；后续正常轮清除续接标识。
+        with_run_id = dict(with_tools, run_id="run-123")
+        native = self._advance(make_goal(), with_run_id, judge)
+        self.assertEqual(native.goal.status, STATUS_ACTIVE)
+        self.assertEqual(native.goal.resume_run_id, "run-123")
+        self.assertIsNotNone(native.next_prompt)
+        self.assertIn("Agno 原生续接", native.goal.stop_reason)
+        finished = self._advance(native.goal, summary(tool_log=[{"tool": "read_file"}]), judge)
+        self.assertEqual(finished.goal.resume_run_id, "")
+
     def test_blocked_verdict_pauses_without_auto_resume(self) -> None:
         outcome = self._advance(
             make_goal(), summary(),
