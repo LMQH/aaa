@@ -5,6 +5,7 @@ from typing import Optional
 from ...sessions.goals import STATUS_ACTIVE, STATUS_PAUSED, Goal
 from .. import picker
 from ..goal import format_status, parse_goal_argument
+from ..goal_report import format_goal_report
 from ..render import sanitize
 from ..state import AppState
 from ..ui import GLYPH
@@ -64,6 +65,8 @@ def goal_panel(state: AppState) -> Optional[str]:
         elif picked == "stop":
             state.stop_goal("用户停止")
             print(f"{GLYPH['ok']} 目标已停止")
+            for line in format_goal_report(state.goal, phase=True).splitlines():
+                print(sanitize(line))
         elif picked == "clear":
             state.clear_goal()
             print(f"{GLYPH['ok']} 目标已解除")
@@ -97,6 +100,8 @@ def goal_subcommand(state: AppState, name: str) -> Optional[str]:
     if action == "stop":
         state.stop_goal("用户停止")
         print(f"{GLYPH['ok']} 目标已停止")
+        for line in format_goal_report(state.goal, phase=True).splitlines():
+            print(sanitize(line))
         return None
     if action == "clear":
         state.clear_goal()

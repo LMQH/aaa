@@ -34,6 +34,7 @@ from ..sessions.goals import (
     STATUS_STOPPED,
     Goal,
 )
+from .goal_report import format_goal_report
 
 logger = logging.getLogger(__name__)
 
@@ -471,11 +472,12 @@ def advance_goal(
     judged = replace(base, failures=0, last_verdict=verdict, last_reason=reason)
     if verdict == VERDICT_MET:
         done = replace(judged, status=STATUS_COMPLETED, stop_reason="目标达成")
-        return GoalOutcome(
-            done, True,
+        notice = (
             "目标达成：" + reason
-            + f"（已用 {fmt_tokens(done.tokens_used)} tokens，{done.turns}/{done.max_turns} 轮）",
+            + f"（已用 {fmt_tokens(done.tokens_used)} tokens，{done.turns}/{done.max_turns} 轮）\n"
+            + format_goal_report(done)
         )
+        return GoalOutcome(done, True, notice)
     if verdict == VERDICT_BLOCKED:
         paused = replace(
             judged, status=STATUS_PAUSED, pause_kind=PAUSE_BLOCKED,
