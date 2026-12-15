@@ -288,11 +288,67 @@ jobs:
           } > logs/build.txt 2>&1
           tail -3 logs/build.txt
 
+      - name: Windows 安装脚本冒烟
+        shell: pwsh
+        run: |
+          $log = "logs/installer.txt"
+          "" | Set-Content -Path $log -Encoding utf8
+          $code = 1
+          try {
+            "=== local wheel via install.cmd ===" | Out-File -FilePath $log -Encoding utf8 -Append
+            $output = & uv build 2>&1
+            $buildCode = $LASTEXITCODE
+            $output | Out-File -FilePath $log -Encoding utf8 -Append
+            if ($buildCode -ne 0) { throw "uv build 退出码 $buildCode" }
+
+            Push-Location dist
+            $wheel = Get-ChildItem *.whl | Select-Object -First 1
+            $tarball = Get-ChildItem *.tar.gz | Select-Object -First 1
+            @($wheel, $tarball) | ForEach-Object {
+              "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+            } | Set-Content -Path SHA256SUMS -Encoding ASCII
+            Pop-Location
+            $wheelPath = (Resolve-Path (Join-Path dist $wheel.Name)).Path
+
+            $output = & cmd /c scripts\install.cmd -Wheel $wheelPath 2>&1
+            $installerCode = $LASTEXITCODE
+            $output | Out-File -FilePath $log -Encoding utf8 -Append
+            if ($installerCode -ne 0) { throw "install.cmd 退出码 $installerCode" }
+
+            $bin = (uv tool dir --bin).Trim()
+            $aaa = Join-Path $bin "aaa.exe"
+            $output = & $aaa --version 2>&1
+            $versionCode = $LASTEXITCODE
+            $output | Out-File -FilePath $log -Encoding utf8 -Append
+            if ($versionCode -ne 0) { throw "aaa --version 退出码 $versionCode" }
+
+            "=== remote Release via install.ps1 -Version v0.1.3 ===" | Out-File -FilePath $log -Encoding utf8 -Append
+            $env:UV_TOOL_DIR = Join-Path $env:RUNNER_TEMP "aaa-release-tool"
+            $env:UV_TOOL_BIN_DIR = Join-Path $env:RUNNER_TEMP "aaa-release-bin"
+            $output = & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Version v0.1.3 2>&1
+            $remoteCode = $LASTEXITCODE
+            $output | Out-File -FilePath $log -Encoding utf8 -Append
+            if ($remoteCode -ne 0) { throw "install.ps1 -Version 退出码 $remoteCode" }
+
+            $remoteAaa = Join-Path $env:UV_TOOL_BIN_DIR "aaa.exe"
+            $output = & $remoteAaa --version 2>&1
+            $remoteVersionCode = $LASTEXITCODE
+            $output | Out-File -FilePath $log -Encoding utf8 -Append
+            if ($remoteVersionCode -ne 0) { throw "remote aaa --version 退出码 $remoteVersionCode" }
+
+            $code = 0
+          } catch {
+            $_.Exception.Message | Out-File -FilePath $log -Encoding utf8 -Append
+            $_ | Out-File -FilePath $log -Encoding utf8 -Append
+          }
+          "exit=$code" | Out-File -FilePath $log -Encoding utf8 -Append
+          Get-Content -Path $log
+
       - name: 汇总
         run: |
           set +e
           fail=0
-          for entry in unit.txt smoke.txt build.txt; do
+          for entry in unit.txt smoke.txt build.txt installer.txt; do
             last=$(grep -o '^exit=[0-9]*' "logs/$entry" | tail -1 | cut -d= -f2)
             if [ "$last" != "0" ]; then
               echo "::error::$entry 最后一个退出码是 ${last:-缺失}"

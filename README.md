@@ -17,7 +17,9 @@
 
 ### 第一步：安装
 
-打开电脑自带的「终端（Terminal）」，复制下面任意一行粘贴进去，按回车等待完成即可（支持 macOS / Linux / WSL）：
+打开电脑自带的「终端（Terminal）」，复制命令粘贴回车即可（支持 macOS / Linux / WSL / Windows）：
+
+**macOS / Linux / WSL：**
 
 ```bash
 # 推荐：一键安装脚本（会自动准备运行环境，无需手动装 Python）
@@ -29,6 +31,20 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 ```bash
 curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh -s -- --mirror cn
 ```
+
+**Windows（PowerShell / CMD）：**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/LMQH/aaa/releases/latest/download/install.ps1 | iex"
+```
+
+也可以只用 CMD 下载并运行包装脚本：
+
+```cmd
+curl.exe -fsSL -o "%TEMP%\aaa-install.cmd" https://github.com/LMQH/aaa/releases/latest/download/install.cmd && "%TEMP%\aaa-install.cmd"
+```
+
+Windows 安装脚本同样会自举 `uv`、从 Release 下载 wheel 并校验 `SHA256SUMS`；Windows 原生当前没有 OS 沙箱，受限模式下的命令会逐条向你确认。
 
 在 **Linux 或 WSL** 上，安装收尾时会主动补装系统小工具 `bubblewrap`——它就是「把命令关进系统级沙箱」的底座。届时只会问一句：同意后需要输入一次你的 Linux 密码；拒绝、跳过或安装失败都不影响使用，只是有风险的命令会改为逐条向你确认。
 
@@ -197,7 +213,7 @@ aaa
 
 | 维度 | 当前版本实际情况 |
 |---|---|
-| **支持平台** | **macOS / Linux / WSL（POSIX）** 为核心支持平台：WSL2 与原生 Linux 同享 `bubblewrap` 沙箱（安装脚本会主动补装）。Windows 已通过 CI 基础自动化冒烟，真实终端交互走查与 Windows OS 沙箱列为后续专项。 |
+| **支持平台** | **macOS / Linux / WSL（POSIX）** 为核心支持平台：WSL2 与原生 Linux 同享 `bubblewrap` 沙箱（安装脚本会主动补装）。Windows 原生提供 PowerShell / CMD 安装脚本（`install.ps1` / `install.cmd`）；真实终端交互走查与 Windows OS 沙箱列为后续专项。 |
 | **沙箱隔离强度** | macOS（Seatbelt）与 Linux（`bubblewrap`）提供受限模式下的 **OS 级子进程文件写隔离**，读与网络不在沙箱层拦截；内置文件工具在全平台做进程内路径强校验；无 OS 沙箱环境会显式提示并降级为逐条审批（非交互与子代理硬拒）。 |
 | **后台委派范围** | 支持单会话内原生后台并发执行与结果自动回流；后台任务状态仅保存在当前进程内存中，退出终端即清理，暂不支持跨重启常驻。 |
 | **记忆与知识库** | 默认关闭、按需启用；随包附带的外置记忆引擎 [MiniViking](src/miniviking/README.md) 当前为默认关闭的实验特性，不影响主程序轻量化使用。 |

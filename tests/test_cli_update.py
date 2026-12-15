@@ -167,16 +167,54 @@ class InstallerTest(unittest.TestCase):
 
 
 class WindowsInstallerTest(unittest.TestCase):
-    def test_reports_manual_upgrade_without_downloading_script(self):
+    def test_downloads_and_runs_powershell_installer(self):
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"# install.ps1\nexit 0\n"
+
+        fake = mock.Mock(returncode=0)
         out = io.StringIO()
         with (
             mock.patch.object(upd, "os", SimpleNamespace(name="nt")),
-            mock.patch.object(upd.urllib.request, "urlopen") as download,
+            mock.patch.object(upd.urllib.request, "urlopen", return_value=Resp()) as download,
+            mock.patch.object(upd.shutil, "which", return_value="powershell.exe"),
+            mock.patch.object(upd.subprocess, "run", return_value=fake) as run,
             redirect_stdout(out),
         ):
-            self.assertEqual(upd.run_installer(), 2)
-        self.assertIn("uv tool upgrade amaterasu-agno-agent", out.getvalue())
-        download.assert_not_called()
+            self.assertEqual(upd.run_installer(), 0)
+        download.assert_called_once_with(upd.WINDOWS_INSTALLER_URL, timeout=30)
+        command = run.call_args[0][0]
+        self.assertEqual(command[0], "powershell.exe")
+        self.assertIn("-File", command)
+        self.assertTrue(command[-1].endswith("install.ps1"))
+        self.assertIn("升级完成", out.getvalue())
+
+    def test_missing_powershell_reports_manual_command(self):
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"# install.ps1\n"
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(upd, "os", SimpleNamespace(name="nt")),
+            mock.patch.object(upd.urllib.request, "urlopen", return_value=Resp()),
+            mock.patch.object(upd.shutil, "which", return_value=None),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(upd.run_installer(), 1)
+        self.assertIn("install.ps1", out.getvalue())
 
 
 if __name__ == "__main__":

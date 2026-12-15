@@ -85,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -98,7 +98,8 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           python-version: "3.13"
-      - name: Build and install
+      - name: Build and install (POSIX)
+        if: runner.os != 'Windows'
         run: |
           uv build
           cd dist
@@ -110,6 +111,27 @@ jobs:
           cd ..
           sh scripts/install.sh --wheel dist/*.whl
           PATH="$(uv tool dir --bin):$PATH" aaa --version
+      - name: Build and install (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          uv build
+          Push-Location dist
+          $wheel = Get-ChildItem *.whl | Select-Object -First 1
+          $tarball = Get-ChildItem *.tar.gz | Select-Object -First 1
+          @($wheel, $tarball) | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ASCII SHA256SUMS
+          Pop-Location
+          $wheelPath = (Resolve-Path (Join-Path dist $wheel.Name)).Path
+          cmd /c scripts\install.cmd -Wheel $wheelPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = (uv tool dir --bin).Trim()
+          $env:Path = "$bin;$env:Path"
+          aaa --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   draft-release:
     needs: smoke
@@ -136,4 +158,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$TAG" --draft --title "$TAG" --generate-notes \
-            dist/*.whl dist/*.tar.gz scripts/install.sh dist/SHA256SUMS
+            dist/*.whl dist/*.tar.gz scripts/install.sh scripts/install.ps1 scripts/install.cmd dist/SHA256SUMS

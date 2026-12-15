@@ -17,7 +17,7 @@
 
 | 渠道 | 内容 | 定位 |
 |---|---|---|
-| GitHub Release | wheel + sdist + `install.sh` + `SHA256SUMS` | **首版主渠道**：CI 双平台冒烟并生成草稿 Release，产出唯一构建物 |
+| GitHub Release | wheel + sdist + `install.sh` + `install.ps1` + `install.cmd` + `SHA256SUMS` | **首版主渠道**：CI 三平台冒烟并生成草稿 Release，产出唯一构建物 |
 | testPyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent` | **首版发前彩排**：本机 `uv publish` 验证元数据与上传流程，不向普通用户主推 |
 | PyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent`，命令名 `aaa` | **首版正式渠道**：包名已拍板不改；`testPyPI` 彩排通过后，由本机用同一份产物直接正式发布 |
 | Homebrew tap | 指向 PyPI 的 formula | 后续可选，首版不做 |
@@ -32,6 +32,8 @@
 scripts/
   release.py         # 唯一入口：preflight / tag / verify
   install.sh         # POSIX 安装：macOS / Ubuntu / Arch / WSL
+  install.ps1        # Windows PowerShell 安装：PowerShell 5.1+ / 7
+  install.cmd        # Windows CMD 入口：调用或下载 install.ps1
 .aaa/
   skills/release/    # Agent 操作规程（SKILL.md）
 .github/workflows/
@@ -49,17 +51,22 @@ docs/release.md      # 本文
 curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 ```
 
+```powershell
+# Windows（PowerShell / CMD；可选 -Version vX.Y.Z / -Wheel 路径 / -Mirror cn）
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/LMQH/aaa/releases/latest/download/install.ps1 | iex"
+```
+
 | 不变量 | 拦截的故障 |
 |---|---|
 | 安装脚本自举 `uv` 与固定 Python 版本，用户不需要预装任何东西 | 「先装 Python/uv」把非技术用户挡在门外 |
 | 首版从 Release 附件 wheel 安装（`uv tool install <wheel 地址>`）；PyPI 批次上线后切换为按包名安装 | 无 PyPI 账号也能形成可安装产物 |
-| 全程不读 stdin、不要 sudo、不提问；命令装到 `~/.local/bin`，PATH 只提示不擅自改系统配置 | 半交互卡死、权限弹窗、企业机装不上 |
-| 指定版本用 `--version vX.Y.Z`，默认最新稳定版 | 复现旧版本、回滚 |
+| 全程不读 stdin、不要 sudo、不提问；命令装到 `uv tool` 的 bin 目录，PATH 只提示不擅自改系统配置 | 半交互卡死、权限弹窗、企业机装不上 |
+| 指定版本用 `--version vX.Y.Z`（Windows 安装脚本为 `-Version vX.Y.Z`），默认最新稳定版 | 复现旧版本、回滚 |
 | 数据与代码分离（`~/.aaa/`），安装/升级不动用户数据 | 升级丢配置与记忆 |
 | 装完只打印一行 `aaa --version` 验证结果 | 用「打不开」的方式交付 |
-| 升级 = `aaa update`：按包名安装的副本执行 `uv tool upgrade`，Release wheel（install.sh）安装的副本自动重跑 `install.sh`；升级不改 `~/.aaa/` 用户数据 | 自研下载替换带来的半更新 |
+| 升级 = `aaa update`：按包名安装的副本执行 `uv tool upgrade`；Release wheel（`install.sh` / `install.ps1`）安装的副本自动重跑对应安装脚本；升级不改 `~/.aaa/` 用户数据 | 自研下载替换带来的半更新 |
 | 回滚 = 重新安装指定版本的 wheel（GitHub Release 附件） | 复杂化回滚机制 |
-| `--mirror cn`（阿里主、清华回退）/ `--mirror tuna` / `--index-url URL` 换依赖源；失败时提示换源并可用 `UV_HTTP_TIMEOUT` 延长 | 依赖源访问慢或不可达 |
+| `--mirror cn`（阿里主、清华回退）/ `--mirror tuna` / `--index-url URL` 换依赖源（Windows 为 `-Mirror` / `-IndexUrl`）；失败时提示换源并可用 `UV_HTTP_TIMEOUT` 延长 | 依赖源访问慢或不可达 |
 
 ## 五、发布流程（人建 tag）
 
@@ -67,10 +74,10 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
    校验：工作区干净、在 `main`、与 `origin/main` 同步、tag 未被占用（本地与远端）、版本号合法、`uv sync --frozen --extra embedding` 与 `./tests/run.sh` 通过。
 2. `python scripts/release.py tag vX.Y.Z`
    非交互：先跑同一 preflight，再创建 annotated tag；有 `origin` 时推送 `main` 与 tag。**调用前必须取得 owner 对该版本号的明确确认**（见 `AGENTS.md` 授权与决定权）；CI 不创建 tag；推送后不再重跑本步骤，失败只修 forward。
-3. 在 GitHub 手动 dispatch `release.yml`，输入 tag 与 `RELEASE`；preflight 校验 annotated tag 与 `main` 祖先链，`environment: release` 审批后构建、双平台冒烟、生成草稿 Release。
+3. 在 GitHub 手动 dispatch `release.yml`，输入 tag 与 `RELEASE`；preflight 校验 annotated tag 与 `main` 祖先链，`environment: release` 审批后构建、三平台冒烟（Ubuntu / macOS / Windows）、生成草稿 Release。
 4. `python scripts/release.py verify vX.Y.Z`
    校验：本地产物与 `SHA256SUMS`；有 `gh` 时校验 Release 资产齐全。
-5. 下载草稿 Release 中的 `*.whl` 与 `*.tar.gz`，在本地用 `uv publish` 先上传 `testPyPI` 彩排验流程，通过后再将同一份产物直接上传正式 `PyPI`（并用 `uv tool install amaterasu-agno-agent==X.Y.Z` 验证安装），最后由 owner 手动发布 GitHub 草稿 Release；`install.sh` 下载后校验 `SHA256SUMS`，校验失败不安装。
+5. 下载草稿 Release 中的 `*.whl` 与 `*.tar.gz`，在本地用 `uv publish` 先上传 `testPyPI` 彩排验流程，通过后再将同一份产物直接上传正式 `PyPI`（并用 `uv tool install amaterasu-agno-agent==X.Y.Z` 验证安装），最后由 owner 手动发布 GitHub 草稿 Release；`install.sh` / `install.ps1` 下载后校验 `SHA256SUMS`，校验失败不安装。
 
 语义化约定（pre-1.0）：`minor` 允许破坏性变更，`patch` 只含修复与新增；`major` 暂不使用。变更描述由 owner 维护的 `CHANGELOG` 承载，不由脚本生成。
 
@@ -90,7 +97,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 |---|---|---|
 | `preflight` | — | 校验 annotated tag、`main` 祖先链；`uv sync --frozen --extra embedding` 与 `./tests/run.sh` |
 | `build` | preflight | `environment: release` 审批；`uv build`；版本等于 tag；生成 `SHA256SUMS`；ubuntu 安装冒烟 |
-| `smoke` | build | matrix：`ubuntu-latest` / `macos-latest`；`install.sh --wheel` 校验并安装，断言 `aaa --version` |
+| `smoke` | build | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel`（调用 `install.ps1`）校验并安装，断言 `aaa --version` |
 | `draft-release` | smoke | 建草稿 Release 上传资产；不自动发布 |
 首版 `testPyPI` 彩排与正式 `PyPI` 上传均由本机对草稿 Release 产物执行 `uv publish`，暂不固化进 `release.yml`；CI 自动 OIDC 发布（Trusted Publishing）与自动 e2e job 留待后续批次。
 
@@ -129,7 +136,7 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 ## 十、风险与取舍
 
 - **需要网络自举**：安装依赖 `astral.sh` 与 GitHub/PyPI 可达；离线环境不支持（首版不解决）。
-- **Windows 未实跑**：首版只宣称 POSIX（macOS / Linux / WSL）；Windows 安装脚本与冒烟尚未实现。
+- **Windows 安装脚本待下次发版实跑**：`scripts/install.ps1` 与 `scripts/install.cmd` 已落地并接入 `release.yml` 的 Windows 冒烟与 Release 资产；`v0.1.3` 资产不包含这两个脚本，待下次发版在 Windows CI 实跑验收。
 - **无版本文件**：非 git 环境（下载 sdist 手工安装）版本由构建时注入，不回落 `0.0.0`。
 - **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；正式发版前需完成 PyPI 账号与 2FA/Token 准备。
 - **tag 不可变**：版本一旦发布不复用；错误只能由下一版本修正。
@@ -137,6 +144,6 @@ curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
 ## 十一、发布说明：已知限制（随 Release notes 发布）
 
 - **OS 沙箱边界**：OS 级子进程写隔离仅覆盖 macOS（Seatbelt）与 Linux（`bubblewrap`），专注文件写隔离，不拦截读与网络；Windows OS 沙箱为后置专项（当前显式降级为逐条审批或非交互硬拒）。
-- **平台范围**：首版定位 POSIX（macOS / Linux / WSL）；Windows 仅通过 CI 基础自动化冒烟，真实终端按键、呈现走查与 OS 沙箱未覆盖。
+- **平台范围**：核心支持 POSIX（macOS / Linux / WSL）；Windows 提供 PowerShell / CMD 安装脚本（待下次发版随 Release 资产发布并在 Windows CI 实跑），真实终端按键、呈现走查与 OS 沙箱未覆盖。
 - **外置记忆引擎（`miniviking`）**：记忆功能默认关闭；`miniviking` 保留既有随包构建不拆包（默认安装不引入可选 `embedding` 重依赖），暂不纳入 `v0.1.0` 主推、必测与独立插件分发范围，待 `aaa` 核心发版后专项验收或评估拆包。
 - **委派与后台任务边界**：委派支持单会话内原生后台并发执行，但后台状态仅驻留进程内存、退出即清理，暂不支持跨重启恢复、工作树写隔离或中途干预；子代理固定不转发交互审批，需确认动作一律拒绝并回传原因。

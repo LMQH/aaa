@@ -1,9 +1,16 @@
 # HANDOFF
 
-- 更新日期：2026-12-14
+- 更新日期：2026-12-15
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0、v0.1.1 与 v0.1.2，PyPI 渠道可用（`amaterasu-agno-agent`）。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0、v0.1.1、v0.1.2 与 v0.1.3，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
+
+## 待下次发版携带：Windows 安装脚本（2026-12-15）
+
+- 新增 `scripts/install.ps1`（PowerShell 5.1+ / 7）与 `scripts/install.cmd`（CMD 入口）：行为对齐 `install.sh`，自举 `uv`、从 GitHub Release 下载 wheel 与 `SHA256SUMS` 并校验、支持 `-Version` / `-Wheel` / `-Mirror` / `-IndexUrl`，不覆盖已有 `~/.aaa/` 数据；Windows 原生无 OS 沙箱，受限模式命令逐条确认。
+- `src/aaa/cli/update.py`：`aaa update` 在 Release wheel 来源下按平台重跑 `install.sh` / `install.ps1`；`tests/test_cli_update.py` 覆盖 Windows 下载与运行 PowerShell 安装脚本。
+- `.github/workflows/release.yml`：`smoke` 矩阵加入 `windows-latest`，通过 `install.cmd -Wheel` 走 `install.ps1` 安装并断言 `aaa --version`；`draft-release` 上传 `install.ps1` / `install.cmd`。`scripts/release.py verify` 按 tag 是否包含这两个脚本要求对应 Release 资产。
+- `README.md`、`docs/release.md` 已同步 Windows 安装说明。`v0.1.3` 已发布资产不包含本改动；本轮未推送、未触发 GitHub。
 
 ## 模型智能指数（随包快照）
 
@@ -115,7 +122,7 @@
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 的真实渠道验收；压缩与归档检索已在 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准，未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：三处均已用 `scripts/terminal-probe.py` 实测。iTerm2：Shift+Enter `ESC[27;2;13~`、Alt+Enter `ESC[27;3;13~`、Ctrl+Enter `ESC[27;5;13~`、Shift+Tab `ESC[Z`，四者互不混淆，owner 另用物理按键确认换行生效。Terminal.app：不支持扩展键——Shift+Enter 与 Enter 同为 CR、Alt+Enter 为 `ESC`+CR、Ctrl+Enter 无任何字节（被终端吞掉），全程无 CSI u / modifyOtherKeys 序列；外部依据为 fsck.com 终端键盘协议综述（2026-02）与仓库两处笔记，反证源 terminfo.dev（2026-10）同页正文与表格自相矛盾，不采信。另在真实 Terminal.app 窗口里读过未改动的环境（2026-11-25）：`TERM_PROGRAM=Apple_Terminal`、`TERM=xterm-256color`、`COLORTERM=truecolor`，`supports_modified_keys()` 判为 False，白名单依据的环境变量名属实。本机 tmux 3.6a（2026-11-25，脚本模拟外层终端向 tmux 客户端写入 `ESC[27;2;13~`）：默认配置下窗格内只收到裸 `CR`；加上 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` 后原样透传。Omarchy 主机（`thinkbook-omarchy`，tmux 3.8，owner 授权的只读检查）：`~/.config/tmux/tmux.conf` 已设 `extended-keys on` 与 `extended-keys-format csi-u`，外层特性只登记 `xterm-kitty:extkeys`；脚本模拟外层 iTerm2 向 tmux 写入 `ESC[27;2;13~` 或 `ESC[13;2u`，窗格内均收到 `ESC[13;2u`，`cli/key_input.py` 认该形式，兼容。外层为 `xterm-kitty` 时 tmux 起不来（远端没有该 terminfo），只影响从 Mac 以 `TERM=xterm-kitty` ssh 过去的场景。代码事实是 `supports_modified_keys` 用白名单（iTerm2/WezTerm/vscode/ghostty/Windows Terminal/tmux），不含 `Apple_Terminal`。aaa 现在在 tmux 内且未开启 `extended-keys` 时启动会提示怎么修（`key_input.tmux_extended_keys_hint`）。已知限制（只说明、不修）：经 ssh 直连远端时终端类型不随 ssh 传递，Shift+Enter 不可用，见 `docs/commands.md`。未覆盖：WezTerm、ghostty、VS Code、Warp、Windows Terminal 本机未安装（或需 Windows）；「iTerm2 + 本机 tmux」未在真机合测。
-- **发布**：发版门已就绪并跑通（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再发正式 PyPI）。已发 v0.1.0、v0.1.1、v0.1.2；GitHub Release 与 PyPI 渠道可用，包名 `amaterasu-agno-agent`（命令名 `aaa`）。`release` environment 审批人为 owner 且允许自审，可经本机 `gh` 在 API 层代批；CI OIDC 自动发布（Trusted Publishing）留待后续批次。
+- **发布**：发版门已就绪并跑通（`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再发正式 PyPI）。已发 v0.1.0、v0.1.1、v0.1.2、v0.1.3；GitHub Release 与 PyPI 渠道可用，包名 `amaterasu-agno-agent`（命令名 `aaa`）。`release` environment 审批人为 owner 且允许自审，可经本机 `gh` 在 API 层代批；CI OIDC 自动发布（Trusted Publishing）留待后续批次。
 - **平台**：Windows 已修复并在 GitHub 的 Windows 机器上实测通过（2026-11-25，见「Windows 实测」节）：启动、中文输出、文件与命令工具、后台任务、假模型对话、打包均正常；单测 486 项全过（跳过 15 项均为平台性限制：扩展键开关只在 POSIX 终端、`/bin/echo` 参数传递、shell 假渲染器、符号链接需权限）。界面符号与图标全平台统一，不再回退 ASCII。剩余项见「下一步」。
 
 ## 下一步（既有欠账）
@@ -169,6 +176,15 @@
   5. 清理由 owner 自理：worktree 已由 owner 删除，`~/.aaa/backups/merge-20261127` 与 `~/.aaa/logs/delegation/` 保留不动。
 
 ## 当前验证证据
+
+### Windows 安装脚本（2026-12-15，待下次发版）
+
+- 日期与环境：2026-12-15，macOS arm64，项目 `.venv` Python 3.13，本机 PowerShell 7.7.1（`pwsh`）；隔离 `UV_TOOL_DIR` / `UV_TOOL_BIN_DIR`。
+- 命令或人工步骤：`pwsh` 语法解析；`install.ps1 -Help`；失败路径（缺失 wheel、未知镜像、错误 SHA256SUMS）；`-Wheel dist/amaterasu_agno_agent-0.1.3-py3-none-any.whl` 安装；`-Version v0.1.3` 与无参数（解析 latest tag）从 GitHub Release 下载校验；`Invoke-Expression (Get-Content -Raw scripts/install.ps1)` 验证 `irm | iex` 入口；stub `uv` 验证 `-Mirror cn` 阿里失败后回退清华；`python -m unittest test_cli_update test_cli_run_lifecycle`；`./tests/run.sh`；`uvx --offline ruff check`；YAML `yaml.safe_load`。
+- 预期依据：`docs/release.md` 用户侧不变量、`scripts/install.sh` 行为、`src/aaa/cli/DESIGN.md` 的 `aaa update` 契约。
+- 结果：语法解析 0 错误，`-Help` 退出 0；缺失 wheel/未知镜像/错误校验和均退出 1；`-Wheel` 在隔离环境安装成功并输出 `aaa 0.1.3`；`-Version v0.1.3` 与 latest 路径均下载并校验成功；`irm | iex` 入口成功；`-Mirror cn` 回退序列为 aliyun -> tuna；相关 49 项测试、全量 968 项回归（skip 1）、ruff 均通过。
+- 未覆盖风险：本机无 Windows，`install.cmd` 与 Windows PowerShell 5.1 未实机执行；`release.yml` 的 `windows-latest` 安装冒烟与草稿资产上传待下次发版实际运行。
+- 证据位置：`scripts/install.ps1`、`scripts/install.cmd`、`.github/workflows/release.yml`、`scripts/release.py`、`src/aaa/cli/update.py`、`tests/test_cli_update.py` 及本轮命令输出（本文件变更未提交、未推送）。
 
 ### 写轮眼启动动画（2026-12-15）
 

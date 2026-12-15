@@ -170,6 +170,9 @@ def verify(tag: str) -> None:
         data = json.loads(out)
         names = {asset["name"] for asset in data.get("assets", [])}
         expected = {p.name for p in [*wheels, *sdists]} | {"install.sh", "SHA256SUMS"}
+        for script in ("install.ps1", "install.cmd"):
+            if git_ok("cat-file", "-e", f"{tag}:scripts/{script}"):
+                expected.add(script)
         missing = expected - names
         if missing:
             fail(f"Release 缺少资产：{', '.join(sorted(missing))}")

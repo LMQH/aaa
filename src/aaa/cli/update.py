@@ -2,7 +2,7 @@
 
 升级机制按 uv receipt 判定安装来源后分派：
 - 按包名安装：`uv tool upgrade`；
-- Release wheel（install.sh）安装：重新运行安装脚本——uv 对 URL 安装源的
+- Release wheel（install.sh / install.ps1）安装：重新运行安装脚本——uv 对 URL 安装源的
   `tool upgrade` 是无更新的空操作，不能盲用；
 - 找不到 uv：走安装脚本自举。
 安装与升级只动代码环境，不写 `~/.aaa/` 用户数据。
@@ -23,6 +23,7 @@ from .ui import GLYPH
 
 PACKAGE = "amaterasu-agno-agent"
 INSTALLER_URL = "https://github.com/LMQH/aaa/releases/latest/download/install.sh"
+WINDOWS_INSTALLER_URL = "https://github.com/LMQH/aaa/releases/latest/download/install.ps1"
 # install.sh 自举 uv 的固定落点；PATH 里没有时依次兜底。
 UV_FALLBACKS = (
     Path.home() / ".local" / "bin" / "uv",
@@ -86,28 +87,38 @@ def upgrade_via_uv(uv: str, old: str) -> int:
 
 
 def run_installer() -> int:
-    if os.name == "nt":
-        print(
-            f"{GLYPH['warn']} Windows 暂无自动更新脚本；"
-            f"请运行 `uv tool upgrade {PACKAGE}` 或参考 README 重装。"
-        )
-        return 2
+    windows = os.name == "nt"
+    url = WINDOWS_INSTALLER_URL if windows else INSTALLER_URL
+    manual = (
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm {url} | iex"'
+        if windows
+        else f"curl -fsSL {url} | sh"
+    )
     print("本副本由安装脚本（Release wheel）安装，正在重新运行安装脚本升级…")
     try:
-        with urllib.request.urlopen(INSTALLER_URL, timeout=30) as resp:
+        with urllib.request.urlopen(url, timeout=30) as resp:
             script = resp.read()
     except (OSError, http.client.HTTPException) as exc:
         print(f"{GLYPH['fail']} 下载安装脚本失败：{exc}")
-        print(f"可手动重跑：curl -fsSL {INSTALLER_URL} | sh")
+        print(f"可手动重跑：{manual}")
         return 1
     tmp = Path(tempfile.mkdtemp(prefix="aaa-update-"))
     try:
-        path = tmp / "install.sh"
+        path = tmp / ("install.ps1" if windows else "install.sh")
         path.write_bytes(script)
-        proc = subprocess.run(["sh", str(path)], stdin=subprocess.DEVNULL)
+        if windows:
+            shell = shutil.which("powershell") or shutil.which("pwsh")
+            if shell is None:
+                print(f"{GLYPH['fail']} 找不到 PowerShell，无法运行安装脚本。")
+                print(f"可手动重跑：{manual}")
+                return 1
+            command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
+        else:
+            command = ["sh", str(path)]
+        proc = subprocess.run(command, stdin=subprocess.DEVNULL)
     except OSError as exc:
         print(f"{GLYPH['fail']} 无法运行安装脚本：{exc}")
-        print(f"可手动重跑：curl -fsSL {INSTALLER_URL} | sh")
+        print(f"可手动重跑：{manual}")
         return 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
