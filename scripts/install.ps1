@@ -146,6 +146,22 @@ function Ensure-Uv {
     return Get-CommandFilePath $found
 }
 
+function Get-Sha256Hex {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $hash = $sha.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($hash) -replace "-", "").ToLowerInvariant()
+}
+
 function Verify-Checksum {
     param([string]$SumsPath, [string]$WheelPath)
     if (-not (Test-Path $SumsPath) -or (Get-Item $SumsPath).Length -eq 0) {
@@ -167,7 +183,7 @@ function Verify-Checksum {
     if (-not $expected) {
         throw "SHA256SUMS 不包含 $name"
     }
-    $actual = (Get-FileHash -Path $WheelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-Sha256Hex $WheelPath
     if ($actual -ne $expected) {
         throw "校验失败：$name"
     }
