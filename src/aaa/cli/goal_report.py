@@ -39,6 +39,14 @@ def goal_report_lines(goal: Goal, *, phase: bool = False) -> List[str]:
         f"累计运行轮次：{total_turns}（当前额度轮次 {goal.turns}/{goal.max_turns}）",
         f"累计 token：{goal.tokens_used}",
     ]
+    if goal.acceptance:
+        status_text = {"pending": "待验证", "verified": "已验证", "needs_reverify": "需复验"}
+        lines.append("逐项验收：")
+        for index, item in enumerate(goal.acceptance, 1):
+            status = status_text.get(str(item.get("status") or "pending"), "待验证")
+            evidence = str(item.get("evidence") or "").strip()
+            suffix = f"（证据：{evidence}）" if evidence else ""
+            lines.append(f"{index}. {item.get('text', '')}：{status}{suffix}")
     evidence = _excerpt(goal.evidence)
     if evidence:
         lines.append("证据摘要：")

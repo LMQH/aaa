@@ -2,7 +2,11 @@
 
 import unittest
 
-from aaa.cli.goal_contract import contract_card_lines, parse_goal_contract
+from aaa.cli.goal_contract import (
+    acceptance_items,
+    contract_card_lines,
+    parse_goal_contract,
+)
 
 VALID = """<goal_contract>
 <outcome>pytest 全部通过</outcome>
@@ -38,6 +42,16 @@ class GoalContractTest(unittest.TestCase):
         self.assertIsNone(parse_goal_contract(VALID.replace("<constraints>不修改公开接口</constraints>", "")))
         self.assertIsNone(parse_goal_contract(VALID.replace("仅限 src/ 与 tests/", "  ")))
         self.assertIsNone(parse_goal_contract(VALID.rsplit("</goal_contract>", 1)[0]))
+
+    def test_acceptance_items_from_contract(self) -> None:
+        text = VALID.replace(
+            "<deliverables>修复实现与通过输出</deliverables>",
+            "<deliverables>- 修复实现\n- pytest 输出通过</deliverables>",
+        )
+        contract = parse_goal_contract(text)
+        items = acceptance_items(contract)
+        self.assertEqual([item["text"] for item in items], ["修复实现", "pytest 输出通过"])
+        self.assertTrue(all(item["status"] == "pending" for item in items))
 
     def test_multiline_sections(self) -> None:
         text = VALID.replace(

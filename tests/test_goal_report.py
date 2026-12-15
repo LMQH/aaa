@@ -46,6 +46,15 @@ class GoalReportTest(unittest.TestCase):
         self.assertIn("用户停止", "\n".join(lines))
         self.assertIn("未完成事项", "\n".join(lines))
 
+    def test_acceptance_items_rendered_with_status(self) -> None:
+        report = format_goal_report(goal(acceptance=(
+            {"text": "修复实现", "status": "verified", "evidence": "pytest 3 passed"},
+            {"text": "输出文档", "status": "needs_reverify", "evidence": ""},
+        )))
+        self.assertIn("逐项验收：", report)
+        self.assertIn("1. 修复实现：已验证（证据：pytest 3 passed）", report)
+        self.assertIn("2. 输出文档：需复验", report)
+
     def test_long_evidence_is_truncated_with_marker(self) -> None:
         report = format_goal_report(goal(evidence="旧证据" + "x" * 3000))
         self.assertIn("较早内容已截断", report)

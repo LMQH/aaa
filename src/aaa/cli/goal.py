@@ -231,6 +231,34 @@ def format_turn_transcript(summary: Dict, user_text: str = "") -> str:
     return "\n\n".join(parts)
 
 
+ACCEPTANCE_STATUSES = ("pending", "verified", "needs_reverify")
+
+
+def update_acceptance(
+    goal: Goal, index: int, status: str, evidence: str = "",
+) -> Goal:
+    """更新某条验收项状态与证据（只接受 pending/verified/needs_reverify）。"""
+    if status not in ACCEPTANCE_STATUSES:
+        raise ValueError(f"未知验收状态：{status}")
+    items = [dict(item) for item in goal.acceptance]
+    if index < 0 or index >= len(items):
+        raise ValueError("验收项索引越界")
+    items[index]["status"] = status
+    if evidence is not None:
+        items[index]["evidence"] = str(evidence)
+    return replace(goal, acceptance=tuple(items))
+
+
+def mark_acceptance_needs_reverify(goal: Goal, indices=None) -> Goal:
+    """相关修改后把指定（或全部）验收项标记为需复验。"""
+    items = [dict(item) for item in goal.acceptance]
+    targets = range(len(items)) if indices is None else indices
+    for index in targets:
+        if 0 <= index < len(items):
+            items[index]["status"] = "needs_reverify"
+    return replace(goal, acceptance=tuple(items))
+
+
 def _merge_evidence(previous: str, current: str, limit: int) -> str:
     """滚动证据窗口：保留最近不超过 limit 字符，截断时显式标注。"""
     combined = "\n\n".join(part for part in (str(previous or "").strip(), str(current or "").strip()) if part)

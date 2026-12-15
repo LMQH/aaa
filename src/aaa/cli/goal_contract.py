@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 _SECTIONS: Tuple[Tuple[str, str], ...] = (
     ("outcome", "目标与完成条件"),
@@ -58,6 +58,17 @@ def parse_goal_contract(text: str) -> Optional[GoalContract]:
             return None
         values[name] = value
     return GoalContract(**values)
+
+
+def acceptance_items(contract: GoalContract) -> Tuple[Dict[str, str], ...]:
+    """把交付物与验收证据拆成逐项验收条目，初始均为待验证。"""
+    raw_lines = [line.strip() for line in (contract.deliverables or "").splitlines()]
+    items = [
+        line.lstrip("-*• \t").strip() for line in raw_lines if line.strip()
+    ]
+    if not items and (contract.deliverables or "").strip():
+        items = [contract.deliverables.strip()]
+    return tuple({"text": item, "status": "pending", "evidence": ""} for item in items if item)
 
 
 def contract_card_lines(contract: GoalContract) -> List[str]:

@@ -29,9 +29,11 @@ from aaa.cli.goal import (
     format_status,
     format_turn_transcript,
     goal_kickoff_message,
+    mark_acceptance_needs_reverify,
     parse_goal_argument,
     parse_verdict,
     turn_tokens,
+    update_acceptance,
 )
 from aaa.config.settings import Settings
 from aaa.runtime import prompt as prompt_mod
@@ -720,6 +722,14 @@ class GoalStateTest(unittest.TestCase):
         approved = state.approve_goal_contract()
         self.assertEqual(approved.max_turns, 4)
         self.assertIn("目标与完成条件：pytest 全部通过", approved.condition)
+        self.assertEqual(len(approved.acceptance), 1)
+        self.assertEqual(approved.acceptance[0]["status"], "pending")
+        verified = update_acceptance(approved, 0, "verified", "pytest 3 passed")
+        self.assertEqual(verified.acceptance[0]["status"], "verified")
+        recheck = mark_acceptance_needs_reverify(verified)
+        self.assertEqual(recheck.acceptance[0]["status"], "needs_reverify")
+        with self.assertRaises(ValueError):
+            update_acceptance(approved, 0, "unknown")
         self.assertIsNone(state.goal_contract_draft)
         self.assertFalse(state.goal_clarifying)
         self.assertEqual(state.effective_sandbox_mode(), original_mode)

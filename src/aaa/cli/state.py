@@ -85,7 +85,7 @@ from ..sessions.goals import (
 from ..sessions.query import new_session_id
 from .completer import SlashCompleter
 from .errors import display_message, identify_exc
-from .goal_contract import GoalContract, parse_goal_contract
+from .goal_contract import GoalContract, acceptance_items, parse_goal_contract
 from .render import sanitize
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
@@ -688,6 +688,7 @@ class AppState:
                 condition,
                 token_budget=self.goal_draft_token_budget,
                 max_turns=self.goal_draft_max_turns,
+                acceptance=acceptance_items(contract),
             )
         except Exception:
             (self.goal_clarifying, self.goal_contract_draft, self.goal_draft_condition,
@@ -713,14 +714,18 @@ class AppState:
                 logging.getLogger(__name__).warning("rebuilding after cancel clarification failed", exc_info=True)
 
     def set_goal(self, condition: str, *, token_budget: Optional[int] = None,
-                 max_turns: Optional[int] = None) -> Goal:
+                 max_turns: Optional[int] = None,
+                 acceptance: Optional[tuple] = None) -> Goal:
         """由用户设定（或替换）当前会话目标并开始持久化；注入生效失败则回滚。"""
         if self.work_mode == "plan":
             raise ValueError("当前处于 plan 模式，请先切回 default 再设定目标")
         condition = str(condition or "").strip()
         budget = int(token_budget if token_budget is not None else self.settings.get("goal.token_budget"))
         turns = int(max_turns if max_turns is not None else self.settings.get("goal.max_turns"))
-        goal = Goal(condition=condition, token_budget=budget, max_turns=turns)
+        goal = Goal(
+            condition=condition, token_budget=budget, max_turns=turns,
+            acceptance=tuple(acceptance or ()),
+        )
         previous = self.goal
         previous_mode = self.work_mode
         # `/goal` 是 goal 内置工作模式的入口命令：设定目标即进入 goal 模式并重建执行体。

@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from ..config.paths import DB_FILE
 from . import work_modes as work_mode_store
@@ -54,6 +54,7 @@ class Goal:
     stop_reason: str = ""
     pause_kind: str = ""
     evidence: str = ""
+    acceptance: Tuple[dict, ...] = ()
     created_at: float = 0.0
     updated_at: float = 0.0
 
@@ -93,6 +94,7 @@ def _encode(goal: Goal, session_id: str):
         "stop_reason": goal.stop_reason,
         "pause_kind": goal.pause_kind,
         "evidence": goal.evidence,
+        "acceptance": list(goal.acceptance),
     }
     return work_mode_store.WorkModeState(
         session_id=session_id,
@@ -126,6 +128,9 @@ def _decode(state) -> Goal:
         stop_reason=str(data.get("stop_reason") or ""),
         pause_kind=str(data.get("pause_kind") or state.pause_reason or ""),
         evidence=str(data.get("evidence") or ""),
+        acceptance=tuple(
+            item for item in (data.get("acceptance") or ()) if isinstance(item, dict)
+        ),
         created_at=state.created_at,
         updated_at=state.updated_at,
     )
