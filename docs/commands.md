@@ -71,12 +71,13 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/help` | 打印命令表 |
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
-| `/model` | 模型统一入口：切主对话模型（选后设思考档，直绑单模型，跨会话持久；模型候选档位为进阶能力，经 `/model list` 管理）；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管第 2 层清单表；`/model roles [show]` 管第 3 层角色绑定；`/model info` / `refresh` 查刷能力字典 |
+| `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管模型类型绑定；`/model info` / `refresh` 查刷能力字典 |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
-| `/default` | 切回默认协作模式 |
-| `/plan` | 进入规划模式（协作模式，见「协作模式」节）；再敲一次切回 `default` |
-| `/goal` | 目标模式（见「目标模式」节）：`/goal [--budget N] [--turns N] <可判定的完成条件>` 设定或替换目标并立即开始工作；无参数打开状态面板（继续 / 暂停 / 解除） |
-| `/<自定义模式>` | 已注册的自定义协作模式（`~/.aaa/modes/`、`.aaa/modes/` 或扩展注册），用法同 `/plan` |
+| `/default` | 切回默认工作模式 |
+| `/plan` | 进入规划模式；再敲一次切回 `default` |
+| `/goal` | `/goal <目标>` 开始只读澄清；无参数审阅契约或管理目标 |
+| `/work` | 审阅自定义模式契约、管理当前会话任务；`/work [模式名] status\|pause\|resume\|stop\|clear` |
+| `/<自定义模式>` | 切换模式或带正文发起任务，见「工作模式」节 |
 | `/compact` | 立即压缩当前 Agent 会话 |
 | `/usage` | 用量与花费面板：今天 / 近3天 / 近一周 / 近30天 / 累计，`←→` 切换；`/usage <粒度>` 直达 |
 | `/insight` | 上下文分段占用（只读估算；运行中可查看） |
@@ -120,24 +121,21 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 - **运行中**：模型运行、审批待决或停止进行中提交 `>` 输入，提示「运行中不能执行透传，请空闲后重试」，不排队也不打断模型。审批待决时按回车或 Alt+Enter 不会拒绝那次审批，草稿留在输入框；想执行，先处理审批。
 - 启动时作为参数传入的消息（如 `aaa "> …"`）不算从输入框敲的：`>` 开头按普通消息发给模型。非交互模式（`-p`、stdin、`--mode json`）同样不拦截。
 
-## 协作模式
+## 工作模式
 
-协作模式是当前对话的工作姿态，与权限边界和审批偏好（`/permissions`）正交：进入或切换不改变权限与审批，也不增删工具，只注入一段协作提示词。内置 `default`（默认态）与 `plan`（规划）；自定义模式放 `~/.aaa/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载），机制见 `docs/extending/collaboration-modes.md`。
+内置 `default`（默认）、`plan`（规划）和 `goal`（目标）。自定义模式放 `~/.aaa/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载）。模式不能放宽权限与审批，规划与目标澄清阶段只读。
 
 - `/<id>`：切入；已在该模式时再敲一次切回 `default`（toggle）。`/<id> <正文>`：切入并把正文直发。`/default`：显式回默认。跨模式直切无需先回 `default`；运行中切换被拒绝。
 - `plan` 闭环：模型产出 `<proposed_plan>…</proposed_plan>` 完整计划时，轮末弹出四选一面板——执行当前会话（保留上下文发执行指令）/ 清空上下文并执行（新会话只带计划正文）/ 留在 Plan 继续规划（`Esc`）/ 退出但不执行。面板优先于排队消息；面板挂起时直接输入新消息会关闭面板并按该输入处理。
-- 协作模式是交互主会话的内存运行态：`/new`、`/session`、重启、`-c`/`-r` 回 `default`，`/fork` 保留当前模式；非交互模式与委派子代理固定 `default`。
+- 带状态模式切走后暂停，切回不自动启动。用 `/work` 查看当前会话的任务，或用 `/work triage resume` 切回并继续指定任务。`stop` 保留记录但不可恢复，`clear` 解除任务。非交互模式与委派子代理固定 `default`。
+- 声明式模式设置 `require_contract: true` 时，首条任务先生成草案。输入 `/work`，选择「审阅契约」核对任务和运行要求。只有「批准并开始」会发起执行；`Esc` 保留草案，普通回复和 `resume` 不算批准。
 
 ## 目标模式
 
-`/goal` 是会话级的完成条件契约，不是协作模式：plan 负责「怎么做」，goal 负责「什么时候算完」。
-
-- **设定**：`/goal [--budget N] [--turns N] <可判定的完成条件>` 设定或替换当前会话目标并立即发出首轮工作指令；默认预算与轮次上限取 `goal.token_budget`（200k）与 `goal.max_turns`（30），可用参数显式调高，但不存在无上限档。条件、状态与已用/预算 token、轮次显示在状态栏（`GOAL` 角标 + 剩余预算）与 `/goal` 面板里。
-- **判定与续跑**：每轮正常结束后，用独立便宜模型判定器（`tiny` 角色、不带工具，只看条件、本轮回复与工具记录）给出「达成 / 继续 / 需要用户」三态；需要用户时暂停并直接回复下一条消息自动恢复；继续时自动发起下一轮，界面标「自动续跑」；达成即停止并显示理由与用量。
-- **护栏**：token 预算耗尽、轮次达到上限、连续运行失败达到上限即停止（预算与轮次在「需要用户」、判定失败或运行失败暂停前同样生效，恢复前也会检查）；判定器失败、连续无工具调用达到阈值、进入 `plan` 模式或按 `Esc` 中断当前轮即暂停。阈值在 `/config` 的 `goal.*` 键里调整。
-- **与 plan 的关系**：`plan` 模式下暂停进行中的目标并禁止设定或继续目标（离开 `plan` 自动恢复）；需要先 `/default` 再 `/goal`。
-- **持久化与生命周期**：目标存会话库，切换会话、重启与 `-c`/`-r` 续接后恢复为暂停，需要显式继续；`/fork` 复制一份暂停目标，`/new` 不带，删除会话一并删除。
-- **控制**：`/goal` 无参数打开状态面板（继续目标 / 暂停目标 / 解除目标）；模型不能设定、暂停或解除目标。运行中提交 `/goal` 会提示先按 `Esc` 暂停，等本轮结束后再打开面板。
+- **设定**：`/goal [--turns N] <目标>` 先只读澄清。生成契约后用 `/goal` 审阅，显式批准后才开始工作；取消草案不替换已有目标。
+- **判定**：独立的 `judge` 模型不带工具。每轮判定达成、继续、需要用户或客观阻塞；需要用户时，回复经判定解除阻塞才能自动恢复。验收按条目记录工具证据，修改后过期的证据必须复验，不能只靠完成声明。
+- **进度**：角标、面板与报告显示累计工作耗时，计入执行和判定，不计等待审批、暂停和退避。轮次额度用尽后暂停，显式继续重置当前额度，保留累计统计。token 仅作统计。
+- **控制**：运行时按 `Esc` 暂停。空闲时用 `/goal` 面板或 `/goal status|pause|resume|stop|clear` 管理。切走、重启或恢复会话后需显式继续。
 
 ## 网页搜索
 
@@ -183,16 +181,16 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## `/model`：四层模型切换与治理
 
-统一收口主对话切换、第 2 层清单表（`fast`/`default`/`deep`/`embedding`）、第 3 层角色绑定（`main`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。
+统一收口主对话切换、第 2 层清单表（`fast`/`default`/`deep`/`embedding`）、第 3 层模型类型绑定（`chat`/`judge`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。
 
 | 输入 | 行为 |
 |---|---|
-| `/model` | 列表选择：顶部三张 `chat` 表，中部可切换 `chat` 模型（选中具体模型后第二步选思考档），底部快捷进入 `list`/`roles` |
-| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `main` 角色，不改动 `default` 表） |
+| `/model` | 选择具体 `chat` 模型后设置思考档，底部快捷进入 `list`/`types` |
+| `/model fast\|default\|deep` | 切主对话至对应档位表（跨会话持久更新 `chat` 绑定，不改动 `default` 表） |
 | `/model gw/gpt-4o [high]` | 精确直绑主对话至具体 `chat` 模型与可选思考档（跨会话持久生效） |
 | `/model next`、`/model prev` | 在可切换 `chat` 范围内循环；不足两个时提示 |
 | `/model list [show]` | 查看或交互管理第 2 层清单表（`chat` 三表有序跨渠道候选；`embedding` 单表不跨模型 fallback、重启生效） |
-| `/model roles [show]` | 查看或交互管理第 3 层 6 个角色绑定（显式分组 `Agent · chat`、`AI 服务 · chat`、`AI 服务 · embedding`） |
+| `/model types [show]` | 查看或交互管理 7 类模型绑定；`/model types judge` 直接配置工作模式判定模型 |
 | `/model info` / `/model refresh` | 查看当前模型能力来源 / 从 models.dev 刷新能力字典并重建执行体 |
 
 交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 `chat` 模型可切换。

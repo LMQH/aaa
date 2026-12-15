@@ -903,6 +903,23 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
         config_settings.save(settings)
         return state_mod.AppState.start(cfg, settings), cfg_file, sec_file
 
+    def test_model_types_lists_seven_bindings_and_edits_judge(self) -> None:
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from aaa.cli.commands.dispatch import handle_command
+
+        with TemporaryDirectory() as tmp:
+            state, _, _ = self._make_state(Path(tmp))
+            with redirect_stdout(out := StringIO()):
+                self.assertTrue(handle_command(state, "/model types show"))
+            for name in ("chat", "judge", "subagent", "memory", "tiny", "knowledge_embed", "memory_embed"):
+                self.assertRegex(out.getvalue(), rf"(?m)^\s+{name}\s+")
+            with patch("aaa.cli.commands.model._menu", return_value=("table", "default")):
+                handle_command(state, "/model types judge")
+            self.assertEqual(config_settings.load_settings().governance().role("judge"),
+                             RoleBinding.for_table("default"))
+
     def test_validate_before_save_leaves_disk_and_state_untouched_on_failure(self) -> None:
         with TemporaryDirectory() as tmp:
             state, cfg_file, sec_file = self._make_state(Path(tmp))
@@ -996,7 +1013,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             state, cfg_file, _ = self._make_state(Path(tmp), gov=gov)
             self.assertFalse(handle_command(state, "/models"))
 
-            # /model beta/chat-b high 持久化更新 main 角色，但不改动 default 表
+            # /model beta/chat-b high 持久化更新 chat 类型，但不改动 default 表
             handle_command(state, "/model beta/chat-b high")
             self.assertEqual(state.provider, "beta")
             self.assertEqual(state.status_model_label(), "chat-b(high)")

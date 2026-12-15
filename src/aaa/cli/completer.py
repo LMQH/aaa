@@ -19,7 +19,7 @@ MODEL_ARGUMENTS = [
     ("default", "切换到 default 档位表"),
     ("deep", "切换到 deep 档位表"),
     ("list", "管理第 2 层模型清单表"),
-    ("roles", "管理第 3 层模型角色绑定"),
+    ("types", "管理第 3 层模型类型绑定"),
     ("info", "查看当前模型能力与来源"),
     ("refresh", "从 models.dev 更新能力字典"),
     ("next", "切换到下一个"),

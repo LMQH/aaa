@@ -19,8 +19,10 @@ from aaa import plugins
 from aaa import trust as trust_mod
 from aaa.cli.app import collect_skill_blocks, expand_user_message
 from aaa.cli.commands import handle_command
+from aaa.cli.commands.work import work_command
 from aaa.cli.completer import SlashCompleter
 from aaa.cli.plan import PlanProposal, parse_plan
+from aaa.cli.work_mode_runtime import prepare_work_mode_turn
 from aaa.config.settings import Settings
 from aaa.extensions import ExtensionRegistry
 from aaa.extensions.loader import tool_guard
@@ -33,6 +35,7 @@ from aaa.extensions.protocol import (
 )
 from aaa.runtime import agent as agent_mod
 from aaa.runtime import prompt as prompt_mod
+from aaa.sessions import work_modes as mode_store
 
 
 def _write(path: Path, text: str) -> Path:
@@ -416,6 +419,8 @@ class AppStateModesTest(unittest.TestCase):
             mock.patch.object(trust_mod, "TRUST_FILE", self.root / "repos.json"),
             mock.patch("aaa.cli.state.from_config", return_value=catalog),
             mock.patch("aaa.cli.state.plugins.discover_mcp", return_value=[]),
+            mock.patch("aaa.cli.state.DB_FILE", self.root / "sessions.db"),
+            mock.patch("aaa.cli.commands.work.DB_FILE", self.root / "sessions.db"),
             mock.patch("aaa.runtime.agent.DATA_DIR", self.root),
             mock.patch("aaa.runtime.agent.DB_FILE", self.root / "sessions.db"),
         ]
@@ -489,6 +494,56 @@ class AppStateModesTest(unittest.TestCase):
         self.assertEqual(state.work_mode, "plan")
         state.select_session(None)
         self.assertEqual(state.work_mode, "default")
+
+    def test_saved_mode_panel_resume_and_session_switch_revoke_authorization(self) -> None:
+        _write(self.root / ".aaa" / "modes" / "audit.md",
+               "---\ncontinuation_prompt: 继续核对记录\nmax_turns: 3\n---\n核对记录")
+        state = self._start(interactive=True)
+        state.set_work_mode("audit")
+        db = self.root / "sessions.db"
+        original = state.session_id
+        prepare_work_mode_turn(state, original, "核对账本", db_file=db)
+        state.set_work_mode("default")
+        state.set_work_mode("audit")
+        item = mode_store.load(original, "audit", db)
+        self.assertEqual(item.status, mode_store.STATUS_PAUSED)
+        self.assertFalse(item.run_authorized)
+        with mock.patch("aaa.cli.commands.work._menu", return_value="audit:resume"):
+            self.assertEqual(work_command(state, ""), "继续核对记录")
+        self.assertEqual(mode_store.load(original, "audit", db).status, mode_store.STATUS_ACTIVE)
+        forked_before = state.session_id
+        state.select_session(None, keep_work_mode=True)
+        fork = mode_store.load(state.session_id, "audit", db)
+        self.assertEqual(fork.status, mode_store.STATUS_PAUSED)
+        self.assertFalse(fork.run_authorized)
+        self.assertIsNotNone(mode_store.load(forked_before, "audit", db))
+
+    def test_review_cancel_and_changed_draft_never_start_work(self) -> None:
+        from dataclasses import replace
+
+        _write(self.root / ".aaa" / "modes" / "audit.md",
+               "---\nrequire_contract: true\nmax_turns: 3\n---\n核对记录")
+        state = self._start(interactive=True)
+        state.set_work_mode("audit")
+        db = self.root / "sessions.db"
+        prepare_work_mode_turn(state, state.session_id, "核对账本", db_file=db)
+        original = mode_store.load(state.session_id, "audit", db)
+        self.assertIn("核对账本", original.data["_pending_contract"])
+        with mock.patch("aaa.cli.commands.work._menu", side_effect=["audit:review", "back"]):
+            self.assertIsNone(work_command(state, ""))
+        self.assertEqual(mode_store.load(state.session_id, "audit", db), original)
+
+        def pick(_state, title, choices, **kwargs):
+            if title == "工作":
+                return "audit:review"
+            mode_store.save(replace(original, data={**original.data, "_pending_contract": "另一份草案"}), db)
+            return "approve"
+
+        with mock.patch("aaa.cli.commands.work._menu", side_effect=pick):
+            self.assertIsNone(work_command(state, ""))
+        changed = mode_store.load(state.session_id, "audit", db)
+        self.assertFalse(changed.run_authorized)
+        self.assertNotIn("_approved_contract", changed.data)
 
     def test_default_command_resets_and_is_reported(self) -> None:
         state = self._start(interactive=True)

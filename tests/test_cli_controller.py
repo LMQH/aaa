@@ -144,6 +144,17 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.controller.phase, "idle")
         self.assertEqual(answers, [False])
 
+    async def test_goal_clock_excludes_time_waiting_for_approval(self):
+        self.controller.start(lambda emitter, handle: (
+            emitter.ask_approval("write_file", {"path": "a"}), {}
+        )[1])
+        await self.wait_until(lambda: self.controller.approval is not None)
+        started = self.controller.work_started_at
+        with patch("aaa.cli.controller.time.monotonic", return_value=self.controller.approval_started_at + 42):
+            self.controller.answer(True)
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        self.assertAlmostEqual(self.controller.work_started_at - started, 42)
+
     async def test_native_cancel_failure_is_visible_and_not_reported_as_cancelled(self):
         release = threading.Event()
         def fail(**kwargs):

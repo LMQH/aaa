@@ -13,6 +13,7 @@ def goal(**overrides):
         max_turns=250,
         status=STATUS_COMPLETED,
         tokens_used=1234,
+        elapsed_ms=3_723_999,
         turns=1,
         turns_total=12,
         last_reason="pytest 输出 3 passed",
@@ -30,6 +31,7 @@ class GoalReportTest(unittest.TestCase):
         self.assertIn("验收理由：pytest 输出 3 passed", text)
         self.assertIn("累计运行轮次：12（当前额度轮次 1/250）", text)
         self.assertIn("累计 token：1234", text)
+        self.assertIn("累计运行耗时：1:02:03", text)
         self.assertIn("pytest → 3 passed", text)
 
     def test_stopped_report_is_phase_report(self) -> None:
@@ -44,6 +46,7 @@ class GoalReportTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("阶段报告"))
         self.assertIn("已停止（未达成目标）", "\n".join(lines))
         self.assertIn("用户停止", "\n".join(lines))
+        self.assertIn("累计运行耗时：1:02:03", lines)
         self.assertIn("未完成事项", "\n".join(lines))
 
     def test_acceptance_items_rendered_with_status(self) -> None:

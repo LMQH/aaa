@@ -23,6 +23,8 @@ from aaa.cli.goal import (
     VERDICT_CONTINUE,
     VERDICT_MET,
     VERDICT_NEEDS_USER,
+    Check,
+    JudgeResult,
     advance_goal,
     build_continue_prompt,
     evaluator_messages,
@@ -77,12 +79,12 @@ def summary(content="已运行测试", *, usage=(100, 50, 0, 0), tool_log=None, 
     return data
 
 
-def judge_returning(verdict, reason="判定理由"):
+def judge_returning(verdict, reason="判定理由", checks=(), reverify=()):
     calls = []
 
     def judge(goal, transcript):
         calls.append((goal, transcript))
-        return verdict, reason
+        return JudgeResult(verdict, reason, checks, reverify)
 
     judge.calls = calls
     return judge
@@ -108,10 +110,11 @@ class GoalStoreTest(unittest.TestCase):
         self.assertIsNone(goal_store.load("missing", self.db / "nope.db"))
 
     def test_copy_pauses_and_skips_finished_goals(self) -> None:
-        running = make_goal(status=STATUS_ACTIVE)
+        running = make_goal(status=STATUS_ACTIVE, elapsed_ms=2000)
         goal_store.save("source", running, self.db)
         copied = goal_store.copy("source", "forked", self.db)
         self.assertEqual(copied.status, STATUS_PAUSED)
+        self.assertEqual(goal_store.load("forked", self.db).elapsed_ms, running.elapsed_ms)
         self.assertEqual(goal_store.load("forked", self.db).condition, running.condition)
         goal_store.save("done", make_goal(status=STATUS_COMPLETED), self.db)
         self.assertIsNone(goal_store.copy("done", "done-fork", self.db))
@@ -150,15 +153,19 @@ class ParseGoalArgumentTest(unittest.TestCase):
 
 class VerdictParsingTest(unittest.TestCase):
     def test_parse_valid_variants(self) -> None:
-        self.assertEqual(parse_verdict('{"verdict":"met","reason":"测试通过"}'), ("met", "测试通过"))
-        fenced = '```json\n{"verdict":"continue","reason":"还差一步"}\n```'
-        self.assertEqual(parse_verdict(fenced), ("continue", "还差一步"))
+        met = '{"verdict":"met","reason":"测试通过","checks":[{"item":1,"tool":2,"quote":"3 passed"}]}'
+        self.assertEqual(parse_verdict(met), JudgeResult("met", "测试通过", (Check(1, 2, "3 passed"),)))
+        fenced = '```json\n{"verdict":"continue","reason":"还差一步","reverify":[2]}\n```'
+        self.assertEqual(parse_verdict(fenced), JudgeResult("continue", "还差一步", reverify=(2,)))
         wrapped = '结论如下：{"verdict":"needs_user","reason":"需要授权"} 谢谢'
-        self.assertEqual(parse_verdict(wrapped), ("needs_user", "需要授权"))
+        self.assertEqual(parse_verdict(wrapped), JudgeResult("needs_user", "需要授权"))
 
     def test_reject_invalid_output(self) -> None:
         for raw in ("", "met", '{"verdict":"maybe","reason":"x"}', '{"verdict":"met"}',
-                    '{"verdict":"met","reason":""}', "[]"):
+                    '{"verdict":"met","reason":""}', "[]",
+                    '{"verdict":"met","reason":"x","checks":[{"item":1,"tool":true,"quote":"ok"}]}',
+                    '{"verdict":"met","reason":"x","checks":[{"item":1,"tool":1,"quote":" "}]}',
+                    '{"verdict":"met","reason":"x","reverify":[0]}'):
             self.assertIsNone(parse_verdict(raw), raw)
 
     def test_evaluator_messages_state_evidence_rule(self) -> None:
@@ -253,7 +260,7 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertEqual(last_turn.goal.pause_kind, PAUSE_LIMIT)
 
         judge_down = self._advance(make_goal(token_budget=100, tokens_used=95),
-                                   summary(usage=(10, 0, 0, 0)), lambda g, t: (None, "超时"))
+                                   summary(usage=(10, 0, 0, 0)), judge_returning(None, "超时"))
         self.assertEqual(judge_down.goal.status, STATUS_PAUSED)
         self.assertEqual(judge_down.goal.pause_kind, PAUSE_JUDGE_ERROR)
 
@@ -263,7 +270,7 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertEqual(error.goal.pause_kind, PAUSE_FAILURE)
 
     def test_judge_failure_pauses(self) -> None:
-        outcome = self._advance(make_goal(failures=1), summary(), lambda g, t: (None, "判定器请求失败：timeout"))
+        outcome = self._advance(make_goal(failures=1), summary(), judge_returning(None, "判定器请求失败：timeout"))
         self.assertEqual(outcome.goal.status, STATUS_PAUSED)
         self.assertEqual(outcome.goal.pause_kind, PAUSE_JUDGE_ERROR)
         self.assertEqual(outcome.goal.failures, 1)
@@ -338,7 +345,7 @@ class AdvanceGoalTest(unittest.TestCase):
 
         def judge(goal, transcript):
             seen.append((goal.evidence, transcript))
-            return VERDICT_CONTINUE, "继续"
+            return JudgeResult(VERDICT_CONTINUE, "继续")
 
         first = self._advance(make_goal(), summary(content="第一轮证据", tool_log=[{"tool": "read_file", "result": "A"}]), judge)
         second = self._advance(first.goal, summary(content="第二轮证据", tool_log=[{"tool": "read_file", "result": "B"}]), judge)
@@ -353,12 +360,12 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertIn("较早证据已截断", outcome.goal.evidence)
         self.assertIn("NEW", outcome.goal.evidence)
 
-    def test_cancel_keeps_active_for_steering_without_counting_turn(self) -> None:
+    def test_cancel_keeps_active_for_steering_and_counts_started_turn(self) -> None:
         goal = make_goal()
         outcome = self._advance(goal, {"content": "", "cancelled": True, "usage": (10, 0, 0, 0),
                                        "tool_log": []}, judge_returning(VERDICT_CONTINUE))
         self.assertEqual(outcome.goal.status, STATUS_ACTIVE)
-        self.assertEqual(outcome.goal.turns, 0)
+        self.assertEqual((outcome.goal.turns, outcome.goal.turns_total), (1, 1))
         self.assertEqual(outcome.goal.tokens_used, 10)
         self.assertEqual(outcome.goal.failures, 0)
         self.assertIsNone(outcome.next_prompt)
@@ -623,7 +630,7 @@ class GoalStateTest(unittest.TestCase):
         self.assertEqual(state.goal.failures, 1)
         outcome = goal_mod.advance_goal(
             state.goal, summary(error=True, error_type="Boom"), "",
-            judge=lambda g, t: (VERDICT_CONTINUE, ""), settings=state.settings,
+            judge=judge_returning(VERDICT_CONTINUE), settings=state.settings,
         )
         self.assertEqual(outcome.goal.status, STATUS_PAUSED)
         self.assertEqual(outcome.goal.pause_kind, PAUSE_FAILURE)
@@ -645,7 +652,7 @@ class GoalStateTest(unittest.TestCase):
         self.assertEqual((state.goal.status, state.goal.turns, state.goal.turns_total), (STATUS_ACTIVE, 0, 5))
         continued = goal_mod.advance_goal(
             state.goal, summary(tool_log=[{"tool": "read_file"}]), "",
-            judge=lambda g, t: (VERDICT_CONTINUE, ""), settings=state.settings,
+            judge=judge_returning(VERDICT_CONTINUE), settings=state.settings,
         )
         self.assertEqual((continued.goal.turns, continued.goal.turns_total), (1, 6))
 
@@ -655,12 +662,14 @@ class GoalStateTest(unittest.TestCase):
         db = self.root / "sessions.db"
 
         def judge_pauses_goal(_state, _goal, _transcript):
-            goal_store.pause(state.session_id, "user", db)
-            return VERDICT_MET, "其实达成了"
+            state.pause_goal("user")
+            clock.return_value = 9.5
+            return JudgeResult(VERDICT_MET, "其实达成了")
 
-        with mock.patch.object(goal_mod, "judge_goal", side_effect=judge_pauses_goal):
+        with mock.patch.object(goal_mod, "judge_goal", side_effect=judge_pauses_goal), \
+                mock.patch.object(goal_mod, "monotonic", return_value=8) as clock:
             info = goal_mod.advance_session_goal(
-                state, state.session_id, summary(usage=(10, 5, 0, 0)), was_active=True,
+                state, state.session_id, summary(usage=(10, 5, 0, 0)), was_active=True, started_at=6,
             )
         self.assertEqual(info["goal"].status, STATUS_PAUSED)
         self.assertEqual(info["goal"].pause_kind, "user")
@@ -669,18 +678,53 @@ class GoalStateTest(unittest.TestCase):
         stored = goal_store.load(state.session_id, db)
         self.assertEqual(stored.status, STATUS_PAUSED)
         self.assertEqual(stored.tokens_used, 15)
+        self.assertEqual((stored.elapsed_ms, stored.turns_total), (3500, 1))
 
     def test_pause_mid_turn_accounts_tokens(self) -> None:
         state = self._start(interactive=True)
         state.set_goal("Esc 记账")
         db = self.root / "sessions.db"
         goal_store.pause(state.session_id, "user", db)
-        info = goal_mod.advance_session_goal(
-            state, state.session_id, summary(usage=(10, 5, 0, 0)), was_active=True,
-        )
+        with mock.patch.object(goal_mod, "monotonic", return_value=4):
+            info = goal_mod.advance_session_goal(
+                state, state.session_id, summary(usage=(10, 5, 0, 0), cancelled=True),
+                was_active=True, started_at=2.75,
+            )
         self.assertEqual(info["goal"].status, STATUS_PAUSED)
         self.assertIsNone(info["next"])
-        self.assertEqual(goal_store.load(state.session_id, db).tokens_used, 15)
+        stored = goal_store.load(state.session_id, db)
+        self.assertEqual((stored.tokens_used, stored.elapsed_ms, stored.turns_total), (15, 1250, 1))
+        self.assertIn("累计耗时 00:01", format_status(stored))
+        goal_mod.advance_session_goal(state, state.session_id, summary(), user_text="讨论")
+        self.assertEqual(goal_store.load(state.session_id, db).elapsed_ms, 1250)
+
+    def test_last_turn_paused_by_user_can_resume_and_reset_quota(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("最后轮中断", max_turns=2)
+        db = self.root / "sessions.db"
+        goal = goal_store.load(state.session_id, db)
+        goal_store.save(state.session_id, replace(goal, turns=2, turns_total=2), db)
+        state.apply_goal(goal_store.load(state.session_id, db))
+        state.pause_goal("user")
+        state.resume_goal()
+        resumed = goal_store.load(state.session_id, db)
+        self.assertEqual((resumed.turns, resumed.turns_total), (0, 2))
+        self.assertEqual(resumed.status, STATUS_ACTIVE)
+
+    def test_needs_user_reply_that_resumes_goal_accounts_work_time(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("阻塞解除计耗时")
+        state.pause_goal(PAUSE_NEEDS_USER)
+        db = self.root / "sessions.db"
+        with mock.patch.object(goal_mod, "judge_blocker_clearance", return_value=True), \
+                mock.patch.object(goal_mod, "judge_goal", return_value=JudgeResult(VERDICT_CONTINUE, "继续")), \
+                mock.patch.object(goal_mod, "monotonic", return_value=9.0):
+            info = goal_mod.advance_session_goal(
+                state, state.session_id, summary(usage=(10, 5, 0, 0)),
+                user_text="确认继续", was_active=False, started_at=6.5,
+            )
+        self.assertEqual(info["goal"].status, STATUS_ACTIVE)
+        self.assertEqual(goal_store.load(state.session_id, db).elapsed_ms, 2500)
 
     def test_non_interactive_session_switch_does_not_load_goal(self) -> None:
         state = self._start(interactive=True)
@@ -771,7 +815,7 @@ class GoalStateTest(unittest.TestCase):
         self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").tokens_used, 0)
 
         with mock.patch.object(goal_mod, "judge_blocker_clearance", return_value=True), \
-                mock.patch.object(goal_mod, "judge_goal", return_value=(VERDICT_CONTINUE, "继续")):
+                mock.patch.object(goal_mod, "judge_goal", return_value=JudgeResult(VERDICT_CONTINUE, "继续")):
             info = goal_mod.advance_session_goal(
                 state, state.session_id, summary(content="已选择 SQLite"), user_text="用 SQLite",
             )
@@ -782,35 +826,150 @@ class GoalStateTest(unittest.TestCase):
     def test_advance_session_goal_saves_verdict(self) -> None:
         state = self._start(interactive=True)
         state.set_goal("测试过关")
-        self.enterContext(mock.patch.object(
-            goal_mod, "judge_goal", return_value=(VERDICT_MET, "输出显示通过")))
-        info = goal_mod.advance_session_goal(state, state.session_id, summary(usage=(10, 5, 0, 0)))
+        with mock.patch.object(goal_mod, "monotonic", return_value=3):
+            retry = goal_mod.advance_session_goal(
+                state, state.session_id, summary(error=True, error_type="TimeoutError", usage=(0,)),
+                was_active=True, started_at=1,
+            )
+        self.assertGreater(retry["delay"], 0)
+
+        def judge(*args):
+            clock.return_value = 35.25
+            return JudgeResult(VERDICT_MET, "输出显示通过")
+
+        with mock.patch.object(goal_mod, "judge_goal", side_effect=judge), \
+                mock.patch.object(goal_mod, "monotonic", return_value=34) as clock:
+            info = goal_mod.advance_session_goal(
+                state, state.session_id, summary(usage=(10, 5, 0, 0)), was_active=True, started_at=31,
+            )
         self.assertEqual(info["goal"].status, STATUS_COMPLETED)
         self.assertIn("目标达成", info["notice"])
+        self.assertIn("累计运行耗时：00:06", info["notice"])
         stored = goal_store.load(state.session_id, self.root / "sessions.db")
         self.assertEqual(stored.status, STATUS_COMPLETED)
-        self.assertEqual(stored.tokens_used, 15)
+        self.assertEqual((stored.tokens_used, stored.elapsed_ms), (15, 6250))
+
+    def test_user_stop_during_blocker_judge_does_not_restart_goal(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("等待授权")
+        state.pause_goal(PAUSE_NEEDS_USER)
+
+        def stop(*args):
+            state.stop_goal()
+            return True
+
+        with mock.patch.object(goal_mod, "judge_blocker_clearance", side_effect=stop):
+            info = goal_mod.advance_session_goal(state, state.session_id, summary(), user_text="确认")
+        self.assertEqual(info["goal"].status, STATUS_STOPPED)
+        self.assertIsNone(info["next"])
+        self.assertEqual(info["goal"].elapsed_ms, 0)
 
 
 class GoalAcceptanceFlowTest(unittest.TestCase):
-    def test_mutation_marks_verified_items_for_reverify_and_blocks_stale_met(self) -> None:
-        item = {"text": "测试通过", "status": "verified", "evidence": "旧测试输出"}
-        goal = make_goal(acceptance=(item,), max_turns=10)
-        settings = Settings()
-        met = judge_returning(VERDICT_MET, "全部通过")
-        changed = advance_goal(
-            goal, summary(tool_log=[{"tool": "write_file", "result": "ok"}]), judge=met, settings=settings,
+    def setUp(self):
+        self.settings = Settings()
+        self.goal = make_goal(acceptance=(
+            {"text": "pytest 通过", "status": "verified", "evidence": "旧测试输出"},
+            {"text": "answer.txt 内容正确", "status": "pending", "evidence": ""},
+        ))
+        self.write = {"tool": "edit_file", "args": {"path": "a"}, "result": "ok", "error": None}
+        self.shell = {"tool": "run_shell_command", "args": {"args": ["pytest", "-q"]},
+                      "result": "3 passed in 0.1s\n", "error": None}
+        self.read = {"tool": "read_file", "args": {"path": "answer.txt"}, "result": "42", "error": None}
+
+    def advance(self, goal, log, *checks, verdict=VERDICT_MET, **extra):
+        return advance_goal(
+            goal, summary(tool_log=log, **extra), settings=self.settings,
+            judge=judge_returning(verdict, "已核对", checks),
         )
-        self.assertEqual(changed.goal.acceptance[0]["status"], "needs_reverify")
-        self.assertEqual(changed.goal.last_verdict, VERDICT_CONTINUE)
-        self.assertIsNotNone(changed.next_prompt)
-        # 只读验证工具重新验证后，判定 met 可以把需复验项更新为已验证并完成。
-        rechecked = advance_goal(
-            changed.goal, summary(tool_log=[{"tool": "read_file", "result": "pytest 3 passed"}]),
-            judge=met, settings=settings,
+
+    def test_same_turn_reverification_requires_output_after_last_change(self) -> None:
+        old = self.advance(self.goal, [self.shell, self.write], Check(1, 1, "3 passed"))
+        self.assertEqual(old.goal.acceptance[0]["status"], "needs_reverify")
+        self.assertEqual(old.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertIn("pytest 通过", old.next_prompt)
+        done = self.advance(self.goal, [self.write, self.shell, self.read],
+                            Check(1, 2, "3 passed"), Check(2, 3, "42"))
+        self.assertEqual(done.goal.status, STATUS_COMPLETED)
+        evidence = done.goal.acceptance[0]["evidence"]
+        for fragment in ("第 1 轮", "工具 2", "run_shell_command", "pytest", "3 passed"):
+            self.assertIn(fragment, evidence)
+        self.assertNotIn("旧测试输出", evidence)
+        self.assertIn("answer.txt", done.goal.acceptance[1]["evidence"])
+        self.assertIn("复验", done.notice)
+
+    def test_partial_evidence_survives_window_and_later_shell_verification(self) -> None:
+        first = self.advance(self.goal, [self.write, self.read], Check(2, 2, "42"), verdict=VERDICT_CONTINUE)
+        self.assertEqual([i["status"] for i in first.goal.acceptance], ["needs_reverify", "verified"])
+        self.settings.set("goal.judge_evidence_chars", 1000)
+        final = self.advance(first.goal, [self.shell], Check(1, 1, "3 passed"), content="x" * 2000)
+        self.assertEqual(final.goal.status, STATUS_COMPLETED)
+        self.assertNotIn("answer.txt", final.goal.evidence)
+        self.assertIn("第 1 轮", final.goal.acceptance[1]["evidence"])
+        self.assertIn("第 2 轮", final.goal.acceptance[0]["evidence"])
+
+    def test_print_only_shell_output_cannot_verify(self) -> None:
+        entry = {"tool": "run_shell_command", "args": {"args": ["echo", "3 passed"]},
+                 "result": "3 passed\n", "error": None}
+        outcome = self.advance(self.goal, [entry], Check(1, 1, "3 passed"))
+        self.assertEqual(outcome.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertEqual(outcome.goal.acceptance[0]["status"], "needs_reverify")
+        for command in (
+            "pytest\nSet-Content x y",
+            ["python", "-m", "pip", "install", "x"],
+            ["npm", "install"],
+            ["cargo", "build"],
+        ):
+            with self.subTest(command=command):
+                bad = {"tool": "run_shell_command", "args": {"args": command},
+                       "result": "3 passed\n", "error": None}
+                tried = self.advance(self.goal, [bad], Check(1, 1, "3 passed"))
+                self.assertEqual(tried.goal.last_verdict, VERDICT_CONTINUE)
+
+    def test_unrelated_read_cannot_verify_items_by_quoting_their_text(self) -> None:
+        goal = make_goal(acceptance=(
+            {"text": "pytest 通过", "status": "pending", "evidence": ""},
+            {"text": "answer.txt 内容正确", "status": "pending", "evidence": ""},
+        ))
+        entry = {"tool": "read_file", "args": {"path": "README.md"},
+                 "result": "README: pytest 通过 answer.txt 内容正确\n", "error": None}
+        outcome = self.advance(goal, [entry], Check(1, 1, "pytest 通过"), Check(2, 1, "answer.txt 内容正确"))
+        self.assertEqual(outcome.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertEqual([i["status"] for i in outcome.goal.acceptance], ["pending", "pending"])
+
+    def test_met_requires_item_specific_fresh_usable_output(self) -> None:
+        changed = self.advance(self.goal, [self.write, self.shell]).goal
+        failures = (
+            (self.read, ()), (self.read, (Check(1, 1, "42"),)),
+            (self.write, (Check(1, 1, "ok"),)),
+            (self.shell, (Check(1, 2, "3 passed"),)),
+            (self.shell, (Check(1, 1, "4 passed"),)),
+            (dict(self.shell, error="已拒绝"), (Check(1, 1, "3 passed"),)),
+            (dict(self.shell, result="Error: exit code 1"), (Check(1, 1, "exit code 1"),)),
+            (dict(self.shell, result="1 failed, 3 passed"), (Check(1, 1, "3 passed"),)),
+            (dict(self.shell, result="3 passed\n[output truncated]"), (Check(1, 1, "3 passed"),)),
+            (dict(self.shell, result="3 passed" + "X" * 3000), (Check(1, 1, "3 passed"),)),
+            (dict(self.shell, result=None), (Check(1, 1, "3 passed"),)),
         )
-        self.assertEqual(rechecked.goal.status, STATUS_COMPLETED)
-        self.assertEqual(rechecked.goal.acceptance[0]["status"], "verified")
+        for entry, checks in failures:
+            with self.subTest(entry=entry, checks=checks):
+                outcome = self.advance(changed, [entry], *checks)
+                self.assertEqual(outcome.goal.last_verdict, VERDICT_CONTINUE)
+                self.assertEqual([i["status"] for i in outcome.goal.acceptance], ["needs_reverify", "pending"])
+        partial = self.advance(changed, [self.shell], Check(1, 1, "3 passed"))
+        self.assertEqual(partial.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertEqual([i["status"] for i in partial.goal.acceptance], ["verified", "pending"])
+
+    def test_invalidation_survives_error_or_interruption_and_judge_review(self) -> None:
+        for extra in ({"cancelled": True}, {"error": True}):
+            outcome = self.advance(self.goal, [self.write], **extra)
+            self.assertEqual(outcome.goal.acceptance[0]["status"], "needs_reverify")
+        outcome = advance_goal(
+            self.goal, summary(tool_log=[self.read]), settings=self.settings,
+            judge=judge_returning(VERDICT_MET, "需要复验", (Check(2, 1, "42"),), reverify=(1,)),
+        )
+        self.assertEqual(outcome.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertEqual(outcome.goal.acceptance[0]["status"], "needs_reverify")
 
 
 if __name__ == "__main__":

@@ -737,15 +737,11 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
 
 
 def goal_case(record) -> None:
-    """P2.16：目标模式闭环（PTY）——设定条件、判定器三态、自动续跑、暂停/恢复与 /goal 面板解除。
-
-    核验：`/goal <条件>` 直接设定并注入 `<active_goal>`；判定 needs_user 暂停且不自动续跑；
-    用户回复后自动恢复；判定 continue 时自动续跑；判定 met 后停止并显示达成理由；
-    `/goal` 面板可解除；解除后系统提示词不再含目标。
-    """
+    """P2.16：澄清、批准、阻塞解除、自动续跑、真实工具证据验收与面板解除。"""
     name = "P2.16 目标模式闭环（PTY）"
     home = _home()
     work = _tempdir("aaa-goal-")
+    (work / "answer.txt").write_text("PASS-MARK\n", encoding="utf-8")
     secret = home / ".aaa" / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
@@ -759,13 +755,13 @@ def goal_case(record) -> None:
     bootstrap = """
 from aaa.cli.app import main
 from aaa.model.catalog import Catalog
-from fixtures import FakeModel, text
+from fixtures import FakeModel, text, tool_call
 
 CONTRACT = '''<goal_contract>
-<outcome>pytest 全部通过</outcome>
-<deliverables>修复实现与 pytest 输出</deliverables>
+<outcome>核对文件内容</outcome>
+<deliverables>读取 answer.txt 并提供文件内容</deliverables>
 <constraints>不修改公开接口</constraints>
-<boundaries>仅限 src 与 tests</boundaries>
+<boundaries>仅限 answer.txt</boundaries>
 <stop_conditions>需要改数据库时停下询问</stop_conditions>
 </goal_contract>'''
 
@@ -786,7 +782,9 @@ class Model(FakeModel):
         if "确认继续" in msg:
             return text("STILL-WORKING")
         if "自动续跑" in msg:
-            return text("PASS-MARK")
+            if kwargs["messages"][-1].role == "tool":
+                return text("已读取文件，核对完成")
+            return tool_call("read_file", {"path": "answer.txt"})
         if "讨论一下" in msg:
             return text("DISCUSS")
         if msg.strip() == "after-clear":
@@ -803,14 +801,12 @@ Catalog.build = lambda *args, **kwargs: Model()
 import aaa.cli.goal as _goal_mod
 def _judge(state, goal, transcript):
     if "PASS-MARK" in transcript:
-        return ("met", "验收输出已出现")
+        return _goal_mod.JudgeResult("met", "验收输出已出现", (_goal_mod.Check(1, 1, "PASS-MARK"),))
     if "STILL-WORKING" in transcript:
-        return ("continue", "继续执行")
+        return _goal_mod.JudgeResult("continue", "继续执行")
     if "NEED-USER" in transcript:
-        return ("needs_user", "请确认是否继续")
-    if "讨论一下" in transcript or "DISCUSS" in transcript:
-        return ("continue", "继续讨论")
-    return ("continue", "还没完成")
+        return _goal_mod.JudgeResult("needs_user", "请确认是否继续")
+    return _goal_mod.JudgeResult("continue", "还没完成")
 _goal_mod.judge_goal = _judge
 _goal_mod.judge_blocker_clearance = lambda state, goal, user_text, summary: "确认继续" in user_text
 import aaa.sessions.query as _session_query
@@ -851,11 +847,11 @@ _session_query.generate_title = lambda *args, **kwargs: "GOAL"
             return
         # 设定初始目标进入只读澄清：模型产出五项契约，面板显式批准后才开始执行。
         repl.buffer = ""
-        repl.send("/goal 让测试通过\r")
+        repl.send("/goal 核对文件内容\r")
         if not repl.wait_for("契约草案已生成", 20):
             record(name, "FAIL", f"/goal 未进入澄清并解析契约；尾部：{repl.buffer[-900:]!r}")
             return
-        if not wait_buffer("目标与完成条件：pytest 全部通过", "交付物与验收证据", timeout=10):
+        if not wait_buffer("目标与完成条件：核对文件内容", "交付物与验收证据", timeout=10):
             record(name, "FAIL", f"契约卡片未显示五项条目；尾部：{repl.buffer[-900:]!r}")
             return
         if not wait_idle(20):
@@ -918,7 +914,7 @@ _session_query.generate_title = lambda *args, **kwargs: "GOAL"
         if not repl.wait_for("目标达成：验收输出已出现", 20):
             record(name, "FAIL", f"判定 met 后未报告目标达成；尾部：{repl.buffer[-800:]!r}")
             return
-        if not repl.wait_for("验收报告：", 10):
+        if not wait_buffer("验收报告：", "PASS-MARK", "耗时", timeout=10):
             record(name, "FAIL", f"目标达成后未输出验收报告；尾部：{repl.buffer[-800:]!r}")
             return
         if not wait_idle(20):
@@ -962,7 +958,8 @@ def work_mode_case(record) -> None:
         "badge: TRI\n"
         "order: 30\n"
         "continuation_prompt: 继续排查\n"
-        "max_turns: 3\n"
+        "require_contract: true\n"
+        "max_turns: 2\n"
         "completion_marker: DONE-MARK\n"
         "---\n"
         "你在排查模式下工作。\n",
@@ -991,8 +988,11 @@ class Model(FakeModel):
         msgs = [str(m.content) for m in kwargs["messages"] if m.role == "user"]
         msg = msgs[-1] if msgs else ""
         if "开始排查" in msg:
-            return text("DONE-MARK")
-        return text("ok")
+            return text("FIRST-PASS")
+        if "继续排查" in msg:
+            replies = [str(m.content) for m in kwargs["messages"] if m.role == "assistant"]
+            return text("DONE-MARK" if "SECOND-PASS" in replies else "SECOND-PASS")
+        return text("unexpected-message")
 
     def invoke(self, **kwargs):
         return self._reply(kwargs)
@@ -1029,22 +1029,49 @@ _session_query.generate_title = lambda *args, **kwargs: "TRIAGE"
             return
         repl.buffer = ""
         repl.send("/triage 开始排查\r")
-        if not repl.wait_for("工作模式 triage 已完成", 20):
-            record(name, "FAIL", f"自定义模式 after_turn 未执行完成；尾部：{repl.buffer[-800:]!r}")
+        if not wait_buffer("/work 审阅契约") or "FIRST-PASS" in repl.buffer:
+            record(name, "FAIL", f"未在调用前拦截契约；{repl.buffer[-700:]!r}")
             return
-        if not repl.wait_for("⇧Tab 切换工作模式", 20):
-            record(name, "FAIL", f"自定义模式完成后未回到空闲；尾部：{repl.buffer[-500:]!r}")
+        repl.buffer = ""
+        repl.send("/work triage resume\r")
+        if not wait_buffer("契约尚未批准") or "FIRST-PASS" in repl.buffer:
+            record(name, "FAIL", f"普通继续绕过批准；{repl.buffer[-700:]!r}")
             return
         repl.buffer = ""
         repl.send("/work\r")
-        if not wait_buffer("已保存模式 triage：completed", "轮次 1/3", "解除模式任务 triage", timeout=10):
-            record(name, "FAIL", f"/work 面板未展示自定义模式状态与控制项；尾部：{repl.buffer[-900:]!r}")
+        if not wait_buffer("审阅契约 triage"):
+            record(name, "FAIL", f"缺少契约入口；{repl.buffer[-700:]!r}")
             return
+        repl.send("\r")
+        if not wait_buffer("开始排查", "批准并开始", "暂不批准"):
+            record(name, "FAIL", f"缺少契约详情或批准动作；{repl.buffer[-700:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("\r")
+        if not wait_buffer("FIRST-PASS", "自动续跑", "SECOND-PASS", "达到轮次上限", timeout=20):
+            record(name, "FAIL", f"批准后未执行两轮并暂停；{repl.buffer[-1000:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/default\r")
+        if not wait_buffer("工作模式：default"):
+            record(name, "FAIL", f"未切回默认模式；{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/work triage resume\r")
+        if not wait_buffer("已继续模式任务", "DONE-MARK", "工作模式 triage 已完成", timeout=20):
+            record(name, "FAIL", f"未恢复自定义任务并真正续跑；{repl.buffer[-900:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/work\r")
+        if not wait_buffer("已保存模式 triage：completed", "解除模式任务 triage"):
+            record(name, "FAIL", f"未展示完成记录与解除入口；{repl.buffer[-900:]!r}")
+            return
+        repl.buffer = ""
         repl.send("\x1b")
-        if not repl.wait_for("⇧Tab 切换工作模式", 10):
-            record(name, "FAIL", f"/work 面板 Esc 后未回到空闲；尾部：{repl.buffer[-500:]!r}")
+        if not wait_buffer("⇧Tab 切换工作模式"):
+            record(name, "FAIL", f"面板未返回输入框；{repl.buffer[-500:]!r}")
             return
-        record(name, "PASS", "声明式模式解析运行配置、回合末回调完成并持久化状态；/work 面板展示状态与解除入口")
+        record(name, "PASS", "未批准不发模型、面板批准、自动续跑、额度暂停、跨模式显式恢复、完成记录")
     finally:
         repl.close()
 

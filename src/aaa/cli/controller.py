@@ -91,6 +91,8 @@ class Controller:
         # 运行态摘要：本轮启动单调时间戳、活跃工具、思考进度与系统活动标签（活动行显示用）。
         # stage 是轮内展示状态机：互斥、由事件显式迁移（见 _track_tools），活动行只读状态名。
         self.started_at: Optional[float] = None
+        self.work_started_at: Optional[float] = None
+        self.approval_started_at: Optional[float] = None
         self.stage: str = "idle"
         self.current_tool: Optional[str] = None
         self.current_activity: Optional[str] = None
@@ -103,9 +105,8 @@ class Controller:
         # plan_proposal 是当前挂起的四选一面板内容，关闭即清空。
         self.plan_review = None
         self.plan_proposal = None
-        # 目标自动续跑：目标判定未达成时 goal_next 存下一轮的续跑指令；空闲且无排队消息时
-        # 由 goal_start 发起自动轮。任何新轮开始都会清掉上一条待续跑指令。
-        self.goal_next = None
+        # 目标与自定义模式共用空闲调度，续跑请求绑定来源会话和模式。
+        self.goal_next: Optional[tuple[str, str, str]] = None
         self.goal_start = None
         self.goal_delay_seconds = 0.0
 
@@ -184,12 +185,14 @@ class Controller:
         self.current_text = text
         self.tool_calls = []
         self.started_at = time.monotonic()
+        self.work_started_at = self.started_at
         self.stage = "starting"
         self.current_tool = None
         self.current_activity = None
         self.thinking_tokens = 0
         self.reply_done = False
         self.goal_next = None
+        self.goal_delay_seconds = 0.0
         self.handle = handle
         self.session_id = self.state.session_id
         self.phase = "starting"
@@ -284,7 +287,7 @@ class Controller:
                 else:
                     self.goal_start(next_text)
 
-    def _start_delayed_goal(self, text: str, token: int) -> None:
+    def _start_delayed_goal(self, text: tuple[str, str, str], token: int) -> None:
         """延迟重试到期时仅在此前没有新轮/排队/关闭时启动，避免覆盖用户操作。"""
         if self.shutdown or self.busy or self.queue or self.token != token:
             return
@@ -344,6 +347,7 @@ class Controller:
                 self.approval = data
                 self.phase = "approval"
                 self.invalidate()
+                self.approval_started_at = time.monotonic()
             except Exception:
                 logger.exception("approval presentation failed; rejecting")
                 self.approval = None
@@ -376,6 +380,10 @@ class Controller:
     def answer(self, answer):
         if self.approval is not None:
             request, self.approval = self.approval, None
+            if self.approval_started_at is not None:
+                if self.work_started_at is not None:
+                    self.work_started_at += time.monotonic() - self.approval_started_at
+                self.approval_started_at = None
             request.answer = answer
             request.ready.set()
             if self.phase == "approval":

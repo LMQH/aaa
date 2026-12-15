@@ -176,17 +176,18 @@ def builtin_work_modes() -> List[WorkModeSpec]:
 def _declarative_runtime(meta: Dict[str, Any]) -> Tuple[Optional[WorkModeRuntime], Optional[str]]:
     """从 Markdown frontmatter 构造声明式运行配置；没有运行字段时返回 None。"""
     keys = ("judge_prompt", "continuation_prompt", "max_turns", "require_contract",
-            "no_progress_turns", "completion_marker")
-    if not any(str(meta.get(key) or "").strip() for key in keys):
+            "no_progress_turns", "completion_marker", "contract_fields")
+    if not any(key in meta for key in keys):
         return None, None
     warning = None
-    max_turns = 0
-    raw_max = meta.get("max_turns")
-    if raw_max not in (None, ""):
+    max_turns = None
+    if "max_turns" in meta:
         try:
-            max_turns = max(0, int(str(raw_max)))
-        except (TypeError, ValueError):
-            warning = f"max_turns（{raw_max!r}）非法，已忽略"
+            max_turns = int(str(meta["max_turns"]))
+            if max_turns < 1:
+                raise ValueError
+        except ValueError:
+            return None, "max_turns 必须为正整数，已跳过"
     no_progress = 0
     raw_no_progress = meta.get("no_progress_turns")
     if raw_no_progress not in (None, ""):
@@ -194,42 +195,33 @@ def _declarative_runtime(meta: Dict[str, Any]) -> Tuple[Optional[WorkModeRuntime
             no_progress = max(0, int(str(raw_no_progress)))
         except (TypeError, ValueError):
             warning = warning or f"no_progress_turns（{raw_no_progress!r}）非法，已忽略"
-    require_contract = str(meta.get("require_contract") or "").strip().lower() in (
-        "1", "true", "yes", "on", "是",
-    )
+    raw_contract = str(meta.get("require_contract", "false")).strip().lower()
+    require_contract = raw_contract in ("1", "true", "yes", "on", "是")
+    if not require_contract and raw_contract not in ("0", "false", "no", "off", "否"):
+        return None, "require_contract 必须为布尔值，已跳过"
     judge_prompt = str(meta.get("judge_prompt") or "").strip()
     continuation_prompt = str(meta.get("continuation_prompt") or "").strip()
     completion_marker = str(meta.get("completion_marker") or "").strip()
 
     def after_turn(context: WorkModeContext) -> WorkModeDecision:
-        data = dict(context.state or {})
-        turns = int(data.get("turns", 0)) + 1
-        data["turns"] = turns
-        if require_contract and not data.get("approved"):
-            return WorkModeDecision("request_approval", reason="等待用户批准契约", state_patch=data)
-        if max_turns and turns > max_turns:
-            return WorkModeDecision("pause", reason=f"达到轮次上限（{max_turns}）", state_patch=data)
-        if completion_marker and completion_marker in (context.transcript or ""):
-            return WorkModeDecision("complete", reason="完成标记已出现", state_patch=data)
-        idle = 0 if context.tool_log else int(data.get("idle_turns", 0)) + 1
-        data["idle_turns"] = idle
+        if completion_marker and completion_marker in context.assistant_text:
+            return WorkModeDecision("complete", reason="完成标记已出现")
+        idle = context.state.get("idle_turns", 0)
         if no_progress and idle >= no_progress:
-            return WorkModeDecision("pause", reason=f"连续 {idle} 轮没有工具调用", state_patch=data)
-        return WorkModeDecision(
-            "continue", reason="继续推进",
-            prompt=continuation_prompt or "继续推进当前工作模式任务。",
-            state_patch=data,
-        )
+            return WorkModeDecision("pause", reason=f"连续 {idle} 轮没有工具调用")
+        return WorkModeDecision("continue", reason="继续推进", prompt=continuation_prompt)
 
     def render_status(context: WorkModeContext) -> List[str]:
         data = context.state or {}
         used = int(data.get("turns", 0))
-        limit = f"/{max_turns}" if max_turns else ""
-        return [f"轮次 {used}{limit}"]
+        return [f"轮次 {used}/{context.max_turns or max_turns}"]
 
     return WorkModeRuntime(
         after_turn=after_turn, render_status=render_status,
         judge_prompt=judge_prompt, continuation_prompt=continuation_prompt,
+        max_turns=max_turns, require_contract=require_contract,
+        contract_fields=str(meta.get("contract_fields") or "").strip(),
+        completion_marker=completion_marker, no_progress_turns=no_progress,
     ), warning
 
 
@@ -258,6 +250,8 @@ def _parse_mode_file(path: Path, source: str) -> Tuple[Optional[WorkModeSpec], O
     runtime, runtime_warning = _declarative_runtime(meta)
     if runtime_warning:
         warning = f"工作模式 {mode_id}：{runtime_warning}：{path}"
+        if runtime is None:
+            return None, warning
     return WorkModeSpec(
         id=mode_id,
         name=str(meta.get("name") or "").strip() or mode_id,

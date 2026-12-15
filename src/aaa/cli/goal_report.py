@@ -12,6 +12,13 @@ from ..sessions.goals import STATUS_COMPLETED, STATUS_STOPPED, Goal
 _REPORT_EVIDENCE_LIMIT = 1200
 
 
+def format_elapsed(elapsed_ms: int) -> str:
+    """按累计运行的整秒显示，小时位按需展开。"""
+    minutes, seconds = divmod(elapsed_ms // 1000, 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours}:" if hours else "") + f"{minutes:02d}:{seconds:02d}"
+
+
 def _excerpt(text: str, limit: int = _REPORT_EVIDENCE_LIMIT) -> str:
     raw = str(text or "").strip()
     if len(raw) <= limit:
@@ -38,6 +45,7 @@ def goal_report_lines(goal: Goal, *, phase: bool = False) -> List[str]:
         f"验收理由：{reason}",
         f"累计运行轮次：{total_turns}（当前额度轮次 {goal.turns}/{goal.max_turns}）",
         f"累计 token：{goal.tokens_used}",
+        f"累计运行耗时：{format_elapsed(goal.elapsed_ms)}",
     ]
     if goal.acceptance:
         status_text = {"pending": "待验证", "verified": "已验证", "needs_reverify": "需复验"}
@@ -45,7 +53,8 @@ def goal_report_lines(goal: Goal, *, phase: bool = False) -> List[str]:
         for index, item in enumerate(goal.acceptance, 1):
             status = status_text.get(str(item.get("status") or "pending"), "待验证")
             evidence = str(item.get("evidence") or "").strip()
-            suffix = f"（证据：{evidence}）" if evidence else ""
+            label = "过期证据" if item.get("status") == "needs_reverify" else "证据"
+            suffix = f"（{label}：{evidence}）" if evidence else ""
             lines.append(f"{index}. {item.get('text', '')}：{status}{suffix}")
     evidence = _excerpt(goal.evidence)
     if evidence:

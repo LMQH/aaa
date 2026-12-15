@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -35,6 +35,9 @@ PAUSE_LIMIT = "limit"
 
 GOAL_MODE_ID = "goal"
 
+# 同一实例内，工作线程的末次核对与写回不能被 UI 的暂停/停止/解除拆开。
+control_lock = work_mode_store.control_lock
+
 
 @dataclass(frozen=True)
 class Goal:
@@ -45,6 +48,7 @@ class Goal:
     max_turns: int
     status: str = STATUS_ACTIVE
     tokens_used: int = 0
+    elapsed_ms: int = 0
     turns: int = 0
     turns_total: int = 0
     failures: int = 0
@@ -56,7 +60,7 @@ class Goal:
     evidence: str = ""
     acceptance: Tuple[dict, ...] = ()
     resume_run_id: str = ""
-    created_at: float = 0.0
+    created_at: float = field(default_factory=time.time)
     updated_at: float = 0.0
 
     def __post_init__(self) -> None:
@@ -103,7 +107,7 @@ def _encode(goal: Goal, session_id: str):
         mode_id=GOAL_MODE_ID,
         status=goal.status,
         data=data,
-        elapsed_ms=0,
+        elapsed_ms=goal.elapsed_ms,
         run_authorized=goal.status == STATUS_ACTIVE,
         blockers=(),
         pause_reason=goal.pause_kind,
@@ -121,6 +125,7 @@ def _decode(state) -> Goal:
         max_turns=int(data.get("max_turns") or 1),
         status=state.status,
         tokens_used=int(data.get("tokens_used") or 0),
+        elapsed_ms=state.elapsed_ms,
         turns=int(data.get("turns") or 0),
         turns_total=int(data.get("turns_total", data.get("turns", 0)) or 0),
         failures=int(data.get("failures") or 0),
@@ -146,25 +151,24 @@ def load(session_id: str, db_file: Path = DB_FILE) -> Optional[Goal]:
 
 
 def save(session_id: str, goal: Goal, db_file: Path = DB_FILE) -> None:
-    now = time.time()
-    if not goal.created_at:
-        goal = replace(goal, created_at=now)
-    goal = replace(goal, updated_at=now)
-    work_mode_store.save(_encode(goal, session_id), db_file)
+    with control_lock:
+        work_mode_store.save(_encode(goal, session_id), db_file)
 
 
 def delete(session_id: str, db_file: Path = DB_FILE) -> None:
-    work_mode_store.delete(session_id, GOAL_MODE_ID, db_file)
+    with control_lock:
+        work_mode_store.delete(session_id, GOAL_MODE_ID, db_file)
 
 
 def pause(session_id: str, kind: str, db_file: Path = DB_FILE) -> Optional[Goal]:
     """把进行中的目标置为暂停并落库；未找到或本就非 active 返回 None。"""
-    goal = load(session_id, db_file)
-    if goal is None or goal.status != STATUS_ACTIVE:
-        return None
-    paused = replace(goal, status=STATUS_PAUSED, pause_kind=kind)
-    save(session_id, paused, db_file)
-    return paused
+    with control_lock:
+        goal = load(session_id, db_file)
+        if goal is None or goal.status != STATUS_ACTIVE:
+            return None
+        paused = replace(goal, status=STATUS_PAUSED, pause_kind=kind)
+        save(session_id, paused, db_file)
+        return paused
 
 
 def copy(source_session: str, target_session: str, db_file: Path = DB_FILE) -> Optional[Goal]:

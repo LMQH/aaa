@@ -75,11 +75,17 @@ class WorkModeContext:
     transcript: str = ""
     state: Dict = field(default_factory=dict)
     tool_log: Tuple[Dict, ...] = ()
+    assistant_text: str = ""
+    blockers: Tuple[str, ...] = ()
+    max_turns: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class WorkModeDecision:
-    """模式回合/用户输入后的动作请求；最终执行与底线校验由宿主控制器负责。"""
+    """仅 on_user_message 返回 continue 可更新待决阻塞，blockers 列出仍未解除项。
+
+    宿主保留契约、配置指纹、轮次和阻塞控制字段；state_patch 不能改写。
+    """
 
     action: str
     reason: str = ""
@@ -107,6 +113,15 @@ class WorkModeRuntime:
     render_status: Optional[Callable[[WorkModeContext], List[str]]] = None
     judge_prompt: str = ""
     continuation_prompt: str = ""
+    max_turns: Optional[int] = None
+    require_contract: bool = False
+    contract_fields: str = ""
+    completion_marker: str = ""
+    no_progress_turns: int = 0
+
+    def __post_init__(self) -> None:
+        if self.max_turns is not None and (type(self.max_turns) is not int or self.max_turns <= 0):
+            raise ValueError("max_turns 必须为正整数")
 
 
 @dataclass(frozen=True)
@@ -114,7 +129,7 @@ class WorkModeSpec:
     """工作模式声明：内置、声明式文件与编程式扩展汇聚成同一份注册表条目。
 
     `instructions` 为提示词正文；callable 形式在渲染时收到 `RenderInfo`。
-    `runtime` 为可选的编程式生命周期协议；声明式模式不使用。
+    `runtime` 为可选的生命周期协议；声明式运行配置由宿主转换为同一协议。
     `source` 取 builtin / user / project / extension；`path` 仅文件来源有值。
     """
 

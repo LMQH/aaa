@@ -1,4 +1,4 @@
-"""`/model` 命令族：主对话持久切换、第 2 层清单表（list）、第 3 层角色（roles）与能力字典（info/refresh）。"""
+"""`/model` 命令族：主对话持久切换、第 2 层清单表（list）、第 3 层模型类型（types）与能力字典（info/refresh）。"""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def _format_table_summary(state: AppState, name: str, gov: ModelGovernance) -> s
 def _print_apply_feedback(result: dict) -> None:
     if result.get("reverted_deep"):
         names = "、".join(result["reverted_deep"])
-        print(f"{GLYPH['dot']} deep 表已清空，角色 {names} 已自动退回 default 表。")
+        print(f"{GLYPH['dot']} deep 表已清空，模型类型 {names} 已自动退回 default 表。")
     if result.get("rebuilt"):
         target = result["main_target"]
         think = f"（{target.primary.thinking}）" if target.primary.thinking != THINKING_DEFAULT else ""
@@ -302,7 +302,7 @@ def _format_role_binding(state: AppState, role_id: str, gov: ModelGovernance) ->
 
 def _show_roles(state: AppState) -> None:
     gov = state.settings.governance()
-    print("模型角色绑定（第 3 层）")
+    print("模型类型绑定（第 3 层）")
     for heading, specs in roles_by_group():
         print(f"\n  [{heading}]")
         for spec in specs:
@@ -325,7 +325,7 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
 
     picked = _menu(
         state,
-        f"角色绑定：{spec.id}（{spec.label} · {spec.kind}）",
+        f"模型类型绑定：{spec.id}（{spec.label} · {spec.kind}）",
         items,
     )
     if picked in (picker.BACK, picker.ABORT):
@@ -365,7 +365,7 @@ def _model_types_command(state: AppState, arg: str, interactive: bool = False) -
         _edit_single_role(state, arg)
         return False
     if arg:
-        print("用法：/model types [show | chat | subagent | memory | tiny | knowledge_embed | memory_embed]")
+        print(f"用法：/model types [show | {' | '.join(ROLE_BY_ID)}]")
         return False
     while True:
         gov = state.settings.governance()
@@ -376,7 +376,7 @@ def _model_types_command(state: AppState, arg: str, interactive: bool = False) -
                 items.append(
                     picker.Item(spec.id, f"{spec.id:<16} {spec.label:<10} {_format_role_binding(state, spec.id, gov)}")
                 )
-        picked = _menu(state, "模型角色绑定（第 3 层）", items)
+        picked = _menu(state, "模型类型绑定（第 3 层）", items)
         if picked in (picker.BACK, picker.ABORT):
             return interactive
         _edit_single_role(state, str(picked))
@@ -392,7 +392,7 @@ def _switch_main_interactive(state: AppState) -> None:
                                      description=_score_suffix(state, ref.provider, ref.model_id)))
     items.append(picker.Item(None, "模型治理（进阶）", header=True))
     items.append(picker.Item(_PICK_MANAGE_LIST, "管理模型候选档位与清单表（/model list）"))
-    items.append(picker.Item(_PICK_MANAGE_ROLES, "管理角色绑定（/model types）"))
+    items.append(picker.Item(_PICK_MANAGE_ROLES, "管理模型类型绑定（/model types）"))
 
     default_key = state.model_ref.display if state.model_ref in scope else None
 
@@ -444,7 +444,7 @@ def _model_command(state: AppState, argument: str) -> None:
     if head == "list":
         _model_list_command(state, tail)
         return
-    if head == "roles":
+    if head == "types":
         _model_types_command(state, tail)
         return
     if head == "info":

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -19,6 +20,8 @@ from ..config.paths import DB_FILE
 
 TIMEOUT_SECONDS = 5
 DEFAULT_AGENT_ID = "main"
+# 工作线程的末次核对与写回必须和 UI 的暂停/停止/解除互斥。
+control_lock = threading.RLock()
 
 STATUS_ACTIVE = "active"
 STATUS_PAUSED = "paused"
@@ -141,6 +144,15 @@ def _select_columns() -> str:
     )
 
 
+def _locked(fn):
+    def wrapper(*args, **kwargs):
+        with control_lock:
+            return fn(*args, **kwargs)
+
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
+
 def load(
     session_id: str,
     mode_id: str,
@@ -165,6 +177,7 @@ def load(
     return _row_to_state(row) if row else None
 
 
+@_locked
 def save(state: WorkModeState, db_file: Path = DB_FILE) -> WorkModeState:
     """写入或替换一条模式状态；返回补齐时间戳后的新对象。"""
     now = time.time()
@@ -224,6 +237,7 @@ def list_for_session(
     return [_row_to_state(row) for row in rows]
 
 
+@_locked
 def delete(
     session_id: str,
     mode_id: str,
@@ -318,6 +332,7 @@ def clear_current(
         conn.close()
 
 
+@_locked
 def pause(state: WorkModeState, reason: str = "user", db_file: Path = DB_FILE) -> Optional[WorkModeState]:
     """暂停 active 状态：撤销运行授权并落库；非 active 返回 None。"""
     if state.status != STATUS_ACTIVE:
@@ -345,6 +360,7 @@ def set_blockers(state: WorkModeState, blockers: Iterable[str]) -> WorkModeState
     return replace(state, blockers=tuple(str(item) for item in blockers if str(item).strip()))
 
 
+@_locked
 def resume(
     state: WorkModeState,
     db_file: Path = DB_FILE,
@@ -371,6 +387,7 @@ def resume(
     return save(candidate, db_file)
 
 
+@_locked
 def stop(state: WorkModeState, reason: str = "", db_file: Path = DB_FILE) -> Optional[WorkModeState]:
     """正式终止：保留记录与统计，撤销运行授权，不能直接恢复。"""
     if state.status == STATUS_STOPPED:
@@ -382,6 +399,7 @@ def stop(state: WorkModeState, reason: str = "", db_file: Path = DB_FILE) -> Opt
     return save(stopped, db_file)
 
 
+@_locked
 def clear(state: WorkModeState, db_file: Path = DB_FILE) -> None:
     delete(state.session_id, state.mode_id, db_file, agent_id=state.agent_id)
 

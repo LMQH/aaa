@@ -335,6 +335,10 @@ class SlashCommandUxTest(unittest.TestCase):
             got = {item.text for item in completer.get_completions(Document(prefix), None)}
             self.assertEqual(got, expected, prefix)
 
+        model_args = {item.text for item in completer.get_completions(Document("/model "), None)}
+        self.assertIn("types", model_args)
+        self.assertNotIn("roles", model_args)
+
         # /config 三级渐进：start 主键 → 分组 → 组内键名；未带「.」不倾泻键名。
         self.assertIn("start", {i.text for i in completer.get_completions(Document("/config s"), None)})
         self.assertEqual(

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from contextlib import closing, redirect_stdout
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -56,8 +57,10 @@ from ..context.params import compact_threshold
 from ..memory import MemoryEngineError, MemoryHost
 from ..model.catalog import Ambiguous, Resolved, max_images_of, vision_of
 from ..runtime.logging_setup import setup_logging, strip_agno_terminal_handlers
+from ..sessions import goals as goal_store
+from ..sessions import work_modes as mode_store
 from ..sessions.fork import fork_before, user_turns
-from ..sessions.goals import STATUS_ACTIVE, STATUS_PAUSED
+from ..sessions.goals import PAUSE_NEEDS_USER, STATUS_ACTIVE, STATUS_PAUSED
 from ..sessions.query import (
     ensure_session_name,
     find_session,
@@ -94,7 +97,9 @@ from .goal import (
     advance_session_goal,
     build_clarification_prompt,
     build_continue_prompt,
+    format_elapsed,
     goal_kickoff_message,
+    invalidated_acceptance,
 )
 from .goal_contract import contract_card_lines
 from .key_input import (
@@ -136,7 +141,11 @@ from .ui import (
 )
 from .update import run_update
 from .usage_stats import note_used
-from .work_mode_runtime import advance_work_mode_runtime
+from .work_mode_runtime import (
+    advance_work_mode_runtime,
+    notify_work_mode_switch,
+    prepare_work_mode_turn,
+)
 
 # 退出码：0 成功，1 运行失败/会话不存在，2 用法/配置问题，130 被中断。
 logger = logging.getLogger(__name__)
@@ -1284,6 +1293,12 @@ def _run_application(
                     except Exception as exc:
                         logger.exception("pausing goal on cancel failed")
                         print(f"{GLYPH['fail']} 暂停目标失败：{exc}")
+                elif (spec := state.work_mode_spec(state.work_mode)) and spec.runtime:
+                    try:
+                        work_command(state, "pause")
+                    except Exception as exc:
+                        logger.exception("pausing work mode failed")
+                        print(f"{GLYPH['fail']} 暂停工作模式失败：{exc}")
                 controller.cancel()
 
 
@@ -1568,19 +1583,19 @@ def _run_application(
         )
 
         def work_mode_badge() -> FormattedText:
-            """角标行：非 default 工作模式角标；目标进行中或暂停时另显示 GOAL 与轮次进度。"""
-            parts = []
             spec = state.work_mode_spec(state.work_mode)
-            if spec is not None and state.work_mode != "default" and spec.badge:
+            parts = []
+            if (spec is not None and spec.badge and state.work_mode not in ("default", "goal")):
                 parts.append(("class:picker.selected", f" {GLYPH['title']} {spec.badge}"))
             goal = state.goal
             if goal is not None and goal.status in (STATUS_ACTIVE, STATUS_PAUSED):
-                if parts:
-                    parts.append(("", "  "))
-                label = "GOAL"
-                if goal.status == STATUS_PAUSED:
-                    label += " 暂停"
-                label += f" · 轮次 {goal.turns}/{goal.max_turns}"
+                running = goal.status == STATUS_ACTIVE and not state.goal_clarifying
+                elapsed = goal.elapsed_ms
+                if running and controller and controller.busy and controller.work_started_at is not None:
+                    now = controller.approval_started_at or time.monotonic()
+                    elapsed += int((now - controller.work_started_at) * 1000)
+                label = "GOAL " + ("运行" if running else "暂停")
+                label += f" · 轮次 {goal.turns}/{goal.max_turns} · {format_elapsed(elapsed)}"
                 parts.append(("class:picker.selected", f" {GLYPH['title']} {label}"))
             return FormattedText(parts)
 
@@ -1671,8 +1686,19 @@ def _run_application(
             except Exception:
                 logger.exception("loading session todos failed")
             goal_info = summary.get("goal")
+            cancelled = controller.handle["cancel_requested"]
             if isinstance(goal_info, dict):
                 goal = goal_info.get("goal")
+                if cancelled and goal and state.goal and state.goal.status == STATUS_PAUSED:
+                    # Esc 可发生在工作线程落库与 UI 消费结果之间。
+                    if goal.status != STATUS_PAUSED or goal.pause_kind != state.goal.pause_kind:
+                        goal = replace(
+                            state.goal, tokens_used=goal.tokens_used, turns=goal.turns,
+                            turns_total=goal.turns_total, elapsed_ms=goal.elapsed_ms,
+                            acceptance=invalidated_acceptance(state.goal, summary),
+                        )
+                        goal_store.save(state.session_id, goal)
+                    goal_info = {}
                 if goal is not None:
                     try:
                         state.apply_goal(goal)
@@ -1684,7 +1710,7 @@ def _run_application(
                     print(f"{GLYPH['dot']} {notice}")
                 next_prompt = goal_info.get("next")
                 if next_prompt and controller is not None:
-                    controller.goal_next = next_prompt
+                    controller.goal_next = (state.session_id, "goal", next_prompt)
                     delay = goal_info.get("delay")
                     if delay:
                         controller.goal_delay_seconds = float(delay)
@@ -1694,17 +1720,31 @@ def _run_application(
                     print(sanitize(line))
                 print(f"{GLYPH['dot']} 契约草案已生成，输入 /goal 打开批准面板。")
             mode_info = summary.get("work_mode_runtime")
-            if isinstance(mode_info, dict):
+            if isinstance(mode_info, dict) and not cancelled:
                 notice = mode_info.get("notice")
                 if notice:
-                    print(f"{GLYPH['dot']} {notice}")
+                    print(f"{GLYPH['dot']} {sanitize(notice)}")
                 next_prompt = mode_info.get("next")
-                if next_prompt and controller is not None:
-                    controller.goal_next = next_prompt
+                if next_prompt:
+                    controller.goal_next = (state.session_id, state.work_mode, next_prompt)
 
         def start_turn(text: str, images: Optional[List] = None, *, background_results=None,
                        auto_goal: bool = False) -> None:
             background_wake = background_results is not None
+            user_text = "" if (background_wake or auto_goal) else text
+            prepared = prepare_work_mode_turn(state, state.session_id, user_text)
+            if prepared is not None:
+                item = prepared["state"]
+                if prepared.get("notice"):
+                    print(f"{GLYPH['dot']} {sanitize(prepared['notice'])}")
+                if item.status != STATUS_ACTIVE or not item.run_authorized or item.blockers:
+                    if item.data.get("_pending_contract"):
+                        print(f"{GLYPH['dot']} 输入 /work 审阅契约，批准后才会开始。")
+                    elif not prepared.get("notice"):
+                        print(f"{GLYPH['dot']} 模式任务未运行，请用 /work 管理。")
+                    return
+                if prepared.get("next"):
+                    text = f"{text}\n\n{prepared['next']}"
             if not background_wake:
                 background_results = controller.background_on_input()
             # needs_user 暂停后的用户回复先走普通对话；回合结束后由 judge 判断阻塞是否解除，
@@ -1714,7 +1754,12 @@ def _run_application(
                 vision=vision_of(state.catalog, state.provider, state.model_id),
                 limit=max_images_of(state.catalog, state.provider, state.model_id, state.settings),
             )
-            goal_was_active = bool(state.goal is not None and state.goal.status == STATUS_ACTIVE)
+            goal_turn = state.work_mode == "goal" and not state.goal_clarifying and state.goal is not None
+            goal_was_active = goal_turn and state.goal.status == STATUS_ACTIVE
+            goal_reply_turn = bool(
+                goal_turn and not auto_goal and not background_wake and user_text
+                and state.goal.status == STATUS_PAUSED and state.goal.pause_kind == PAUSE_NEEDS_USER
+            )
             agent, session_id = state.runnable, state.session_id
             user_id = _user_id(state)
             judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
@@ -1727,7 +1772,7 @@ def _run_application(
                 remember_session(str(Path.cwd()), session_id)
                 resume_run_id = (
                     getattr(state.goal, "resume_run_id", "")
-                    if auto_goal and state.goal is not None else ""
+                    if auto_goal and goal_was_active else ""
                 )
                 summary = stream_run(
                     agent, text, session_id, state.approved, emitter=emitter,
@@ -1741,8 +1786,7 @@ def _run_application(
                     sandbox_policy_obj=policy_obj, on_usage=on_usage,
                     continue_run_id=resume_run_id or None,
                 )
-                user_text = "" if (background_wake or auto_goal) else text
-                if getattr(state, "goal_clarifying", False) and not summary.get("error") \
+                if state.work_mode == "goal" and state.goal_clarifying and not summary.get("error") \
                         and not summary.get("cancelled") and not summary.get("interrupted"):
                     contract = state.receive_goal_clarification(str(summary.get("content") or ""))
                     if contract is not None:
@@ -1750,14 +1794,19 @@ def _run_application(
                 try:
                     goal_info = advance_session_goal(
                         state, session_id, summary, user_text, was_active=goal_was_active,
-                    )
+                        started_at=(
+                            controller.work_started_at if goal_was_active or goal_reply_turn else None
+                        ),
+                    ) if goal_turn else None
                 except Exception as exc:
                     logger.exception("advancing goal failed")
                     goal_info = {"notice": f"目标状态处理失败：{exc}"}
                 if goal_info is not None:
                     summary["goal"] = goal_info
                 try:
-                    mode_info = advance_work_mode_runtime(state, session_id, summary, user_text)
+                    mode_info = advance_work_mode_runtime(
+                        state, session_id, summary, user_text,
+                    ) if prepared is not None and not handle["cancel_requested"] else None
                 except Exception as exc:
                     logger.exception("advancing work mode runtime failed")
                     mode_info = {"notice": f"工作模式运行处理失败：{exc}", "next": None}
@@ -2032,8 +2081,9 @@ def _run_application(
             if name == "work":
                 action = work_command(state, text[len("/work"):].strip())
                 session.completer = state.completer
-                if action == "resume" and state.goal is not None:
-                    start_turn(build_continue_prompt(state.goal), auto_goal=True)
+                if action:
+                    prompt = build_continue_prompt(state.goal) if state.work_mode == "goal" else action
+                    start_turn(prompt, auto_goal=True)
                 return
             handled = run_report(text) if is_report(text) else handle_command(state, text)
             if handled:
@@ -2089,6 +2139,13 @@ def _run_application(
                 fork_command(text)
                 return
             if text == "/redo" or text == "/edit" or text.startswith("/edit "):
+                spec = state.work_mode_spec(state.work_mode)
+                if (spec is not None and spec.runtime) or state.goal_clarifying or (
+                    state.work_mode == "goal" and state.goal is not None
+                    and state.goal.status in (STATUS_ACTIVE, STATUS_PAUSED)
+                ):
+                    print(f"{GLYPH['dot']} 当前工作模式任务进行中，不能用 /redo 或 /edit；请先处理 /work 或切换模式。")
+                    return
                 new_text = text[len("/edit"):].strip() if text != "/redo" else None
                 if text != "/redo" and not new_text:
                     print(f"用法：{GLYPH['prompt']} /edit <新的消息>")
@@ -2290,17 +2347,25 @@ def _run_application(
 
         controller.plan_review = plan_from_summary
 
-        def start_goal_turn(text: str) -> None:
-            """目标判定未达成且可继续时，空闲后自动续跑下一轮。"""
-            if controller is None or controller.shutdown or controller.busy:
+        def start_work_turn(request: tuple[str, str, str]) -> None:
+            """只续跑产出本次请求的会话和模式，不挪用其他任务的授权。"""
+            session_id, mode_id, text = request
+            if (controller.shutdown or controller.busy or session_id != state.session_id
+                    or mode_id != state.work_mode):
                 return
-            goal = state.goal
-            if goal is None or goal.status != STATUS_ACTIVE or state.work_mode == "plan":
-                return
-            print(f"{GLYPH['dot']} 自动续跑（第 {goal.turns + 1} 轮）…")
+            if mode_id == "goal":
+                goal = state.goal
+                if goal is None or goal.status != STATUS_ACTIVE or state.goal_clarifying:
+                    return
+                print(f"{GLYPH['dot']} 自动续跑（第 {goal.turns + 1} 轮）…")
+            else:
+                item = mode_store.load(session_id, mode_id)
+                if not item or item.status != STATUS_ACTIVE or not item.run_authorized or item.blockers:
+                    return
+                print(f"{GLYPH['dot']} 自动续跑（{mode_id}）…")
             start_turn(text, auto_goal=True)
 
-        controller.goal_start = start_goal_turn
+        controller.goal_start = start_work_turn
         background = state.background_delegation
         if background is not None:
             background.attach(
@@ -2380,6 +2445,7 @@ def _run_application(
                 await background.close()
             if controller.busy:
                 await controller.done.wait()
+            notify_work_mode_switch(state, state.work_mode, "default", state.session_id)
             git_task.cancel()
             renderer.close()
 

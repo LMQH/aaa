@@ -72,6 +72,7 @@ from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
 from ..sandbox import Sandbox, default_sandbox
 from ..sessions import goals as goal_store
+from ..sessions import work_modes as mode_store
 from ..sessions.goals import (
     PAUSE_LIMIT,
     PAUSE_PLAN,
@@ -87,6 +88,7 @@ from .completer import SlashCompleter
 from .errors import display_message, identify_exc
 from .goal_contract import GoalContract, acceptance_items, parse_goal_contract
 from .render import sanitize
+from .work_mode_runtime import notify_work_mode_switch
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
 
@@ -522,14 +524,19 @@ class AppState:
         if session_id == self.session_id:
             return
         previous_session = self.session_id
+        previous_mode = self.work_mode
         previous_goal = self.goal
         previous_injection = self.active_goal_sections()
         approved_before, context_before = set(self.approved), self.context_tokens
+        copied_modes = False
         if self.interactive:
             if previous_goal is not None and previous_goal.status == STATUS_ACTIVE:
                 goal_store.pause(previous_session, PAUSE_RESTORE, DB_FILE)
-            if keep_work_mode and previous_goal is not None:
-                goal_store.copy(previous_session, session_id, DB_FILE)
+            if keep_work_mode:
+                mode_store.copy_session(previous_session, session_id, DB_FILE)
+                copied_modes = True
+                if previous_goal is not None:
+                    goal_store.copy(previous_session, session_id, DB_FILE)
         self.session_id = session_id
         self.approved.clear()
         self.context_tokens = None
@@ -544,11 +551,17 @@ class AppState:
                 loaded = goal_store.pause(session_id, PAUSE_RESTORE, DB_FILE)
         self.goal = loaded
         try:
-            if not keep_work_mode and self.work_mode != "default":
-                self.set_work_mode("default")
-            elif self.active_goal_sections() != previous_injection:
+            # 会话切换不能在目标会话上调用源模式的 on_switch。
+            if not keep_work_mode:
+                self.work_mode = "default"
+            if self.work_mode != previous_mode or self.active_goal_sections() != previous_injection:
                 self.rebuild_runnable()
         except Exception:
+            self.work_mode = previous_mode
+            if copied_modes:
+                for item in mode_store.list_for_session(session_id, DB_FILE):
+                    if item.mode_id != "goal":
+                        mode_store.delete(session_id, item.mode_id, DB_FILE)
             if previous_goal is not None:
                 goal_store.save(previous_session, previous_goal, DB_FILE)
             if target_before is not None:
@@ -560,6 +573,12 @@ class AppState:
             self.approved.update(approved_before)
             self.context_tokens = context_before
             raise
+        if self.interactive:
+            notify_work_mode_switch(self, previous_mode, "default", previous_session, db_file=DB_FILE)
+            for item in mode_store.list_for_session(session_id, DB_FILE):
+                if item.mode_id != "goal" and (item.status == STATUS_ACTIVE or item.run_authorized):
+                    mode_store.save(replace(item, status=STATUS_PAUSED, run_authorized=False,
+                                            pause_reason=PAUSE_RESTORE), DB_FILE)
         self.shell_outputs.clear()
         if self.background_delegation is not None:
             self.background_delegation.cancel_owner(
@@ -587,7 +606,7 @@ class AppState:
         return str(instructions).strip()
 
     def set_work_mode(self, mode_id: str) -> None:
-        """切换工作模式：重建执行体同步提示词；进入 plan 暂停目标自动续跑，离开恢复。
+        """切换工作模式：重建执行体并暂停离开的任务，切回不恢复运行授权。
 
         幂等跳过同值；构造失败时回滚工作模式与目标状态并把错误抛给调用方。
         """
@@ -609,12 +628,7 @@ class AppState:
             if self.goal is not goal:
                 goal_store.save(self.session_id, self.goal, DB_FILE)
             self.rebuild_runnable()
-            try:
-                from .work_mode_runtime import notify_work_mode_switch
-
-                notify_work_mode_switch(self, previous, mode_id, self.session_id)
-            except Exception:
-                logging.getLogger(__name__).warning("工作模式切换回调失败", exc_info=True)
+            notify_work_mode_switch(self, previous, mode_id, self.session_id, db_file=DB_FILE)
         except Exception:
             if previous_goal is not None and self.goal is not previous_goal:
                 goal_store.save(self.session_id, previous_goal, DB_FILE)
@@ -771,10 +785,11 @@ class AppState:
             raise ValueError("只有已暂停的目标可以继续；请重新设定目标")
         if self.work_mode == "plan":
             raise ValueError("当前处于 plan 模式，离开后目标保持暂停；如需现在继续请先切回 default 并显式继续")
-        if goal.pause_kind == PAUSE_LIMIT:
+        if self.goal_clarifying:
+            raise ValueError("请先批准或取消当前目标草案")
+        if goal.pause_kind == PAUSE_LIMIT or goal.turns >= goal.max_turns:
             goal = replace(goal, turns=0, turns_total=max(goal.turns_total, goal.turns))
-        elif goal.turns >= goal.max_turns:
-            raise ValueError("轮次已用完；请显式处理轮次上限后继续")
+        self.set_work_mode("goal")
         resumed = replace(
             goal, status=STATUS_ACTIVE, pause_kind="", stop_reason="", idle_turns=0,
         )
@@ -1151,7 +1166,7 @@ class AppState:
         persist: bool = True,
         thinking: str = THINKING_DEFAULT,
     ) -> ResolvedTarget:
-        """将主对话切换到具体 chat 模型：先校验与试构，通过后再持久化更新 main 角色。"""
+        """将主对话切换到具体 chat 模型：先校验与试构，通过后再持久化更新 chat 类型绑定。"""
         target = resolve_direct(
             TableEntry(provider, model_id, thinking),
             MODEL_KIND_CHAT,
