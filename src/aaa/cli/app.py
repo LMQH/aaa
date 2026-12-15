@@ -1686,6 +1686,9 @@ def _run_application(
                 next_prompt = goal_info.get("next")
                 if next_prompt and controller is not None:
                     controller.goal_next = next_prompt
+                    delay = goal_info.get("delay")
+                    if delay:
+                        controller.goal_delay_seconds = float(delay)
             contract = summary.get("goal_contract")
             if contract is not None:
                 for line in contract_card_lines(contract):

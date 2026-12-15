@@ -197,6 +197,8 @@ KEYS: Tuple[Key, ...] = (
         minimum=1, maximum=50, apply=APPLY_IMMEDIATE),
     Key("goal.failure_retries", 3, "int", "运行瞬时可重试故障的最大自动重试次数",
         minimum=0, maximum=10, apply=APPLY_IMMEDIATE),
+    Key("goal.retry_backoff_seconds", 2.0, "float", "瞬时失败自动重试的基础退避秒数",
+        minimum=0.0, maximum=60.0, apply=APPLY_IMMEDIATE),
     Key("goal.judge_retries", 1, "int", "判定器失败/不可解析后的重试次数",
         minimum=0, maximum=5, apply=APPLY_IMMEDIATE),
     Key("goal.judge_evidence_chars", 32_000, "int", "判定器滚动过程证据字数上限",

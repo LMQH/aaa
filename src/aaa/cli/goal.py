@@ -402,6 +402,7 @@ class GoalOutcome:
     changed: bool = False
     notice: Optional[str] = None
     next_prompt: Optional[str] = None
+    retry_delay: float = 0.0
 
 
 _TRANSIENT_FAILURE_HINTS = (
@@ -473,10 +474,12 @@ def advance_goal(
             limit = exhausted(retrying)
             if limit is not None:
                 return limit
+            base_delay = max(0.0, float(settings.get("goal.retry_backoff_seconds")))
             return GoalOutcome(
                 retrying, True,
-                f"本轮{failure_text}，自动重试 {failures}/{retries}。",
+                f"本轮{failure_text}，{base_delay * failures:.1f} 秒后自动重试 {failures}/{retries}。",
                 "上一轮遇到瞬时故障未完成，请重试并继续推进目标。",
+                retry_delay=base_delay * failures,
             )
         if transient and had_side_effects:
             reason = f"{failure_text}（已执行工具，禁止盲目重放）"
@@ -615,4 +618,5 @@ def advance_session_goal(
         "goal": outcome.goal,
         "notice": outcome.notice or ("已按你的回复继续目标" if blocker_cleared else None),
         "next": outcome.next_prompt,
+        "delay": outcome.retry_delay,
     }

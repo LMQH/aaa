@@ -292,6 +292,7 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertEqual(retry.goal.status, STATUS_ACTIVE)
         self.assertEqual(retry.goal.failures, 1)
         self.assertIsNotNone(retry.next_prompt)
+        self.assertGreater(retry.retry_delay, 0)
         second_retry = self._advance(retry.goal, transient, judge)
         third_retry = self._advance(second_retry.goal, transient, judge)
         self.assertEqual(third_retry.goal.status, STATUS_ACTIVE)

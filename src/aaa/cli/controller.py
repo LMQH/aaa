@@ -107,6 +107,7 @@ class Controller:
         # 由 goal_start 发起自动轮。任何新轮开始都会清掉上一条待续跑指令。
         self.goal_next = None
         self.goal_start = None
+        self.goal_delay_seconds = 0.0
 
     def elapsed_seconds(self) -> int:
         """本轮已耗时的整数秒；空闲为 0。"""
@@ -275,8 +276,20 @@ class Controller:
         if (not self.shutdown and not self.busy and self.goal_next is not None
                 and not self.queue):
             next_text, self.goal_next = self.goal_next, None
+            delay = max(0.0, float(self.goal_delay_seconds))
+            self.goal_delay_seconds = 0.0
             if self.goal_start is not None:
-                self.goal_start(next_text)
+                if delay > 0:
+                    self.loop.call_later(delay, self._start_delayed_goal, next_text, self.token)
+                else:
+                    self.goal_start(next_text)
+
+    def _start_delayed_goal(self, text: str, token: int) -> None:
+        """延迟重试到期时仅在此前没有新轮/排队/关闭时启动，避免覆盖用户操作。"""
+        if self.shutdown or self.busy or self.queue or self.token != token:
+            return
+        if self.goal_start is not None:
+            self.goal_start(text)
 
     def _dispatch_queue_head(self) -> bool:
         """派发队首一条排队消息；跨会话或派发失败则暂停队列。"""
