@@ -4,7 +4,7 @@ import os
 import re
 import sys
 
-_AGENT_ID = re.compile(r"^(?:main|[a-z0-9][a-z0-9_-]{0,31}|[1-9][0-9]*)$")
+_AGENT_ID = re.compile(r"^(?:[a-z0-9][a-z0-9_-]{0,31}|[1-9][0-9]*)$")
 
 
 def _early_agent(argv):

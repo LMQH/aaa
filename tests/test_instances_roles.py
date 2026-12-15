@@ -63,16 +63,22 @@ def _sample_config() -> dict:
 class _PathsPatch:
     def __init__(self, root: Path) -> None:
         self.base = root / ".aaa"
-        self.roles = self.base / "roles"
-        self.instances = self.base / "instances"
+        self.agent_root = self.base / "agent"
+        self.agents = self.agent_root / "agents"
+        self.roles = self.agent_root / "roles"
+        self.registry = self.agent_root / "agents.json"
+        self.delegations = self.agents / "amaterasu" / "data" / "delegations"
         self._patches = []
 
     def __enter__(self):
         for name, value in (
             ("BASE_HOME_DIR", self.base),
-            ("INSTANCES_DIR", self.instances),
+            ("AGENT_ROOT_DIR", self.agent_root),
+            ("AGENTS_DIR", self.agents),
             ("ROLES_DIR", self.roles),
-            ("AGENT_ID", "main"),
+            ("AGENTS_REGISTRY_FILE", self.registry),
+            ("DELEGATIONS_DIR", self.delegations),
+            ("AGENT_ID", "amaterasu"),
         ):
             p = patch.object(paths_mod, name, value)
             p.start()
@@ -85,12 +91,15 @@ class _PathsPatch:
 
 
 class InstanceManagementTest(unittest.TestCase):
-    def test_main_instance_custom_numbers_and_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+    def test_main_agent_custom_numbers_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
             infos = instances.list_instances()
-            self.assertEqual([i.id for i in infos], ["main"])
+            self.assertEqual([i.id for i in infos], ["amaterasu"])
             self.assertEqual(infos[0].display_name, "Amaterasu")
-            self.assertEqual(instances.get_instance("main").role, "default")
+            self.assertTrue(infos[0].is_main)
+            self.assertEqual(infos[0].root, env.agents / "amaterasu")
+            self.assertEqual(instances.get_instance("amaterasu").role, "default")
+            self.assertTrue(env.registry.is_file())
 
             first = instances.create_instance(None, "助手一")
             self.assertEqual(first.id, "1")
@@ -107,17 +116,31 @@ class InstanceManagementTest(unittest.TestCase):
             with self.assertRaises(instances.InstanceError):
                 instances.create_instance("coder", "重复")
             with self.assertRaises(instances.InstanceError):
+                instances.create_instance("main", "非法")
+            with self.assertRaises(instances.InstanceError):
                 instances.create_instance("", "   ")
 
             updated = instances.update_instance("coder", display_name="编码助手", role="qa")
             self.assertEqual((updated.display_name, updated.role), ("编码助手", "qa"))
-            self.assertEqual(instances.list_instances()[1].id, "1")
+            self.assertEqual([i.id for i in instances.list_instances()],
+                             ["amaterasu", "1", "2", "coder"])
 
             instances.delete_instance("2")
             third = instances.create_instance(None, "助手三")
             self.assertEqual(third.id, "3")  # 删除后不复用编号
             with self.assertRaises(instances.InstanceError):
-                instances.delete_instance("main")
+                instances.delete_instance("amaterasu")
+            switched = instances.set_default_agent("coder")
+            self.assertTrue(switched.is_main)
+            self.assertFalse(instances.get_instance("amaterasu").is_main)
+            with self.assertRaises(instances.InstanceError):
+                instances.delete_instance("coder")
+            with patch.object(paths_mod, "AGENT_ID", "coder"):
+                instances.delete_instance("amaterasu")
+            self.assertEqual(instances.list_instances()[0].id, "coder")
+            self.assertNotIn("amaterasu", [i.id for i in instances.list_instances()])
+            with self.assertRaises(instances.InstanceError):
+                instances.get_instance("main")
 
     def test_single_instance_lock(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
@@ -136,16 +159,17 @@ class InstanceManagementTest(unittest.TestCase):
     def test_paths_root_selected_by_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / ".aaa"
-            env = {"AAA_BASE_HOME": str(root), "AAA_AGENT": "7"}
             import subprocess
             import sys
-            out = subprocess.run(
-                [sys.executable, "-c", "from aaa.config import paths; print(paths.HOME_DIR)"],
-                cwd=Path(__file__).resolve().parents[1],
-                env={**__import__("os").environ, **env, "PYTHONPATH": "src"},
-                capture_output=True, text=True, check=True,
-            )
-            self.assertEqual(Path(out.stdout.strip()), root / "instances" / "7")
+            for agent_env, expected_id in (({"AAA_AGENT": "7"}, "7"), ({}, "amaterasu")):
+                env = {"AAA_BASE_HOME": str(root), **agent_env}
+                out = subprocess.run(
+                    [sys.executable, "-c", "from aaa.config import paths; print(paths.HOME_DIR)"],
+                    cwd=Path(__file__).resolve().parents[1],
+                    env={**__import__("os").environ, **env, "PYTHONPATH": "src"},
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(Path(out.stdout.strip()), root / "agent" / "agents" / expected_id)
 
 
 class RolesLibraryTest(unittest.TestCase):
@@ -372,13 +396,14 @@ class RoleRuntimeTest(unittest.TestCase):
             self.assertIn("qa", out.getvalue())
             self.assertIn("default", out.getvalue())
 
-            state = SimpleNamespace(instance_id="main", settings=config_settings.Settings())
+            state = SimpleNamespace(instance_id="amaterasu", settings=config_settings.Settings())
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 agents_cmd._agents_command(state, "list")
             line = out.getvalue()
-            self.assertIn("Amaterasu[main]", line)
-            self.assertIn("主实例BOT", line)
+            self.assertIn("Amaterasu[amaterasu]", line)
+            self.assertIn("Main Agent", line)
+            self.assertIn("身份角色：default", line)
             self.assertIn("运行中", line)
 
             out = io.StringIO()
@@ -387,7 +412,7 @@ class RoleRuntimeTest(unittest.TestCase):
                     patch.object(agents_cmd, "_pick_role", return_value="default"):
                 agents_cmd._new_instance(state)
             self.assertIn("标识 [1]", out.getvalue())
-            self.assertEqual([i.id for i in instances.list_instances()], ["main", "1"])
+            self.assertEqual([i.id for i in instances.list_instances()], ["amaterasu", "1"])
 
     def test_paused_goal_role_mismatch_blocks_resume(self) -> None:
         from aaa.cli import state as state_mod
@@ -415,6 +440,223 @@ class RoleRuntimeTest(unittest.TestCase):
                 state.role_obj = old_role
                 resumed = state.resume_goal()
                 self.assertEqual(resumed.status, state_mod.STATUS_ACTIVE)
+
+
+class LegacyMigrationTest(unittest.TestCase):
+    def _make_legacy(self, root: Path) -> Path:
+        base = root / ".aaa"
+        base.mkdir()
+        (base / "secret.yaml").write_text("version: 2\ndefault: x\n", encoding="utf-8")
+        (base / "secret.yaml").chmod(0o600)
+        (base / "config.toml").write_text(
+            "[ui]\ntheme = \"ansi\"\n[memory]\ndata_root = \"" + str(base / "memory") + "\"\n[skills]\nuser_dirs = \"~/.aaa/skills, ~/.agents/skills\"\n",
+            encoding="utf-8",
+        )
+        (base / "instances" / "coder").mkdir(parents=True)
+        (base / "instances" / "coder" / "config.toml").write_text("old", encoding="utf-8")
+        (base / "roles").mkdir()
+        (base / "roles" / "qa.json").write_text("{}", encoding="utf-8")
+        (base / "memory").mkdir()
+        (base / "memory" / "old.json").write_text("{}", encoding="utf-8")
+        (base / "logs").mkdir()
+        return base
+
+    def test_migrate_moves_only_credentials_and_config_and_deletes_old_data(self) -> None:
+        from aaa.config.migration import legacy_layout_present, migrate_legacy_layout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._make_legacy(Path(tmp))
+            self.assertTrue(legacy_layout_present(base))
+            self.assertTrue(migrate_legacy_layout(base))
+            self.assertFalse(legacy_layout_present(base))
+            self.assertEqual([p.name for p in base.iterdir()], ["agent"])
+            agent_root = base / "agent"
+            home = agent_root / "agents" / "amaterasu"
+            self.assertEqual((home / "secret.yaml").read_text(encoding="utf-8"), "version: 2\ndefault: x\n")
+            self.assertEqual((home / "secret.yaml").stat().st_mode & 0o777, 0o600)
+            migrated_config = (home / "config.toml").read_text(encoding="utf-8")
+            self.assertIn("[ui]\ntheme = \"ansi\"", migrated_config)
+            self.assertIn(str(home / "memory"), migrated_config)
+            self.assertNotIn(str(base / "memory"), migrated_config)
+            self.assertIn('user_dirs = "self"', migrated_config)
+            registry = json.loads((agent_root / "agents.json").read_text(encoding="utf-8"))
+            self.assertEqual(registry["default"], "amaterasu")
+            self.assertEqual(registry["agents"]["amaterasu"]["display_name"], "Amaterasu")
+            for old in ("instances", "roles", "memory", "logs", "secret.yaml", "config.toml"):
+                self.assertFalse((base / old).exists(), old)
+
+    def test_noninteractive_legacy_layout_is_rejected_without_changes(self) -> None:
+        from aaa.cli.app import main
+        from aaa.config import settings as config_settings
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
+            env.base.mkdir(parents=True)
+            (env.base / "secret.yaml").write_text("version: 2\n", encoding="utf-8")
+            (env.base / "roles").mkdir()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as caught:
+                    main(["--mode", "json", "hi"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("旧版数据布局", err.getvalue())
+            self.assertTrue((env.base / "secret.yaml").is_file())
+            self.assertFalse((env.base / "agent").exists())
+            self.assertEqual(config_settings.Settings().get("skills.user_dirs"), "self")
+
+    def test_post_install_requires_explicit_consent_and_never_starts_chat(self):
+        from aaa.cli import app
+
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
+            base = self._make_legacy(Path(tmp))
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+                patch.object(app.sys.stdin, "isatty", return_value=True),
+                patch.object(out, "isatty", return_value=True),
+                patch.object(app, "load_settings", side_effect=AssertionError("进入了会话启动路径")),
+            ):
+                for choice in (False, app.picker.BACK, app.picker.ABORT):
+                    with patch.object(app.picker, "confirm", return_value=choice):
+                        with self.assertRaises(SystemExit) as caught:
+                            app.main(["--post-install"])
+                        self.assertNotEqual(caught.exception.code, 0)
+                        self.assertTrue((base / "roles" / "qa.json").exists())
+                        self.assertFalse(env.registry.exists())
+                self.assertIn("升级尚未完成", err.getvalue())
+                self.assertIn("永久删除", out.getvalue())
+                with patch.object(app.picker, "confirm", return_value=True):
+                    app.main(["--post-install"])
+                self.assertTrue(env.registry.is_file())
+                self.assertTrue((env.agents / "amaterasu" / "config.toml").is_file())
+                self.assertFalse((base / "roles").exists())
+                with patch.object(app.picker, "confirm", side_effect=AssertionError("重复迁移")):
+                    app.main(["--post-install"])
+
+    def test_post_install_without_terminal_or_with_failure_keeps_old_data(self):
+        from aaa.cli import app
+
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
+            base = self._make_legacy(Path(tmp))
+            for tty in (False, True):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    self.subTest(tty=tty),
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+                    patch.object(app.sys.stdin, "isatty", return_value=tty),
+                    patch.object(out, "isatty", return_value=tty),
+                    patch.object(app.picker, "confirm", return_value=True),
+                    patch("aaa.config.migration.shutil.copy2", side_effect=OSError("写入失败")),
+                    self.assertRaises(SystemExit) as caught,
+                ):
+                    app.main(["--post-install"])
+                self.assertNotEqual(caught.exception.code, 0)
+                self.assertIn("写入失败" if tty else "在终端运行", err.getvalue())
+                self.assertTrue((base / "secret.yaml").is_file())
+                self.assertFalse(env.registry.exists())
+
+    def test_startup_cancel_is_not_a_successful_migration(self):
+        from aaa.cli import app
+
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
+            base = self._make_legacy(Path(tmp))
+            out = io.StringIO()
+            with (
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out),
+                patch.object(app.sys.stdin, "isatty", return_value=True),
+                patch.object(out, "isatty", return_value=True),
+                patch.object(app.picker, "confirm", return_value=app.picker.BACK),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                app.main([])
+            self.assertNotEqual(caught.exception.code, 0)
+            self.assertTrue((base / "roles" / "qa.json").exists())
+            self.assertFalse(env.registry.exists())
+
+    def test_interactive_confirmation_migrates_and_removes_old_data(self) -> None:
+        from aaa.cli import app as app_mod
+        from aaa.config import settings as config_settings
+
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
+            self._make_legacy(Path(tmp))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    patch.object(app_mod.sys.stdin, "isatty", return_value=True), \
+                    patch.object(out, "isatty", return_value=True), \
+                    patch.object(app_mod.picker, "confirm", return_value=True), \
+                    patch.object(app_mod, "load_settings", return_value=config_settings.Settings()), \
+                    patch.object(app_mod, "load_config", return_value=None), \
+                    patch.object(app_mod, "configure", return_value=None), \
+                    patch.object(app_mod, "setup_logging"):
+                app_mod.main([])
+            self.assertIn("已迁移到新布局并删除旧数据", out.getvalue())
+            self.assertTrue((env.agents / "amaterasu" / "secret.yaml").is_file())
+            self.assertFalse((env.base / "secret.yaml").exists())
+            self.assertFalse((env.base / "roles").exists())
+
+    def test_main_agent_switch_and_label_follow_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+            coder = instances.create_instance("coder", "质检员", "qa")
+            self.assertFalse(coder.is_main)
+            instances.set_default_agent("coder")
+            infos = {info.id: info for info in instances.list_instances()}
+            self.assertTrue(infos["coder"].is_main)
+            self.assertFalse(infos["amaterasu"].is_main)
+            self.assertEqual(infos["coder"].display_name, "质检员")
+
+    def test_migration_failure_restores_old_layout(self) -> None:
+        from aaa.config import migration
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._make_legacy(Path(tmp))
+            rename = Path.rename
+
+            def fail_publish(source, target):
+                if target == base / "agent":
+                    raise OSError("无法发布新目录")
+                return rename(source, target)
+
+            with patch.object(Path, "rename", fail_publish):
+                with self.assertRaises(OSError):
+                    migration.migrate_legacy_layout(base)
+            self.assertTrue((base / "secret.yaml").is_file())
+            self.assertTrue((base / "config.toml").is_file())
+            self.assertTrue((base / "roles" / "qa.json").is_file())
+            self.assertFalse((base / "agent").exists())
+
+    def test_interrupted_move_recovers_credentials_on_retry(self):
+        from aaa.config import migration
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._make_legacy(Path(tmp))
+            staging = base / migration._STAGING
+            old = staging / "old"
+            old.mkdir(parents=True)
+            (base / "secret.yaml").rename(old / "secret.yaml")
+            (staging / "new").mkdir()
+            self.assertTrue(migration.legacy_layout_present(base))
+            self.assertTrue(migration.migrate_legacy_layout(base))
+            home = base / "agent" / "agents" / "amaterasu"
+            self.assertEqual((home / "secret.yaml").read_text(), "version: 2\ndefault: x\n")
+            self.assertIn(str(home / "memory"), (home / "config.toml").read_text())
+            self.assertFalse(staging.exists())
+
+    def test_failed_cleanup_remains_pending_and_retry_preserves_new_agent(self):
+        from aaa.config import migration
+
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)) as env:
+            base = self._make_legacy(Path(tmp))
+            with patch.object(migration.shutil, "rmtree", side_effect=OSError("清理失败")):
+                with self.assertRaises(OSError):
+                    migration.migrate_legacy_layout(base)
+            self.assertTrue(env.registry.exists())
+            self.assertTrue(migration.legacy_layout_present(base))
+            self.assertIn("仅永久删除上次迁移暂存", migration.migration_notice())
+            config = env.agents / "amaterasu" / "config.toml"
+            config.write_text("[ui]\n", encoding="utf-8")
+            self.assertTrue(migration.migrate_legacy_layout(base))
+            self.assertEqual(config.read_text(), "[ui]\n")
+            self.assertEqual(list(base.iterdir()), [env.agent_root])
+            self.assertFalse(migration.legacy_layout_present(base))
 
 
 if __name__ == "__main__":

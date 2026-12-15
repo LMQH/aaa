@@ -157,7 +157,7 @@ KEYS: Tuple[Key, ...] = (
     Key("skills.user_enabled", True, "bool", "启用用户级技能发现（关闭后不读取用户级技能目录）",
         apply=APPLY_RESTART),
     Key("skills.user_dirs", USER_SKILLS_DEFAULT, "str",
-        "用户级技能目录（多个路径用逗号或分号分隔，支持 ~；先写者同名优先，也是 create_skill 落盘目录）",
+        "用户级技能目录（默认 self=当前 Agent 自己的 skills/；多个路径用逗号或分号分隔，支持 ~；先写者同名优先，也是 create_skill 落盘目录）",
         apply=APPLY_RESTART),
     Key("model.timeout", 120, "int", "模型请求超时（秒）", minimum=1),
     Key("model.retries", 2, "int", "模型请求重试次数", minimum=0, maximum=10),

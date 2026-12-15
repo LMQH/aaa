@@ -7,7 +7,7 @@
 
 ## 待下次发版携带：Windows 安装脚本（2026-12-15）
 
-- 新增 `scripts/install.ps1`（PowerShell 5.1+ / 7）与 `scripts/install.cmd`（CMD 入口）：行为对齐 `install.sh`，自举 `uv`、从 GitHub Release 下载 wheel 与 `SHA256SUMS` 并校验、支持 `-Version` / `-Wheel` / `-Mirror` / `-IndexUrl`，不覆盖已有 `~/.aaa/` 数据；Windows 原生无 OS 沙箱，受限模式命令逐条确认。
+- `scripts/install.ps1`（PowerShell 5.1+ / 7）与 `scripts/install.cmd`（CMD 入口）自举 `uv`，从 GitHub Release 下载 wheel 与 `SHA256SUMS` 并校验，支持 `-Version` / `-Wheel` / `-Mirror` / `-IndexUrl`，安装后由新版确认数据迁移；Windows 原生无 OS 沙箱，受限模式命令逐条确认。
 - `src/aaa/cli/update.py`：`aaa update` 在 Release wheel 来源下按平台重跑 `install.sh` / `install.ps1`；`tests/test_cli_update.py` 覆盖 Windows 下载与运行 PowerShell 安装脚本。
 - `.github/workflows/release.yml`：`smoke` 矩阵加入 `windows-latest`，通过 `install.cmd -Wheel` 走 `install.ps1` 安装并断言 `aaa --version`；`draft-release` 上传 `install.ps1` / `install.cmd`。`scripts/release.py verify` 按 tag 是否包含这两个脚本要求对应 Release 资产。
 - `README.md`、`docs/release.md` 已同步 Windows 安装说明。`v0.1.3` 已发布资产不包含本改动；本轮未推送、未触发 GitHub。
@@ -150,7 +150,7 @@
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
 3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grill-me、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品战略已定稿（纯工程语义），见 [`docs/product-design.md`](docs/product-design.md)（确立「三层叙事隔离」、三步演进路线与 `v0.1.0` 首发 6 条硬门禁：以「四层模型治理与思考强度」为 `v0.1.0` 末条功能线，收口后全面功能冻结，经 GitHub Release + 本机 `testPyPI` 彩排后直接发布正式 `PyPI`；`miniviking` 保留随包构建、默认关闭不纳入首版主推与必测）；可选前置 Router 技术层单列设计与进度记录 [`docs/router-design.md`](docs/router-design.md)（留待第二阶段）。待 `v0.1.0` 发版收口后，再逐条复核对齐架构与模块 `DESIGN.md`。
-5. Agent 实例与角色体系（owner 2026-12-16 定稿，**已实施**；实施规格见 [`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）：实例层（`/agents`）与共享角色身份层（`/roles`）分离；主实例固定为 `main`（显示名 Amaterasu，承接现有数据），另有多个分实例（标识可自定义，未填则系统编号 `[1]`…`[N]`，不回收）；实例间配置与数据完全独立；主实例固定唯一、不可删除；实例主身份默认角色 `default`、可切换；角色即原 Agent 资产，归并进共享角色库（Team/Workflow 资产同理，后续单开），用户与 AI 创建共用一套定义；主智能体可把角色作为子代理调用（实例内、权限只收窄，子代理默认不能再派）；每实例可独立选择记忆引擎；原 `/model roles` 改名为 `/model types`，`main` 模型类型改名 `chat`，档位用大写 `DEFAULT`/`FAST`/`DEEP`。暂不做常驻服务、跨实例互调、跨实例概况/后台通知/汇总、跨进程写冲突检测与共享记忆。跨线边界已与工作模式线对齐：一实例一进程；角色身份不热切，恢复暂停目标时检查职责兼容；模型/档位切换安全暂停重建、不重新批准。
+5. Agent 路径架构与角色体系（owner 2026-12-16 定稿，**已实施**；实施规格见 [`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）：所有 Agent 统一放在 `~/.aaa/agent/agents/<英文标识>/`，共享角色库在 `~/.aaa/agent/roles/`，`~/.aaa/agent/agents.json` 保存注册表、编号计数与可切换的 Main Agent 指针；初始 Main Agent 为 `Amaterasu[amaterasu]`（身份角色 `default`），`main` 不再作为标识或目录名，`--agent main` 拒绝；列表显示 `Main Agent`/`Agent` 与“身份角色”；`/agents` 支持新建、改显示名、切换身份角色、设为 Main Agent、删除，当前 Main Agent 与当前运行 Agent 不可删除；角色共享库可作身份角色或同 Agent 子代理调用；技能默认只读当前 Agent 自己的 `skills/`；目录隔离仅为状态隔离，不是 OS 沙箱。安装后由新版检查数据，普通启动兜底。确认后只迁移旧根目录的 `secret.yaml`、`config.toml`（重写旧家目录路径）到 `agents/amaterasu/`，其余旧数据全部删除，成功不保留备份；非交互遇到旧布局报错退出。模型类型治理继续使用 `/model types` 与 `chat` 命名。
 6. `/team` 与 `/workflow` 命令（owner 2026-12-16 列入，后续单开讨论）：`/team` 管理智能体团队机制，可把当前 Agent 角色编排进团队；`/workflow` 将 Agent 资产、Team 资产与 Workflow 资产有机结合并联动适配。当前不展开讨论与实现。
 
 ## 异步委派验证
@@ -195,6 +195,21 @@
 - 证据位置：`tests/test_instances_roles.py`、`src/aaa/config/instances.py`、`src/aaa/roles.py`、`src/aaa/runtime/roles.py`、`src/aaa/boundary/policy.py`、`src/aaa/cli/commands/{agents,roles}.py`、`src/aaa/cli/picker.py`。
 - 未覆盖风险：真实渠道下的角色委派与技能自动加载未跑；旧版 `[model_roles]` 仅用单元测试验证迁移；`/team`、`/workflow` 按既定计划后续单开。
 
+
+### Agent 路径架构改造（2026-12-16）
+
+- 升级交接验证（2026-12-16，macOS、项目 `.venv`）：`./tests/run.sh` 全量离线回归 **994 项 OK（skipped=1）**；`test_cli_update` 20 项 OK；`ruff` 通过。临时隔离目录下真实 PTY 验证：`aaa update` 与 `install.sh` 安装后由新版 `--post-install` 检查，确认后迁移成功，取消/中断/无终端返回非零且旧数据不动；`--post-install` 重试与清理失败续清、中断恢复均有定向测试；未执行真实升级或改动本机数据。证据：`tests/test_cli_update.py`、`tests/test_instances_roles.py`、`src/aaa/cli/{update,app,args}.py`、`src/aaa/config/migration.py`、`scripts/install.{sh,ps1}`。
+
+- 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13）；迁移测试使用临时家目录与真实 PTY，未改动本机旧数据。
+- 命令或人工步骤：
+  1. `PYTHONPATH=src:tests .venv/bin/python -B -m unittest test_instances_roles`
+  2. `./tests/run.sh`
+  3. `uvx --offline ruff check src/aaa tests/test_instances_roles.py tests/test_cli_run_lifecycle.py tests/test_model_governance.py tests/test_project_extensions.py`
+  4. 临时 `AAA_BASE_HOME` 下验证：`--version` 不创建目录、`--agent main --version` 退出 2、无配置新布局初始化、旧布局非交互启动退出 2、真实 PTY 交互确认迁移后旧根目录只剩 `agent/`。
+- 预期依据：`docs/plans/agent-instance-spec.md` 当前布局、Main Agent 指针与旧数据迁移约定。
+- 结果：全量离线回归 **987 项 OK（skipped=1）**；核心 `test_instances_roles` 18 项 OK；ruff 全过；新布局、Main Agent 切换、旧标识拒绝、旧布局确认迁移/失败回滚与配置路径改写均通过。
+- 证据位置：`src/aaa/config/paths.py`、`src/aaa/config/instances.py`、`src/aaa/config/migration.py`、`src/aaa/cli/commands/agents.py`、`tests/test_instances_roles.py`。
+- 未覆盖风险：真实旧用户数据迁移未在本机执行（按确认流程保留给用户首次启动）；真实渠道角色技能加载、`/team`、`/workflow` 按既定计划后续处理。
 
 ### DeepSeek 渠道真实调用（2026-12-16）
 

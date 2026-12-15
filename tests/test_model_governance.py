@@ -1207,6 +1207,10 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
                 out = io.StringIO()
                 err = io.StringIO()
                 with (
+                    patch("aaa.cli.app.legacy_layout_present", return_value=False),
+                    patch("aaa.cli.app.instances_mod.ensure_default_agent"),
+                    patch("aaa.cli.app.instances_mod.acquire_lock", return_value=None),
+                    patch("aaa.cli.app.instances_mod.release_lock"),
                     patch("aaa.cli.app.setup_logging"),
                     patch("aaa.cli.app.trust_mod.ensure", return_value=frozenset()),
                     redirect_stdout(out),

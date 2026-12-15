@@ -5,13 +5,14 @@
 - Release wheel（install.sh / install.ps1）安装：重新运行安装脚本——uv 对 URL 安装源的
   `tool upgrade` 是无更新的空操作，不能盲用；
 - 找不到 uv：走安装脚本自举。
-安装与升级只动代码环境，不写 `~/.aaa/` 用户数据。
+安装后由新版执行数据迁移检查；安装脚本自行交接，按包名升级由本模块交接。
 """
 
 import http.client
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import urllib.request
@@ -72,12 +73,31 @@ def install_source(uv: str) -> Optional[str]:
     return receipt_source(Path(lines[-1].strip()))
 
 
+def _post_install(uv: str) -> int:
+    """运行 uv 刚安装的入口，避免 PATH 上的其他副本或当前进程的旧模块。"""
+    try:
+        result = subprocess.run(
+            [uv, "tool", "dir", "--bin"], capture_output=True, text=True, timeout=15, check=True
+        )
+        directory = Path(result.stdout.strip())
+        if not directory.is_absolute():
+            raise ValueError("uv 未返回有效的工具目录")
+        executable = directory / ("aaa.exe" if os.name == "nt" else "aaa")
+        return subprocess.run([str(executable), "--post-install"]).returncode
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        print(f"{GLYPH['fail']} 升级尚未完成，无法启动新版检查数据：{exc}", file=sys.stderr)
+        return 1
+
+
 def upgrade_via_uv(uv: str, old: str) -> int:
     proc = subprocess.run([uv, "tool", "upgrade", PACKAGE], stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         print(f"{GLYPH['fail']} 升级失败（uv 退出码 {proc.returncode}）。")
         print(f"可手动重跑安装命令：curl -fsSL {INSTALLER_URL} | sh")
         return 1
+    status = _post_install(uv)
+    if status:
+        return status
     new = _package_version()
     if new == old:
         print(f"{GLYPH['ok']} 已是最新版本 {new}。")
@@ -115,7 +135,7 @@ def run_installer() -> int:
             command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
         else:
             command = ["sh", str(path)]
-        proc = subprocess.run(command, stdin=subprocess.DEVNULL)
+        proc = subprocess.run(command)
     except OSError as exc:
         print(f"{GLYPH['fail']} 无法运行安装脚本：{exc}")
         print(f"可手动重跑：{manual}")
@@ -123,15 +143,14 @@ def run_installer() -> int:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if proc.returncode != 0:
-        print(f"{GLYPH['fail']} 升级失败（安装脚本退出码 {proc.returncode}）。")
+        print(f"{GLYPH['fail']} 升级尚未完成（安装脚本退出码 {proc.returncode}）。", file=sys.stderr)
         return 1
     print(f"{GLYPH['ok']} 升级完成，当前版本 {_package_version()}；重启 aaa 后生效。")
     return 0
 
 
 def run_update() -> int:
-    old = _package_version()
     uv = find_uv()
     if uv is not None and install_source(uv) != SOURCE_URL:
-        return upgrade_via_uv(uv, old)
+        return upgrade_via_uv(uv, _package_version())
     return run_installer()

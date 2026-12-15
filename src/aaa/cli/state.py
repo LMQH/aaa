@@ -333,8 +333,8 @@ class AppState:
     goal: Optional[Goal] = None
     # 是否交互主会话：目标模式只在交互主会话加载与注入。
     interactive: bool = False
-    # 当前运行的 Agent 实例与当前会话生效的身份角色（会话内不热切，换会话/启动时更新）。
-    instance_id: str = "main"
+    # 当前运行的 Agent 与当前会话生效的身份角色（会话内不热切，换会话/启动时更新）。
+    instance_id: str = "amaterasu"
     instance_display: str = "Amaterasu"
     role_id: str = "default"
     role_obj: Any = field(default_factory=role_lib.default_role)
@@ -357,11 +357,11 @@ class AppState:
         try:
             instance = instances.get_instance(instances.current_instance_id())
         except instances.InstanceError:
-            instance = instances.InstanceInfo("main", "Amaterasu", "default", Path.cwd(), True)
+            instance = instances.ensure_default_agent()
         role_id = instance.role
         role_obj = role_lib.get_role(role_id)
         if role_obj is None:
-            logging.getLogger(__name__).warning("实例主身份角色不存在，已回落 default：%s", role_id)
+            logging.getLogger(__name__).warning("Agent 身份角色不存在，已回落 default：%s", role_id)
             role_id = role_lib.DEFAULT_ROLE_ID
             role_obj = role_lib.get_role(role_id) or role_lib.default_role()
         gov = settings.governance()
@@ -552,7 +552,7 @@ class AppState:
         """新建或续接 Agent 会话；除 `/fork` 显式保留外，协作模式重置回 default。
 
         目标契约与创建时的身份角色随会话持久化：离开会话时进行中的目标转暂停；`/fork`
-        复制一份暂停目标与角色；切回或续接恢复该会话的角色；新建会话取实例当前主身份。
+        复制一份暂停目标与角色；切回或续接恢复该会话的角色；新建会话取当前 Agent 的身份角色。
         角色定义变化只在新建会话/下次启动时生效，当前会话不变。重建失败时会话切换连同
         目标与角色状态一并撤回。
         """

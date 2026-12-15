@@ -1,8 +1,8 @@
-"""Agent 实例管理：主实例 main + 分实例的发现、创建、编辑、删除与进程锁。
+"""Agent 管理：注册表、Main Agent 指针、标识规则、创建/编辑/删除与进程锁。
 
-元数据落在各实例家目录的 `instance.json`（显示名、主身份角色）；分实例目录在
-`BASE_HOME_DIR/instances/<标识>/`。主实例 `main` 直接使用全局根并承接既有数据。
-系统分配的编号标识仅保留给自动分配，删除后不重排、不复用。
+Agent 家目录在 `BASE_HOME_DIR/agent/agents/<标识>/`；共享注册表在
+`BASE_HOME_DIR/agent/agents.json`，保存全部 Agent 元数据、编号计数和
+`default`（当前 Main Agent）指针。所有 Agent 机制上平等，`main` 不再作为标识。
 """
 
 from __future__ import annotations
@@ -13,24 +13,23 @@ import shutil
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from . import paths
 
-MAIN_ID = "main"
+DEFAULT_AGENT_ID = "amaterasu"
 DEFAULT_DISPLAY_NAME = "Amaterasu"
 DEFAULT_ROLE_ID = "default"
+RESERVED_IDS = frozenset({"main"})
 
 _CUSTOM_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _NUMBER_ID = re.compile(r"^[1-9][0-9]*$")
-_ANY_ID = re.compile(r"^(?:main|[a-z0-9][a-z0-9_-]{0,31}|[1-9][0-9]*)$")
-_META_NAME = "instance.json"
-_COUNTER_NAME = ".number_counter"
-_LOCK_NAME = ".instance.lock"
+_ANY_ID = re.compile(r"^(?:[a-z0-9][a-z0-9_-]{0,31}|[1-9][0-9]*)$")
+_LOCK_NAME = ".agent.lock"
 
 
 class InstanceError(ValueError):
-    """实例管理错误，消息直接面向用户。"""
+    """Agent 管理错误，消息直接面向用户。"""
 
 
 class InstanceNotFoundError(InstanceError):
@@ -54,146 +53,199 @@ def base_home() -> Path:
     return Path(paths.BASE_HOME_DIR)
 
 
-def instances_dir() -> Path:
-    return Path(paths.INSTANCES_DIR)
+def agents_dir() -> Path:
+    return Path(paths.AGENTS_DIR)
+
+
+def registry_file() -> Path:
+    return Path(paths.AGENTS_REGISTRY_FILE)
 
 
 def current_instance_id() -> str:
     return str(paths.AGENT_ID)
 
 
-def _meta_path(instance_id: str) -> Path:
-    if instance_id == MAIN_ID:
-        return base_home() / _META_NAME
-    return instances_dir() / instance_id / _META_NAME
-
-
-def _read_meta(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _write_meta(path: Path, meta: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temp.replace(path)
-
-
 def validate_custom_id(value: str) -> str:
-    """校验用户自定义的实例标识（不能是 main、不能为纯数字、不能重复由调用方再查）。"""
+    """校验用户自定义的 Agent 标识（英文小写；不能是 main、不能为纯数字）。"""
     text = str(value or "").strip()
     if not text:
-        raise InstanceError("实例标识不能为空（留空可自动分配编号）")
-    if text == MAIN_ID:
-        raise InstanceError("main 保留给主实例，不能使用")
+        raise InstanceError("Agent 标识不能为空（留空可自动分配编号）")
+    if text in RESERVED_IDS:
+        raise InstanceError("main 不再作为 Agent 标识，请改用其他英文标识")
     if _NUMBER_ID.fullmatch(text):
         raise InstanceError("纯数字标识保留给系统自动编号，请换一个自定义标识")
     if not _CUSTOM_ID.fullmatch(text):
-        raise InstanceError("实例标识只能使用小写字母、数字、连字符和下划线，以字母或数字开头，长度不超过 32")
+        raise InstanceError("Agent 标识只能使用小写字母、数字、连字符和下划线，以字母或数字开头，长度不超过 32")
     return text
 
 
-def _validate_existing_id(instance_id: str) -> str:
-    if not isinstance(instance_id, str) or not _ANY_ID.fullmatch(instance_id):
-        raise InstanceNotFoundError(f"实例标识无效：{instance_id!r}")
-    return instance_id
+def _validate_existing_id(agent_id: str) -> str:
+    if not isinstance(agent_id, str) or not _ANY_ID.fullmatch(agent_id):
+        if agent_id == "main":
+            raise InstanceNotFoundError("main 不再作为 Agent 标识；请用不带参数的 aaa 打开当前 Main Agent")
+        raise InstanceNotFoundError(f"Agent 标识无效：{agent_id!r}")
+    return agent_id
 
 
-def _read_last_number() -> int:
-    path = instances_dir() / _COUNTER_NAME
+def _initial_registry() -> Dict[str, Any]:
+    return {
+        "version": 1,
+        "default": DEFAULT_AGENT_ID,
+        "last_number": 0,
+        "agents": {
+            DEFAULT_AGENT_ID: {
+                "display_name": DEFAULT_DISPLAY_NAME,
+                "role": DEFAULT_ROLE_ID,
+            }
+        },
+    }
+
+
+def _load_registry() -> Optional[Dict[str, Any]]:
+    path = registry_file()
     try:
-        return max(0, int(path.read_text(encoding="utf-8").strip() or "0"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return 0
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("agents"), dict):
+        return None
+    agents: Dict[str, Dict[str, str]] = {}
+    for agent_id, meta in raw["agents"].items():
+        if not isinstance(agent_id, str) or not _ANY_ID.fullmatch(agent_id) or not isinstance(meta, dict):
+            continue
+        display = str(meta.get("display_name") or "").strip()
+        if not display:
+            display = DEFAULT_DISPLAY_NAME if agent_id == DEFAULT_AGENT_ID else agent_id
+        role = str(meta.get("role") or "").strip() or DEFAULT_ROLE_ID
+        agents[agent_id] = {"display_name": display, "role": role}
+    if not agents:
+        return None
+    default = raw.get("default")
+    if not isinstance(default, str) or default not in agents:
+        default = DEFAULT_AGENT_ID if DEFAULT_AGENT_ID in agents else sorted(agents)[0]
+    try:
+        last_number = max(0, int(raw.get("last_number") or 0))
+    except (TypeError, ValueError):
+        last_number = 0
+    return {"version": 1, "default": default, "last_number": last_number, "agents": agents}
 
 
-def _write_last_number(value: int) -> None:
-    directory = instances_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    temp = directory / (_COUNTER_NAME + ".tmp")
-    temp.write_text(f"{value}\n", encoding="utf-8")
-    temp.replace(directory / _COUNTER_NAME)
+def _write_registry(data: Dict[str, Any]) -> None:
+    path = registry_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temp.replace(path)
 
 
-def allocate_number() -> str:
+def ensure_default_agent() -> InstanceInfo:
+    """确保注册表和初始默认 Agent `amaterasu` 存在；重复调用幂等。"""
+    directory = agents_dir()
+    data = _load_registry()
+    if data is None:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / DEFAULT_AGENT_ID).mkdir(parents=True, exist_ok=True)
+        data = _initial_registry()
+        _write_registry(data)
+    else:
+        (directory / data["default"]).mkdir(parents=True, exist_ok=True)
+    return _info_for(data["default"], data)
+
+
+def allocate_number(data: Dict[str, Any]) -> str:
     """分配下一个未被使用过的系统编号（删除不回收、不复用）。"""
-    directory = instances_dir()
     existing: List[int] = []
-    if directory.is_dir():
-        for child in directory.iterdir():
-            if child.is_dir() and _NUMBER_ID.fullmatch(child.name):
-                existing.append(int(child.name))
-    number = max([_read_last_number(), *existing], default=0) + 1
-    _write_last_number(number)
+    for agent_id in data["agents"]:
+        if _NUMBER_ID.fullmatch(agent_id):
+            existing.append(int(agent_id))
+    number = max([int(data.get("last_number") or 0), *existing], default=0) + 1
+    data["last_number"] = number
     return str(number)
 
 
-def _info_for(instance_id: str) -> InstanceInfo:
-    is_main = instance_id == MAIN_ID
-    root = base_home() if is_main else instances_dir() / instance_id
-    meta = _read_meta(_meta_path(instance_id))
+def _info_for(agent_id: str, data: Dict[str, Any]) -> InstanceInfo:
+    meta = data["agents"].get(agent_id, {})
     display_name = str(meta.get("display_name") or "").strip()
     if not display_name:
-        display_name = DEFAULT_DISPLAY_NAME if is_main else instance_id
+        display_name = DEFAULT_DISPLAY_NAME if agent_id == DEFAULT_AGENT_ID else agent_id
     role = str(meta.get("role") or "").strip() or DEFAULT_ROLE_ID
-    return InstanceInfo(instance_id, display_name, role, root, is_main)
+    return InstanceInfo(
+        agent_id,
+        display_name,
+        role,
+        agents_dir() / agent_id,
+        agent_id == data.get("default"),
+    )
+
+
+def default_agent_id() -> str:
+    data = _load_registry()
+    if data is not None:
+        return str(data["default"])
+    return DEFAULT_AGENT_ID
 
 
 def list_instances() -> List[InstanceInfo]:
-    items: List[InstanceInfo] = [_info_for(MAIN_ID)]
-    directory = instances_dir()
-    if directory.is_dir():
-        names: List[str] = []
-        for child in directory.iterdir():
-            if not child.is_dir() or not _ANY_ID.fullmatch(child.name) or child.name == MAIN_ID:
-                continue
-            names.append(child.name)
-        names.sort(key=lambda name: (0, int(name)) if _NUMBER_ID.fullmatch(name) else (1, name))
-        items.extend(_info_for(name) for name in names)
-    return items
+    data = _load_registry()
+    if data is None:
+        return [ensure_default_agent()]
+    default = data["default"]
+    names = [name for name in data["agents"] if name != default]
+    names.sort(key=lambda name: (0, int(name)) if _NUMBER_ID.fullmatch(name) else (1, name))
+    return [_info_for(name, data) for name in [default, *names]]
 
 
-def get_instance(instance_id: str) -> InstanceInfo:
-    instance_id = _validate_existing_id(instance_id)
-    if instance_id == MAIN_ID:
-        return _info_for(MAIN_ID)
-    root = instances_dir() / instance_id
-    if not root.is_dir():
-        raise InstanceNotFoundError(f"实例不存在：{instance_id}")
-    return _info_for(instance_id)
+def get_instance(agent_id: str) -> InstanceInfo:
+    agent_id = _validate_existing_id(agent_id)
+    data = _load_registry()
+    if data is None:
+        if agent_id != DEFAULT_AGENT_ID:
+            raise InstanceNotFoundError(f"Agent 不存在：{agent_id}")
+        data = _initial_registry()
+    if agent_id not in data["agents"]:
+        raise InstanceNotFoundError(f"Agent 不存在：{agent_id}")
+    return _info_for(agent_id, data)
 
 
 def create_instance(identifier: Optional[str], display_name: str, role: str = DEFAULT_ROLE_ID) -> InstanceInfo:
     display = str(display_name or "").strip()
     if not display:
         raise InstanceError("显示名不能为空")
+    data = _load_registry()
+    if data is None:
+        data = _initial_registry()
+        agents_dir().mkdir(parents=True, exist_ok=True)
+        (agents_dir() / DEFAULT_AGENT_ID).mkdir(parents=True, exist_ok=True)
     raw = str(identifier or "").strip()
     if not raw:
-        instance_id = allocate_number()
+        agent_id = allocate_number(data)
     else:
-        instance_id = validate_custom_id(raw)
-        if instance_id == MAIN_ID:
-            raise InstanceError("main 保留给主实例，不能新建")
-        if (instances_dir() / instance_id).exists():
-            raise InstanceError(f"实例标识已存在：{instance_id}")
+        agent_id = validate_custom_id(raw)
+        if agent_id in data["agents"] or (agents_dir() / agent_id).exists():
+            raise InstanceError(f"Agent 标识已存在：{agent_id}")
     role_id = str(role or "").strip() or DEFAULT_ROLE_ID
-    root = instances_dir() / instance_id
+    root = agents_dir() / agent_id
     try:
         root.mkdir(parents=True, exist_ok=False)
     except FileExistsError as exc:
-        raise InstanceError(f"实例标识已存在：{instance_id}") from exc
-    _write_meta(root / _META_NAME, {"display_name": display, "role": role_id})
-    return InstanceInfo(instance_id, display, role_id, root, False)
+        raise InstanceError(f"Agent 标识已存在：{agent_id}") from exc
+    data["agents"][agent_id] = {"display_name": display, "role": role_id}
+    try:
+        _write_registry(data)
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return _info_for(agent_id, data)
 
 
-def update_instance(instance_id: str, *, display_name: Optional[str] = None,
+def update_instance(agent_id: str, *, display_name: Optional[str] = None,
                     role: Optional[str] = None) -> InstanceInfo:
-    current = get_instance(instance_id)
-    meta = _read_meta(_meta_path(instance_id))
+    data = _load_registry()
+    if data is None:
+        data = _initial_registry()
+        _write_registry(data)
+    info = get_instance(agent_id)
+    meta = data["agents"][info.id]
     if display_name is not None:
         display = str(display_name).strip()
         if not display:
@@ -202,20 +254,40 @@ def update_instance(instance_id: str, *, display_name: Optional[str] = None,
     if role is not None:
         role_id = str(role).strip()
         if not role_id:
-            raise InstanceError("主身份角色不能为空")
+            raise InstanceError("身份角色不能为空")
         meta["role"] = role_id
-    _write_meta(_meta_path(instance_id), meta)
-    return _info_for(current.id)
+    _write_registry(data)
+    return _info_for(info.id, data)
 
 
-def delete_instance(instance_id: str) -> None:
-    instance_id = _validate_existing_id(instance_id)
-    if instance_id == MAIN_ID:
-        raise InstanceError("main 是主实例，不能删除。")
-    info = get_instance(instance_id)
-    if is_running(instance_id):
-        raise InstanceRunningError("该实例正在运行，请先退出后再操作。")
-    shutil.rmtree(info.root)
+def set_default_agent(agent_id: str) -> InstanceInfo:
+    """切换 Main Agent（默认入口）指针；仅影响下一次启动。"""
+    data = _load_registry()
+    if data is None:
+        data = _initial_registry()
+        _write_registry(data)
+    info = get_instance(agent_id)
+    data["default"] = info.id
+    _write_registry(data)
+    return _info_for(info.id, data)
+
+
+def delete_instance(agent_id: str) -> None:
+    data = _load_registry()
+    if data is None:
+        data = _initial_registry()
+        _write_registry(data)
+    info = get_instance(agent_id)
+    if info.id == data["default"]:
+        raise InstanceError("当前 Main Agent 不能删除，请先把 Main Agent 切换到其他 Agent。")
+    if info.id == current_instance_id():
+        raise InstanceError("当前正在使用的 Agent 不能删除，请先退出后再操作。")
+    if is_running(info.id):
+        raise InstanceRunningError("该 Agent 正在运行，请先退出后再操作。")
+    if info.root.exists():
+        shutil.rmtree(info.root)
+    del data["agents"][info.id]
+    _write_registry(data)
 
 
 # ---------------------------------------------------------------- 进程锁
@@ -231,9 +303,8 @@ except ImportError:  # pragma: no cover
     _msvcrt = None
 
 
-def _lock_path(instance_id: str) -> Path:
-    root = base_home() if instance_id == MAIN_ID else instances_dir() / instance_id
-    return root / _LOCK_NAME
+def _lock_path(agent_id: str) -> Path:
+    return agents_dir() / agent_id / _LOCK_NAME
 
 
 def _try_lock(handle, *, blocking: bool) -> None:
@@ -278,17 +349,17 @@ def _unlock(handle) -> None:
             pass
 
 
-def acquire_lock(instance_id: str):
-    """获取实例独占进程锁；返回句柄，调用方负责 release_lock。"""
-    info = get_instance(instance_id)
+def acquire_lock(agent_id: str):
+    """获取 Agent 独占进程锁；返回句柄，调用方负责 release_lock。"""
+    info = get_instance(agent_id)
     info.root.mkdir(parents=True, exist_ok=True)
-    path = _lock_path(instance_id)
+    path = _lock_path(agent_id)
     handle = open(path, "a+")
     try:
         _try_lock(handle, blocking=False)
     except OSError as exc:
         handle.close()
-        raise InstanceRunningError("该实例正在运行，请先退出后再操作。") from exc
+        raise InstanceRunningError("该 Agent 正在运行，请先退出后再操作。") from exc
     return handle
 
 
@@ -303,21 +374,20 @@ def release_lock(handle) -> None:
 
 
 @contextmanager
-def locked(instance_id: str) -> Iterator[object]:
-    handle = acquire_lock(instance_id)
+def locked(agent_id: str) -> Iterator[object]:
+    handle = acquire_lock(agent_id)
     try:
         yield handle
     finally:
         release_lock(handle)
 
 
-def is_running(instance_id: str) -> bool:
-    if instance_id != MAIN_ID:
-        try:
-            get_instance(instance_id)
-        except InstanceError:
-            return False
-    path = _lock_path(instance_id)
+def is_running(agent_id: str) -> bool:
+    try:
+        get_instance(agent_id)
+    except InstanceError:
+        return False
+    path = _lock_path(agent_id)
     if not path.exists():
         return False
     try:

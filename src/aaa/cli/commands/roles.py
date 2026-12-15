@@ -31,7 +31,7 @@ def _ask(state: AppState, title: str, *, default: str = ""):
 
 def _pick_model_binding(state: AppState, current: str) -> Optional[str]:
     items = [
-        picker.Item(role_lib.MODEL_AUTO, "跟随使用场景（主身份 chat / 子代理 subagent）"),
+        picker.Item(role_lib.MODEL_AUTO, "跟随使用场景（Agent 身份 chat / 子代理 subagent）"),
         picker.Item("DEFAULT", "档位 DEFAULT", "chat 默认档位表"),
         picker.Item("FAST", "档位 FAST", "chat 快速档位表"),
         picker.Item("DEEP", "档位 DEEP", "chat 深度档位表"),
@@ -172,9 +172,9 @@ def _role_form(state: AppState, existing: Optional[AgentRole] = None) -> Optiona
     if existing is not None:
         refs = _role_refs(role_id)
         if refs:
-            print(f"{GLYPH['warn']} 角色 {role_id} 正被实例 {'、'.join(refs)} 用作主身份；修改后将在这些实例下次启动或新建会话时生效。")
+            print(f"{GLYPH['warn']} 角色 {role_id} 正被 Agent {'、'.join(refs)} 用作身份角色；修改后将在这些 Agent 下次启动或新建会话时生效。")
         if role_id == role_lib.DEFAULT_ROLE_ID:
-            print(f"{GLYPH['warn']} 所有仍挂 default 作为主身份的实例都会受影响。")
+            print(f"{GLYPH['warn']} 所有仍挂 default 作为身份角色的 Agent 都会受影响。")
     if not _confirm(state, "保存这个角色？"):
         print("已取消保存。")
         return None
@@ -193,7 +193,7 @@ def _delete_role(state: AppState, role_id: str) -> None:
         return
     refs = _role_refs(role_id)
     if refs:
-        print(f"{GLYPH['fail']} 角色 {role_id} 仍在使用（实例：{'、'.join(refs)}），不能删除。请先切换主身份。")
+        print(f"{GLYPH['fail']} 角色 {role_id} 仍在使用（Agent：{'、'.join(refs)}），不能删除。请先切换身份角色。")
         return
     if not _confirm(state, f"删除角色 {role_id}？此操作不可恢复。"):
         return
@@ -212,7 +212,7 @@ def _role_detail(state: AppState, role: AgentRole) -> None:
     print(f"模型绑定：{role.model}")
     print(f"工具范围：{role.tools_display}")
     print(f"自动加载技能：{role.skills_display}")
-    print(f"主身份用于实例：{'、'.join(refs) if refs else '无'}")
+    print(f"身份角色用于 Agent：{'、'.join(refs) if refs else '无'}")
     if role.instructions:
         print(f"职责说明书：\n{role.instructions}")
 
@@ -260,7 +260,7 @@ def _roles_command(state: AppState, argument: str = "") -> None:
     if sub == "list":
         for role in role_lib.list_roles():
             refs = _role_refs(role.id)
-            extra = f" 主身份：{'、'.join(refs)}" if refs else ""
+            extra = f" 身份角色：{'、'.join(refs)}" if refs else ""
             print(f"{role.id:<18} {role.name}  {role.description}{extra}")
         return
     if sub in ("new", "create"):
@@ -278,7 +278,7 @@ def _roles_command(state: AppState, argument: str = "") -> None:
             refs = _role_refs(role.id)
             desc = role.description or ""
             if refs:
-                desc = f"{desc}  · 主身份：{'、'.join(refs)}".strip()
+                desc = f"{desc}  · 身份角色：{'、'.join(refs)}".strip()
             else:
                 desc = f"{desc}  · 未引用".strip()
             label = f"{role.id:<18} {role.name}" + ("  内置" if role.id == role_lib.DEFAULT_ROLE_ID else "")

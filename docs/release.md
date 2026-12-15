@@ -60,12 +60,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 |---|---|
 | 安装脚本自举 `uv` 与固定 Python 版本，用户不需要预装任何东西 | 「先装 Python/uv」把非技术用户挡在门外 |
 | 首版从 Release 附件 wheel 安装（`uv tool install <wheel 地址>`）；PyPI 批次上线后切换为按包名安装 | 无 PyPI 账号也能形成可安装产物 |
-| 全程不读 stdin、不要 sudo、不提问；命令装到 `uv tool` 的 bin 目录，PATH 只提示不擅自改系统配置 | 半交互卡死、权限弹窗、企业机装不上 |
+| 迁移确认只从交互终端读取，不能用管道输入代替同意；命令装到 `uv tool` 的 bin 目录，PATH 只提示不擅自改系统配置 | 管道误确认、无终端卡死 |
 | 指定版本用 `--version vX.Y.Z`（Windows 安装脚本为 `-Version vX.Y.Z`），默认最新稳定版 | 复现旧版本、回滚 |
-| 数据与代码分离（`~/.aaa/`），安装/升级不动用户数据 | 升级丢配置与记忆 |
-| 装完只打印一行 `aaa --version` 验证结果 | 用「打不开」的方式交付 |
-| 升级 = `aaa update`：按包名安装的副本执行 `uv tool upgrade`；Release wheel（`install.sh` / `install.ps1`）安装的副本自动重跑对应安装脚本；升级不改 `~/.aaa/` 用户数据 | 自研下载替换带来的半更新 |
-| 回滚 = 重新安装指定版本的 wheel（GitHub Release 附件） | 复杂化回滚机制 |
+| 数据与代码分离（`~/.aaa/`）；旧布局迁移必须单独明确同意，仅保留凭据和配置 | 未经确认删除用户数据 |
+| 安装脚本在数据检查通过后打印 `aaa --version` 验证结果 | 数据未迁移就报告完成 |
+| `aaa update` 按包名走 `uv tool upgrade`、Release wheel 重跑 `install.sh` / `install.ps1`。安装后由新版 `aaa --post-install` 检查并确认迁移，成功才报完成；已发布的旧更新器直接调用 uv 时没有交接步骤，由新版启动兜底 | 安装成功但数据布局仍不可用 |
+| 重装指定版本的 wheel 只回退程序，不恢复已删除的旧数据 | 误以为重装能恢复数据 |
 | `--mirror cn`（阿里主、清华回退）/ `--mirror tuna` / `--index-url URL` 换依赖源（Windows 为 `-Mirror` / `-IndexUrl`）；失败时提示换源并可用 `UV_HTTP_TIMEOUT` 延长 | 依赖源访问慢或不可达 |
 
 ## 五、发布流程（人建 tag）
@@ -120,7 +120,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 
 - 许可证：**Apache-2.0**（与 agno 同族，含专利授权）。依赖许可：agno Apache-2.0，tiktoken / questionary / PyYAML MIT，prompt_toolkit BSD-3，兼容。
 - 发布包声明 `requires-python = ">=3.11,<3.14"`；安装脚本安装固定 3.13 版本，避免落到未验证解释器。
-- 安装脚本审计面：无 `sudo`、不改系统文件、不覆盖已有 `~/.aaa/` 配置、失败不留下半装状态。
+- 安装脚本不自行修改用户数据；交给新版确认，取消或失败不报升级完成。已安装的程序不自动回退。
 
 ## 九、落地步骤
 

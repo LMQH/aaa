@@ -41,6 +41,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | 参数 | 作用 |
 |---|---|
 | `update` | 子命令：升级已安装的 aaa，完成后退出，不进入会话 |
+| `--post-install` | 只检查安装后的数据布局，按需确认迁移后退出；可在升级中断后单独运行，不进入会话 |
 | `message` | 位置参数，首条消息；非交互模式省略则从 stdin 读 |
 | `-p`、`--print` | 单轮执行，只把助手正文写到 stdout 后退出 |
 | `--mode interactive\|print\|json` | 输出形态；`json` 每行一个事件 |
@@ -53,7 +54,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 - `--model` 只影响本次运行，不改写默认模型。
 - `-c` 与 `-r` 互斥。
-- `aaa update` 不进入会话、不要求已配置渠道：按 uv receipt 判定安装来源，按包名安装的副本执行 `uv tool upgrade`，install.sh 安装的 Release wheel 副本自动重跑安装脚本；升级只动代码环境，不动 `~/.aaa/` 配置、会话与已保存流程，重启生效。
+- `aaa update` 不进入会话、不要求已配置渠道。按包名安装的副本执行 `uv tool upgrade`，Release wheel 副本重跑对应安装脚本。安装后由新版立即检查数据；如果是旧布局，先显示删除范围，再请你选择。**确认后只保留旧根目录的 `secret.yaml`、`config.toml`，其余旧数据永久删除。** 取消或无法交互时升级未完成，旧文件不动。可在终端运行 `aaa --post-install` 继续，不必重新下载。普通启动也会检查未完成的迁移。
 - 退出码：`0` 成功，`1` 运行失败或被中断，`2` 用法/配置问题，`130` 本轮被取消（Ctrl-C）。
 
 ### JSON 事件
@@ -72,13 +73,13 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`chat`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
 | `/model` | 模型统一入口：切主对话模型（选后设思考档，直绑单模型，跨会话持久；模型候选档位为进阶能力，经 `/model list` 管理）；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管第 2 层清单表；`/model types [show]` 管第 3 层模型类型绑定（`chat`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）；`/model info` / `refresh` 查刷能力字典 |
-| `/agents` | Agent 实例面板：查看、新建、修改显示名与主身份、删除分实例（主实例 `main`/Amaterasu 固定、不可删除）；启动时用 `aaa --agent <标识>` 选择实例 |
-| `/roles` | 共享角色库面板：查看、新建、编辑、复制、删除角色定义；角色可作实例主身份或由主智能体委派为子代理 |
+| `/agents` | Agent 面板：查看、新建、修改显示名与身份角色、设为 Main Agent、删除 Agent（当前 Main Agent 不可直接删除）；初始 Main Agent 为 `Amaterasu[amaterasu]`，启动时用 `aaa --agent <标识>` 选择其他 Agent |
+| `/roles` | 共享角色库面板：查看、新建、编辑、复制、删除角色定义；角色可作为 Agent 身份角色或由主智能体委派为子代理 |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
 | `/default` | 切回默认协作模式 |
 | `/plan` | 进入规划模式（协作模式，见「协作模式」节）；再敲一次切回 `default` |
 | `/goal` | 目标模式（见「目标模式」节）：`/goal [--budget N] [--turns N] <可判定的完成条件>` 设定或替换目标并立即开始工作；无参数打开状态面板（继续 / 暂停 / 解除） |
-| `/<自定义模式>` | 已注册的自定义协作模式（`~/.aaa/modes/`、`.aaa/modes/` 或扩展注册），用法同 `/plan` |
+| `/<自定义模式>` | 已注册的自定义协作模式（`~/.aaa/agent/agents/<标识>/modes/`、`.aaa/modes/` 或扩展注册），用法同 `/plan` |
 | `/compact` | 立即压缩当前 Agent 会话 |
 | `/usage` | 用量与花费面板：今天 / 近3天 / 近一周 / 近30天 / 累计，`←→` 切换；`/usage <粒度>` 直达 |
 | `/insight` | 上下文分段占用（只读估算；运行中可查看） |
@@ -101,7 +102,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/skills` | 列出发现的技能（带来源、所属技能包与当前用户级目录/开关状态；用户级发现可在 `/config` 调整 `skills.user_enabled` 与 `skills.user_dirs`） |
 | `/new` | 新建会话并清空当前终端可视区（旧会话仍可从 `/session` 找回） |
 | `/restart` | 优雅清理当前进程资源后原地重启 `aaa`，自动续接当前已有会话（无轮次则开新会话），让配置/插件/记忆等「重启生效」项无缝生效 |
-| `/exit` | 优雅退出（别名 `/q`；空输入处 `Ctrl-D` 等价）；加 `!` 强制退出（`/exit!`、`/q!`）：跳过卡死等待，强杀本实例受管子进程组并还原终端状态后立即退出 |
+| `/exit` | 优雅退出（别名 `/q`；空输入处 `Ctrl-D` 等价）；加 `!` 强制退出（`/exit!`、`/q!`）：跳过卡死等待，强杀本进程受管子进程组并还原终端状态后立即退出 |
 | `> <命令>` | 透传到用户 shell 执行（见「`>` 透传」）；`> cd <目录>` 成功后切换会话目录 |
 
 以 `>` 开头的输入透传给用户 shell（见「`>` 透传」）；其余非斜杠输入交给模型；发送前对消息做两类展开（都只扫你的原始输入，附件正文不参与扫描）：`@路径` 附加文件——图片走图片通道，文本以 `<file>` 块拼进消息（上限 10 万字符，超出截断），目录与读不了的路径原样保留并提示；`$技能名`（`¥` 与 `$` 等价）命中已发现技能时把该技能的 SKILL.md 正文以 `<skill>` 块追加到本轮消息尾部（`$HOME`、`$100` 等未命中的写法静默原样保留），输入 `$` 或 `¥` 可弹出技能补全。运行中的取消用 Esc，Ctrl-C 不清行外不终止运行；`>` 透传执行期间按 Ctrl-C 是停掉这条命令。排队命令在下一轮重走同一分派器，不会被当作普通文本发给模型。命令清单（本表与补全菜单）按你的使用频次排序——补全输入过滤时前缀命中优先于子串模糊命中，同层按次数降序、同次数按字母 A→Z（`/exit` 不参与裸 `/` 的频次加权）；频次记在本地 `~/.aaa/data/command_usage.json`，缺失或损坏时回退字母序。
@@ -124,7 +125,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## 协作模式
 
-协作模式是当前对话的工作姿态，与权限边界和审批偏好（`/permissions`）正交：进入或切换不改变权限与审批，也不增删工具，只注入一段协作提示词。内置 `default`（默认态）与 `plan`（规划）；自定义模式放 `~/.aaa/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载），机制见 `docs/extending/collaboration-modes.md`。
+协作模式是当前对话的工作姿态，与权限边界和审批偏好（`/permissions`）正交：进入或切换不改变权限与审批，也不增删工具，只注入一段协作提示词。内置 `default`（默认态）与 `plan`（规划）；自定义模式放 `~/.aaa/agent/agents/<标识>/modes/<id>.md`（项目级 `.aaa/modes/` 随仓库信任加载），机制见 `docs/extending/collaboration-modes.md`。
 
 - `/<id>`：切入；已在该模式时再敲一次切回 `default`（toggle）。`/<id> <正文>`：切入并把正文直发。`/default`：显式回默认。跨模式直切无需先回 `default`；运行中切换被拒绝。
 - `plan` 闭环：模型产出 `<proposed_plan>…</proposed_plan>` 完整计划时，轮末弹出四选一面板——执行当前会话（保留上下文发执行指令）/ 清空上下文并执行（新会话只带计划正文）/ 留在 Plan 继续规划（`Esc`）/ 退出但不执行。面板优先于排队消息；面板挂起时直接输入新消息会关闭面板并按该输入处理。
