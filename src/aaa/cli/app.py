@@ -80,8 +80,9 @@ from .commands import (
     show_knowledge_status,
     show_memory_status,
 )
-from .commands.goal import goal_panel, set_goal_command
+from .commands.goal import goal_panel, goal_subcommand, set_goal_command
 from .commands.passthrough import attach_outputs, neutralize_tag
+from .commands.work import work_command
 from .controller import Controller
 from .errors import display_message, identify_exc
 from .git_status import read_status
@@ -1183,7 +1184,7 @@ def _run_application(
             elif controller.busy:
                 text = "Enter 插话 · Alt+Enter 排队 · Esc 打断" if session.default_buffer.text.strip() else "Esc 打断"
             else:
-                text = "⇧Tab 切换协作模式"
+                text = "⇧Tab 切换工作模式"
             return FormattedText([("class:status.hint", " " + text)])
 
         def invalidate() -> None:
@@ -1298,16 +1299,16 @@ def _run_application(
         @kb.add("s-tab", filter=~approval_filter)
         def _(event) -> None:
             if controller.busy:
-                print(f"{GLYPH['dot']} 运行中不能切换协作模式，请空闲后重试。")
+                print(f"{GLYPH['dot']} 运行中不能切换工作模式，请空闲后重试。")
                 return
-            if len([m for m in state.collaboration_modes if m.enabled]) < 2:
+            if len([m for m in state.work_modes if m.enabled]) < 2:
                 return
             try:
-                target = state.cycle_collaboration_mode()
+                target = state.cycle_work_mode()
             except ValueError as exc:
                 print(f"{GLYPH['fail']} {exc}")
                 return
-            print(f"{GLYPH['ok']} 协作模式：{target}")
+            print(f"{GLYPH['ok']} 工作模式：{target}")
             session.completer = state.completer
             event.app.invalidate()
 
@@ -1485,7 +1486,7 @@ def _run_application(
             above = (2 + bool(activity())
                      + (approval_size["rows"] if controller and controller.approval else 0)
                      + (len(plan_lines()) if plan_active() else 0)
-                     + (1 if bool(collaboration_badge()) else 0))
+                     + (1 if bool(work_mode_badge()) else 0))
             # Leave a terminal line outside the active area; long drafts scroll in the editor.
             available = max(1, size.rows - above - 1 - len(menu_rows()))
             draft_rows = editor.content.preferred_height(
@@ -1561,11 +1562,11 @@ def _run_application(
             filter=~is_done & approval_filter,
         )
 
-        def collaboration_badge() -> FormattedText:
-            """角标行：非 default 协作模式角标；目标进行中或暂停时另显示 GOAL 与剩余预算。"""
+        def work_mode_badge() -> FormattedText:
+            """角标行：非 default 工作模式角标；目标进行中或暂停时另显示 GOAL 与剩余预算。"""
             parts = []
-            spec = state.collaboration_spec(state.collaboration_mode)
-            if spec is not None and state.collaboration_mode != "default" and spec.badge:
+            spec = state.work_mode_spec(state.work_mode)
+            if spec is not None and state.work_mode != "default" and spec.badge:
                 parts.append(("class:picker.selected", f" {GLYPH['title']} {spec.badge}"))
             goal = state.goal
             if goal is not None and goal.status in (STATUS_ACTIVE, STATUS_PAUSED):
@@ -1579,8 +1580,8 @@ def _run_application(
             return FormattedText(parts)
 
         badge_view = ConditionalContainer(
-            Window(FormattedTextControl(collaboration_badge), height=1, wrap_lines=False),
-            filter=~is_done & Condition(lambda: bool(collaboration_badge())),
+            Window(FormattedTextControl(work_mode_badge), height=1, wrap_lines=False),
+            filter=~is_done & Condition(lambda: bool(work_mode_badge())),
         )
 
         def plan_lines() -> list:
@@ -1686,7 +1687,7 @@ def _run_application(
             if not background_wake:
                 background_results = controller.background_on_input()
             if (not auto_goal and not background_wake and state.goal is not None
-                    and state.collaboration_mode != "plan"
+                    and state.work_mode != "plan"
                     and state.goal.status == STATUS_PAUSED and state.goal.pause_kind == "needs_user"):
                 try:
                     state.resume_goal()
@@ -1845,13 +1846,13 @@ def _run_application(
                     print(f"{GLYPH['fail']} 没有第 {number} 轮；可用的轮次是 1–{turns[-1].number}。")
                     return
             if turn.number == 1:
-                state.select_session(None, keep_collaboration=True)
+                state.select_session(None, keep_work_mode=True)
                 clear_terminal()
                 print(f"{GLYPH['ok']} 已新建会话 {state.session_id}，回到第 1 轮之前。")
             else:
                 new_id = fork_before(state.runnable, state.session_id, turn.run_id, user_id=_user_id(state))
                 hud["carry_over"] = True
-                state.select_session(find_session(state.runnable, new_id, state.settings), keep_collaboration=True)
+                state.select_session(find_session(state.runnable, new_id, state.settings), keep_work_mode=True)
                 # 继承值落账一次：之后切走再切回或重启续接，都能从账本回填出同样的继承值。
                 try:
                     usage_ledger.record_base(state.session_id, hud["usage"], hud["cost"])
@@ -1877,7 +1878,7 @@ def _run_application(
                 return
             close_plan_panel()
             if index == 0:
-                state.set_collaboration_mode("default")
+                state.set_work_mode("default")
                 session.completer = state.completer
                 print(f"{GLYPH['ok']} 已切回 default，按计划开始执行。")
                 start_turn("请按上述计划开始实施。")
@@ -1891,7 +1892,7 @@ def _run_application(
                 # 留在 Plan 模式：不重建 Agent；队列若有待发消息则恢复 FIFO 派发。
                 controller.resume_queue()
             else:
-                state.set_collaboration_mode("default")
+                state.set_work_mode("default")
                 session.completer = state.completer
                 print(f"{GLYPH['ok']} 已退出 Plan 模式；未发送的排队消息保留在队列（Alt+Up 取回）。")
                 controller.redraw()
@@ -1905,25 +1906,25 @@ def _run_application(
             start_turn(text, images or at_images)
 
         def dispatch_mode_command(mode_id: str, text: str) -> None:
-            """协作模式命令：无参 toggle（default ↔ <id>）；带正文切入后直发正文。"""
+            """工作模式命令：无参 toggle（default ↔ <id>）；带正文切入后直发正文。"""
             body = text[len(f"/{mode_id}"):].strip()
             if not body:
-                target = "default" if state.collaboration_mode == mode_id else mode_id
+                target = "default" if state.work_mode == mode_id else mode_id
                 try:
-                    state.set_collaboration_mode(target)
+                    state.set_work_mode(target)
                 except ValueError as exc:
                     print(f"{GLYPH['fail']} {exc}")
                     return
-                print(f"{GLYPH['ok']} 协作模式：{state.collaboration_mode}")
+                print(f"{GLYPH['ok']} 工作模式：{state.work_mode}")
                 session.completer = state.completer
                 return
-            if state.collaboration_mode != mode_id:
+            if state.work_mode != mode_id:
                 try:
-                    state.set_collaboration_mode(mode_id)
+                    state.set_work_mode(mode_id)
                 except ValueError as exc:
                     print(f"{GLYPH['fail']} {exc}")
                     return
-                print(f"{GLYPH['ok']} 协作模式：{state.collaboration_mode}")
+                print(f"{GLYPH['ok']} 工作模式：{state.work_mode}")
                 session.completer = state.completer
             # 正文不再按命令解析，保留 @ 与 $ 展开后直发；回合结束停留在新模式。
             send_user_message(body)
@@ -1934,7 +1935,8 @@ def _run_application(
                 return
             name = text[1:].split(None, 1)[0] if text.startswith("/") and text[1:].strip() else ""
             builtin = {item[0][1:] for item in COMMANDS}
-            mode_ids = {m.id for m in state.collaboration_modes if m.enabled and m.id != "default"}
+            mode_ids = {m.id for m in state.work_modes
+                        if m.enabled and m.id not in ("default", "goal")}
             if not from_queue and controller.plan_proposal is not None:
                 # 计划面板挂起期间提交普通消息或斜杠命令：面板立即失效，按当前输入处理。
                 close_plan_panel()
@@ -1962,9 +1964,11 @@ def _run_application(
                         note_used("session")
                     handle_command(state, text)
                 elif name == "default" or name in mode_ids:
-                    print(f"{GLYPH['dot']} 运行中不能切换协作模式，请空闲后重试。")
+                    print(f"{GLYPH['dot']} 运行中不能切换工作模式，请空闲后重试。")
                 elif name == "goal":
                     print(f"{GLYPH['dot']} 目标运行中可按 Esc 暂停；/goal 管理面板请在本轮结束后打开。")
+                elif name == "work":
+                    print(f"{GLYPH['dot']} 运行中不能管理工作模式，请空闲后重试。")
                 elif text.startswith(">"):
                     print(f"{GLYPH['dot']} 运行中不能执行透传，请空闲后重试。")
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
@@ -1994,6 +1998,12 @@ def _run_application(
                 return
 
 
+            if name == "work":
+                action = work_command(state, text[len("/work"):].strip())
+                session.completer = state.completer
+                if action == "resume" and state.goal is not None:
+                    start_turn(build_continue_prompt(state.goal), auto_goal=True)
+                return
             handled = run_report(text) if is_report(text) else handle_command(state, text)
             if handled:
                 session.completer = state.completer
@@ -2010,6 +2020,11 @@ def _run_application(
                 session.completer = state.completer
                 if not argument:
                     action = goal_panel(state)
+                    if action == "resume" and state.goal is not None:
+                        start_turn(build_continue_prompt(state.goal), auto_goal=True)
+                    return
+                if argument.lower() in ("pause", "resume", "stop", "clear", "status"):
+                    action = goal_subcommand(state, argument)
                     if action == "resume" and state.goal is not None:
                         start_turn(build_continue_prompt(state.goal), auto_goal=True)
                     return
@@ -2232,7 +2247,7 @@ def _run_application(
 
         def plan_from_summary(summary: Dict):
             """plan 模式且本轮正常完成时，解析助手最终文本中的 <proposed_plan> 块。"""
-            if state.collaboration_mode != "plan":
+            if state.work_mode != "plan":
                 return None
             result = parse_plan(str(summary.get("content") or ""))
             if result.unclosed:
@@ -2247,7 +2262,7 @@ def _run_application(
             if controller is None or controller.shutdown or controller.busy:
                 return
             goal = state.goal
-            if goal is None or goal.status != STATUS_ACTIVE or state.collaboration_mode == "plan":
+            if goal is None or goal.status != STATUS_ACTIVE or state.work_mode == "plan":
                 return
             print(f"{GLYPH['dot']} 自动续跑（第 {goal.turns + 1} 轮）…")
             start_turn(text, auto_goal=True)

@@ -16,7 +16,10 @@ from fixtures import FakeModel, text
 
 from aaa import trust as trust_mod
 from aaa.cli import goal as goal_mod
+from aaa.cli.commands.goal import goal_subcommand
+from aaa.cli.commands.work import work_command
 from aaa.cli.goal import (
+    VERDICT_BLOCKED,
     VERDICT_CONTINUE,
     VERDICT_MET,
     VERDICT_NEEDS_USER,
@@ -34,12 +37,15 @@ from aaa.config.settings import Settings
 from aaa.runtime import prompt as prompt_mod
 from aaa.sessions import goals as goal_store
 from aaa.sessions.goals import (
+    PAUSE_BLOCKED,
     PAUSE_FAILURE,
     PAUSE_JUDGE_ERROR,
+    PAUSE_LIMIT,
     PAUSE_NEEDS_USER,
     PAUSE_NO_PROGRESS,
     PAUSE_PLAN,
     PAUSE_RESTORE,
+    PAUSE_SWITCH,
     STATUS_ACTIVE,
     STATUS_COMPLETED,
     STATUS_PAUSED,
@@ -213,14 +219,16 @@ class AdvanceGoalTest(unittest.TestCase):
         judge = judge_returning(VERDICT_CONTINUE, "继续")
         over_budget = make_goal(token_budget=100, tokens_used=50)
         outcome = self._advance(over_budget, summary(usage=(60, 0, 0, 0)), judge)
-        self.assertEqual(outcome.goal.status, STATUS_STOPPED)
-        self.assertIn("token 预算耗尽", outcome.goal.stop_reason)
-        self.assertIsNone(outcome.next_prompt)
+        self.assertEqual(outcome.goal.status, STATUS_ACTIVE)
+        self.assertEqual(outcome.goal.tokens_used, 110)
+        self.assertIsNotNone(outcome.next_prompt)
 
         last_turn = make_goal(max_turns=1)
         outcome = self._advance(last_turn, summary(usage=(10, 0, 0, 0)), judge)
-        self.assertEqual(outcome.goal.status, STATUS_STOPPED)
+        self.assertEqual(outcome.goal.status, STATUS_PAUSED)
+        self.assertEqual(outcome.goal.pause_kind, PAUSE_LIMIT)
         self.assertIn("轮次上限", outcome.goal.stop_reason)
+        self.assertIsNone(outcome.next_prompt)
 
     def test_needs_user_pauses_until_user_replies(self) -> None:
         judge = judge_returning(VERDICT_NEEDS_USER, "需要确认是否删除旧表")
@@ -234,23 +242,23 @@ class AdvanceGoalTest(unittest.TestCase):
         needs_user = judge_returning(VERDICT_NEEDS_USER, "需要确认")
         over_budget = self._advance(make_goal(token_budget=100, tokens_used=95),
                                     summary(usage=(10, 0, 0, 0)), needs_user)
-        self.assertEqual(over_budget.goal.status, STATUS_STOPPED)
-        self.assertIn("token 预算耗尽", over_budget.goal.stop_reason)
+        self.assertEqual(over_budget.goal.status, STATUS_PAUSED)
+        self.assertEqual(over_budget.goal.pause_kind, PAUSE_NEEDS_USER)
         self.assertIsNone(over_budget.next_prompt)
 
         last_turn = self._advance(make_goal(max_turns=1), summary(), needs_user)
-        self.assertEqual(last_turn.goal.status, STATUS_STOPPED)
-        self.assertIn("轮次上限", last_turn.goal.stop_reason)
+        self.assertEqual(last_turn.goal.status, STATUS_PAUSED)
+        self.assertEqual(last_turn.goal.pause_kind, PAUSE_LIMIT)
 
         judge_down = self._advance(make_goal(token_budget=100, tokens_used=95),
                                    summary(usage=(10, 0, 0, 0)), lambda g, t: (None, "超时"))
-        self.assertEqual(judge_down.goal.status, STATUS_STOPPED)
-        self.assertIn("token 预算耗尽", judge_down.goal.stop_reason)
+        self.assertEqual(judge_down.goal.status, STATUS_PAUSED)
+        self.assertEqual(judge_down.goal.pause_kind, PAUSE_JUDGE_ERROR)
 
         error = self._advance(make_goal(token_budget=100, tokens_used=95),
                               summary(usage=(10, 0, 0, 0), error=True), needs_user)
-        self.assertEqual(error.goal.status, STATUS_STOPPED)
-        self.assertIn("token 预算耗尽", error.goal.stop_reason)
+        self.assertEqual(error.goal.status, STATUS_PAUSED)
+        self.assertEqual(error.goal.pause_kind, PAUSE_FAILURE)
 
     def test_judge_failure_pauses(self) -> None:
         outcome = self._advance(make_goal(failures=1), summary(), lambda g, t: (None, "判定器请求失败：timeout"))
@@ -260,22 +268,44 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertIn("判定器不可用", outcome.notice)
         self.assertIsNone(outcome.next_prompt)
 
-    def test_error_and_empty_turn_pause_and_stop_at_limit(self) -> None:
+    def test_error_and_empty_turn_pause_and_retry_transient(self) -> None:
         judge = judge_returning(VERDICT_CONTINUE)
         failed = summary(error=True, error_type="RunError")
         first = self._advance(make_goal(), failed, judge)
         self.assertEqual((first.goal.status, first.goal.pause_kind), (STATUS_PAUSED, PAUSE_FAILURE))
         self.assertEqual(first.goal.failures, 1)
         second = self._advance(replace(first.goal, status=STATUS_ACTIVE), failed, judge)
-        self.assertEqual(second.goal.status, STATUS_STOPPED)
+        self.assertEqual(second.goal.status, STATUS_PAUSED)
+        self.assertEqual(second.goal.pause_kind, PAUSE_FAILURE)
         self.assertEqual(second.goal.failures, 2)
-        self.assertIn("连续运行失败", second.goal.stop_reason)
         empty = self._advance(make_goal(), {"content": "", "usage": (1, 0, 0, 0), "tool_log": []}, judge)
         self.assertEqual(empty.goal.pause_kind, PAUSE_FAILURE)
         self.assertIn("空响应", empty.goal.stop_reason)
         # 正常一轮清空失败计数。
         ok = self._advance(make_goal(failures=1), summary(tool_log=[{"tool": "x"}]), judge)
         self.assertEqual(ok.goal.failures, 0)
+
+        transient = summary(error=True, error_type="TimeoutError")
+        retry = self._advance(make_goal(), transient, judge)
+        self.assertEqual(retry.goal.status, STATUS_ACTIVE)
+        self.assertEqual(retry.goal.failures, 1)
+        self.assertIsNotNone(retry.next_prompt)
+        second_retry = self._advance(retry.goal, transient, judge)
+        third_retry = self._advance(second_retry.goal, transient, judge)
+        self.assertEqual(third_retry.goal.status, STATUS_ACTIVE)
+        paused = self._advance(third_retry.goal, transient, judge)
+        self.assertEqual((paused.goal.status, paused.goal.pause_kind), (STATUS_PAUSED, PAUSE_FAILURE))
+        self.assertEqual(paused.goal.failures, 4)
+
+    def test_blocked_verdict_pauses_without_auto_resume(self) -> None:
+        outcome = self._advance(
+            make_goal(), summary(),
+            judge_returning(VERDICT_BLOCKED, "当前授权无法访问外部服务"),
+        )
+        self.assertEqual(outcome.goal.status, STATUS_PAUSED)
+        self.assertEqual(outcome.goal.pause_kind, PAUSE_BLOCKED)
+        self.assertIsNone(outcome.next_prompt)
+        self.assertIn("无法完成", outcome.notice)
 
     def test_cancel_keeps_active_for_steering_without_counting_turn(self) -> None:
         goal = make_goal()
@@ -289,10 +319,14 @@ class AdvanceGoalTest(unittest.TestCase):
 
     def test_no_progress_pauses_after_threshold(self) -> None:
         judge = judge_returning(VERDICT_CONTINUE, "还在想")
-        first = self._advance(make_goal(), summary(content="只有描述"), judge)
+        first = self._advance(make_goal(max_turns=20), summary(content="只有描述"), judge)
         self.assertEqual(first.goal.status, STATUS_ACTIVE)
         self.assertEqual(first.goal.idle_turns, 1)
-        second = self._advance(first.goal, summary(content="还是没有工具"), judge)
+        current = first
+        for _ in range(6):
+            current = self._advance(current.goal, summary(content="还是没有工具"), judge)
+            self.assertEqual(current.goal.status, STATUS_ACTIVE)
+        second = self._advance(current.goal, summary(content="还是没有工具"), judge)
         self.assertEqual(second.goal.status, STATUS_PAUSED)
         self.assertEqual(second.goal.pause_kind, PAUSE_NO_PROGRESS)
         self.assertIsNone(second.next_prompt)
@@ -331,11 +365,11 @@ class GoalPromptTest(unittest.TestCase):
 
     def test_block_after_collaboration_block_with_new_rules(self) -> None:
         result = prompt_mod.instructions_for(
-            "read-only", set(), collaboration_mode="plan", collaboration_prompt="先规划",
+            "read-only", set(), work_mode="plan", work_mode_prompt="先规划",
             active_goal=make_goal().injection(),
         )
         self.assertTrue(result.endswith("</active_goal>"))
-        self.assertGreater(result.index("<active_goal>"), result.index("</collaboration_mode>"))
+        self.assertGreater(result.index("<active_goal>"), result.index("</work_mode>"))
         self.assertIn("<condition>", result)
         self.assertIn("独立判定器", result)
         for old in ("<goal_proposal>", "<goal_check>", "<goal_close>"):
@@ -394,8 +428,34 @@ class GoalStateTest(unittest.TestCase):
         loaded = goal_store.load(state.session_id, self.root / "sessions.db")
         self.assertEqual(loaded.condition, "pytest 全部通过")
         self.assertEqual(loaded.status, STATUS_ACTIVE)
-        # `/goal` 是内置命令，不在协作模式列表里。
-        self.assertNotIn("goal", [m.id for m in state.collaboration_modes])
+        # `goal` 是内置工作模式，同时保留独立 `/goal` 命令。
+        self.assertIn("goal", [m.id for m in state.work_modes])
+        self.assertEqual(state.work_mode, "goal")
+
+    def test_switching_away_from_goal_pauses_and_does_not_auto_resume(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("切换模式测试")
+        self.assertEqual(state.work_mode, "goal")
+        state.set_work_mode("default")
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_SWITCH))
+        state.set_work_mode("goal")
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_SWITCH))
+        state.resume_goal()
+        self.assertEqual(state.goal.status, STATUS_ACTIVE)
+
+    def test_work_command_shares_goal_control_and_stop_is_terminal(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("共享控制测试")
+        state.pause_goal("user")
+        self.assertEqual(work_command(state, "resume"), "resume")
+        self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_ACTIVE, ""))
+        goal_subcommand(state, "stop")
+        self.assertEqual(state.goal.status, STATUS_STOPPED)
+        self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").status, STATUS_STOPPED)
+        with self.assertRaises(ValueError):
+            state.resume_goal()
+        work_command(state, "clear")
+        self.assertIsNone(state.goal)
 
     def test_pause_resume_do_not_rebuild_and_clear_does(self) -> None:
         state = self._start(interactive=True)
@@ -444,7 +504,7 @@ class GoalStateTest(unittest.TestCase):
         self.assertEqual(state.goal.status, STATUS_PAUSED)
         self.assertIn("跨会话目标", state.runnable.instructions)
         with mock.patch.object(state, "rebuild_runnable", wraps=state.rebuild_runnable) as rebuild:
-            state.select_session(None, keep_collaboration=True)
+            state.select_session(None, keep_work_mode=True)
         self.assertNotEqual(state.session_id, home)
         self.assertEqual(state.goal.condition, "跨会话目标")
         self.assertEqual(state.goal.status, STATUS_PAUSED)
@@ -469,23 +529,25 @@ class GoalStateTest(unittest.TestCase):
     def test_plan_mode_pauses_and_resumes_goal(self) -> None:
         state = self._start(interactive=True)
         state.set_goal("规划期间暂停")
-        state.set_collaboration_mode("plan")
+        state.set_work_mode("plan")
         self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_PLAN))
         self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").status, STATUS_PAUSED)
-        state.set_collaboration_mode("default")
-        self.assertEqual(state.goal.status, STATUS_ACTIVE)
-        self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").status, STATUS_ACTIVE)
+        state.set_work_mode("default")
+        self.assertEqual(state.goal.status, STATUS_PAUSED)
+        self.assertEqual(
+            goal_store.load(state.session_id, self.root / "sessions.db").status, STATUS_PAUSED,
+        )
 
     def test_plan_mode_blocks_setting_and_resuming_goal(self) -> None:
         state = self._start(interactive=True)
-        state.set_collaboration_mode("plan")
+        state.set_work_mode("plan")
         with self.assertRaises(ValueError):
             state.set_goal("plan 里不能设目标")
         self.assertIsNone(state.goal)
-        self.assertEqual(state.collaboration_mode, "plan")
-        state.set_collaboration_mode("default")
+        self.assertEqual(state.work_mode, "plan")
+        state.set_work_mode("default")
         state.set_goal("离开 plan 再设")
-        state.set_collaboration_mode("plan")
+        state.set_work_mode("plan")
         self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_PLAN))
         with self.assertRaises(ValueError):
             state.resume_goal()
@@ -495,14 +557,14 @@ class GoalStateTest(unittest.TestCase):
         state = self._start(interactive=True)
         home = state.session_id
         state.set_goal("plan 暂停跨会话")
-        state.set_collaboration_mode("plan")
+        state.set_work_mode("plan")
         self.assertEqual(state.goal.pause_kind, PAUSE_PLAN)
         state.select_session(None)
         state.select_session(SimpleNamespace(session_id=home))
         self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_RESTORE))
         # 再进出 plan 不应把跨会话恢复的目标自动激活。
-        state.set_collaboration_mode("plan")
-        state.set_collaboration_mode("default")
+        state.set_work_mode("plan")
+        state.set_work_mode("default")
         self.assertEqual((state.goal.status, state.goal.pause_kind), (STATUS_PAUSED, PAUSE_RESTORE))
 
     def test_resume_keeps_failure_streak_and_refuses_exhausted_limits(self) -> None:
@@ -517,19 +579,29 @@ class GoalStateTest(unittest.TestCase):
             state.goal, summary(error=True, error_type="Boom"), "",
             judge=lambda g, t: (VERDICT_CONTINUE, ""), settings=state.settings,
         )
-        self.assertEqual(outcome.goal.status, STATUS_STOPPED)
-        self.assertIn("连续运行失败", outcome.goal.stop_reason)
+        self.assertEqual(outcome.goal.status, STATUS_PAUSED)
+        self.assertEqual(outcome.goal.pause_kind, PAUSE_FAILURE)
 
-        exhausted = replace(state.goal, status=STATUS_PAUSED, tokens_used=10_000, token_budget=10_000)
-        goal_store.save(state.session_id, exhausted, self.root / "sessions.db")
-        state.apply_goal(exhausted)
-        with self.assertRaises(ValueError):
-            state.resume_goal()
-        turn_exhausted = replace(exhausted, tokens_used=0, turns=5, max_turns=5)
+        # token 只读统计，不再阻止继续。
+        over_budget = replace(state.goal, status=STATUS_PAUSED, tokens_used=10_000, token_budget=10_000)
+        goal_store.save(state.session_id, over_budget, self.root / "sessions.db")
+        state.apply_goal(over_budget)
+        state.resume_goal()
+        self.assertEqual(state.goal.status, STATUS_ACTIVE)
+        # 轮次上限暂停后显式继续清零当前轮次额度。
+        turn_exhausted = replace(
+            state.goal, status=STATUS_PAUSED, pause_kind=PAUSE_LIMIT,
+            turns=5, turns_total=5, max_turns=5,
+        )
         goal_store.save(state.session_id, turn_exhausted, self.root / "sessions.db")
         state.apply_goal(turn_exhausted)
-        with self.assertRaises(ValueError):
-            state.resume_goal()
+        state.resume_goal()
+        self.assertEqual((state.goal.status, state.goal.turns, state.goal.turns_total), (STATUS_ACTIVE, 0, 5))
+        continued = goal_mod.advance_goal(
+            state.goal, summary(tool_log=[{"tool": "read_file"}]), "",
+            judge=lambda g, t: (VERDICT_CONTINUE, ""), settings=state.settings,
+        )
+        self.assertEqual((continued.goal.turns, continued.goal.turns_total), (1, 6))
 
     def test_pause_during_judge_is_not_overwritten_and_tokens_counted(self) -> None:
         state = self._start(interactive=True)

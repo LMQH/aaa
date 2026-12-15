@@ -17,6 +17,7 @@ from .settings import _config_command
 from .todos import _todos_command
 from .trust import _trust_command
 from .usage import _usage_command
+from .work import work_command
 
 
 def handle_command(state: AppState, text: str) -> bool:
@@ -113,10 +114,14 @@ def handle_command(state: AppState, text: str) -> bool:
         _permissions_command(state, text[len("/permissions"):].strip())
         return True
 
+    if text == "/work" or text.startswith("/work "):
+        work_command(state, text[len("/work"):].strip())
+        return True
+
     if text == "/default":
-        if state.collaboration_mode != "default":
-            state.set_collaboration_mode("default")
-            print(f"{GLYPH['ok']} 协作模式：default")
+        if state.work_mode != "default":
+            state.set_work_mode("default")
+            print(f"{GLYPH['ok']} 工作模式：default")
         return True
 
     if text == "/model" or text.startswith("/model "):

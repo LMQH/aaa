@@ -1,0 +1,57 @@
+"""`/work`：统一管理当前实例的工作模式与任务，子命令与 `/goal` 共用控制能力。"""
+
+from typing import Optional
+
+from ...sessions.goals import STATUS_ACTIVE, STATUS_PAUSED
+from .. import picker
+from ..render import sanitize
+from ..state import AppState
+from ..ui import GLYPH
+from .goal import format_status, goal_subcommand, goal_usage
+from .shared import _menu
+
+WORK_USAGE = "用法：/work [status|pause|resume|stop|clear]"
+
+
+def _goal_choices(state: AppState):
+    goal = state.goal
+    if goal is None:
+        return []
+    items = []
+    if goal.status == STATUS_ACTIVE:
+        items.append(picker.Item("pause", "暂停任务"))
+    elif goal.status == STATUS_PAUSED and getattr(state, "work_mode", "default") != "plan":
+        items.append(picker.Item("resume", "继续任务"))
+    if goal.status in (STATUS_ACTIVE, STATUS_PAUSED):
+        items.append(picker.Item("stop", "停止任务"))
+    items.append(picker.Item("clear", "解除任务"))
+    return items
+
+
+def work_command(state: AppState, argument: str) -> Optional[str]:
+    """执行 `/work`；`resume` 返回 'resume' 供外层发起续跑轮，其余返回 None。"""
+    argument = str(argument or "").strip()
+    if argument:
+        try:
+            return goal_subcommand(state, argument.split()[0])
+        except ValueError as exc:
+            print(f"{GLYPH['fail']} {exc}")
+            return None
+    print(f"{GLYPH['dot']} 当前工作模式：{getattr(state, 'work_mode', 'default')}")
+    if state.goal is None:
+        print(f"{GLYPH['dot']} 当前会话没有任务。{WORK_USAGE}；设定目标请用 {goal_usage().split('；')[0]}")
+        return None
+    for line in format_status(state.goal).splitlines():
+        print(sanitize(line))
+    choices = _goal_choices(state)
+    picked = _menu(
+        state, "工作", choices,
+        subtitle="Enter 选择 · Esc 返回 · /work status 查看详情",
+    )
+    if picked in (picker.BACK, picker.ABORT):
+        return None
+    try:
+        return goal_subcommand(state, str(picked))
+    except ValueError as exc:
+        print(f"{GLYPH['fail']} {exc}")
+        return None

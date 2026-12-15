@@ -24,7 +24,7 @@ from ..config.paths import (
 )
 from ..config.settings import Settings, save
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
-from ..extensions.protocol import CollaborationModeSpec, RenderInfo
+from ..extensions.protocol import RenderInfo, WorkModeSpec
 from ..knowledge import (
     EmbedModelConfig,
     KnowledgeEngineError,
@@ -45,6 +45,7 @@ from ..model import capabilities
 from ..model.catalog import Catalog, ModelRef, from_config, scope_of
 from ..model.governance import (
     CHAT_TABLE_DEEP,
+    ROLE_JUDGE,
     ROLE_KNOWLEDGE_EMBED,
     ROLE_MAIN,
     ROLE_MEMORY,
@@ -72,10 +73,13 @@ from ..runtime.delegation_registry import DelegationRegistry
 from ..sandbox import Sandbox, default_sandbox
 from ..sessions import goals as goal_store
 from ..sessions.goals import (
+    PAUSE_LIMIT,
     PAUSE_PLAN,
     PAUSE_RESTORE,
+    PAUSE_SWITCH,
     STATUS_ACTIVE,
     STATUS_PAUSED,
+    STATUS_STOPPED,
     Goal,
 )
 from ..sessions.query import new_session_id
@@ -242,10 +246,10 @@ def _open_knowledge(settings: Settings, catalog: Optional[Catalog] = None):
 _MIGRATED_KINDS = ("skills", "modes")
 
 
-def _declarative_extensions(discovery, project, trusted, registry):
-    """声明式扩展的最终形态：文件模板命令与协作模式，并入编程式扩展注册的命令与模式。
+def _declarative_extensions(discovery, project, trusted, registry, order: str = ""):
+    """声明式扩展的最终形态：文件模板命令与工作模式，并入编程式扩展注册的命令与模式。
 
-    命令里文件模板优先、不覆盖已有命令；协作模式按「内置 + 用户级 + 已信任项目级文件声明优先，
+    命令里文件模板优先、不覆盖已有命令；工作模式按「内置 + 用户级 + 已信任项目级文件声明优先，
     编程式注册补位」合并后以 `(order, id)` 排序。启动与 `> cd` 迁移后的重扫共用这一处。
     """
     commands = dict(discovery.commands)
@@ -258,13 +262,13 @@ def _declarative_extensions(discovery, project, trusted, registry):
     seen: set = set()
     for owner, spec in registry.modes:
         if spec.id in seen:
-            warnings.append(f"协作模式 {spec.id} 重复注册，先到先得（扩展 {owner}）")
+            warnings.append(f"工作模式 {spec.id} 重复注册，先到先得（扩展 {owner}）")
             continue
         seen.add(spec.id)
         if any(mode.id == spec.id for mode in modes):
             continue
         modes.append(spec)
-    modes.sort(key=lambda mode: (mode.order, mode.id))
+    modes = plugins.sort_modes(modes, order)
     for warning in warnings:
         logging.getLogger(__name__).warning("%s", warning)
     return commands, modes, warnings
@@ -318,10 +322,10 @@ class AppState:
     report_lines: Optional[List] = None
     # 页内容按可用宽高生成，首项为打开时的选中页。
     report_pages: Optional[List[Callable[[int, int], list]]] = None
-    # 协作模式注册表（已按 (order, id) 排序）与当前协作模式：交互主会话的内存运行态，
+    # 工作模式注册表（已按 (order, id) 排序）与当前工作模式：交互主会话的内存运行态，
     # 非交互固定 default；不写入 sessions.db。
-    collaboration_modes: Tuple[CollaborationModeSpec, ...] = ()
-    collaboration_mode: str = "default"
+    work_modes: Tuple[WorkModeSpec, ...] = ()
+    work_mode: str = "default"
     # 当前挂起的计划审查提议；只在产出当轮末尾有效，面板关闭即清空。
     active_plan_proposal: Optional[Any] = None
     # 当前会话的目标契约（完成条件 + 预算 + 状态）；持久化在 sessions.db 的 aaa_session_goal。
@@ -372,7 +376,8 @@ class AppState:
         registry = ExtensionRegistry()
         load_extensions(discovery.python, registry, settings)
         set_default_registry(registry)
-        commands, modes, mode_warnings = _declarative_extensions(discovery, project, trusted, registry)
+        commands, modes, mode_warnings = _declarative_extensions(
+            discovery, project, trusted, registry, str(settings.get("modes.order") or ""))
         source_labels = _SOURCE_LABELS
         # 成功加载的数量只进 startup_lines；这里留失败与告警明细。
         project_note = ""
@@ -389,7 +394,7 @@ class AppState:
             project_note += f"加载失败 {len(failed)} 个：{'、'.join(failed)}（详见 ~/.aaa/logs/aaa.log）。"
         if mode_warnings:
             project_note += (
-                f"协作模式告警 {len(mode_warnings)} 条：{mode_warnings[0]}"
+                f"工作模式告警 {len(mode_warnings)} 条：{mode_warnings[0]}"
                 + ("…" if len(mode_warnings) > 1 else "")
             )
         extra_tools = [*mcp_functions]
@@ -405,7 +410,7 @@ class AppState:
         completer = SlashCompleter(
             [ref.display for ref in scope], settings,
             extra_commands=[
-                (f"/{m.id}", f"[协作模式] {m.description or m.name}")
+                (f"/{m.id}", f"[工作模式] {m.description or m.name}")
                 for m in modes if m.id != "default"
             ] + [
                 (f"/{c.name}", f"[{source_labels[c.source]}] 自定义命令")
@@ -466,7 +471,7 @@ class AppState:
             project_note=project_note,
             approval=approval,
             sandbox=sandbox,
-            collaboration_modes=tuple(modes),
+            work_modes=tuple(modes),
             active_main_target=main_target,
             interactive=bool(interactive),
         )
@@ -499,8 +504,8 @@ class AppState:
     def delegation_owner(self) -> tuple[str, str]:
         return str(self.settings.get("memory.user_id")), self.session_id
 
-    def select_session(self, session: AgentSession | None, *, keep_collaboration: bool = False) -> None:
-        """新建或续接 Agent 会话；除 `/fork` 显式保留外，协作模式重置回 default。
+    def select_session(self, session: AgentSession | None, *, keep_work_mode: bool = False) -> None:
+        """新建或续接 Agent 会话；除 `/fork` 显式保留外，工作模式重置回 default。
 
         目标契约随会话持久化：离开会话时进行中的目标转暂停；`/fork` 复制一份暂停目标；
         切回或续接恢复该会话的目标（进行中一律转暂停，需用户显式继续）。仅当注入系统
@@ -516,7 +521,7 @@ class AppState:
         if self.interactive:
             if previous_goal is not None and previous_goal.status == STATUS_ACTIVE:
                 goal_store.pause(previous_session, PAUSE_RESTORE, DB_FILE)
-            if keep_collaboration and previous_goal is not None:
+            if keep_work_mode and previous_goal is not None:
                 goal_store.copy(previous_session, session_id, DB_FILE)
         self.session_id = session_id
         self.approved.clear()
@@ -532,8 +537,8 @@ class AppState:
                 loaded = goal_store.pause(session_id, PAUSE_RESTORE, DB_FILE)
         self.goal = loaded
         try:
-            if not keep_collaboration and self.collaboration_mode != "default":
-                self.set_collaboration_mode("default")
+            if not keep_work_mode and self.work_mode != "default":
+                self.set_work_mode("default")
             elif self.active_goal_sections() != previous_injection:
                 self.rebuild_runnable()
         except Exception:
@@ -541,7 +546,7 @@ class AppState:
                 goal_store.save(previous_session, previous_goal, DB_FILE)
             if target_before is not None:
                 goal_store.save(session_id, target_before, DB_FILE)
-            elif keep_collaboration:
+            elif keep_work_mode:
                 goal_store.delete(session_id, DB_FILE)
             self.goal = previous_goal
             self.session_id = previous_session
@@ -553,47 +558,47 @@ class AppState:
             self.background_delegation.cancel_owner(
                 (str(self.settings.get("memory.user_id")), previous_session))
 
-    def collaboration_spec(self, mode_id: str) -> Optional[CollaborationModeSpec]:
+    def work_mode_spec(self, mode_id: str) -> Optional[WorkModeSpec]:
         """注册表里已启用的模式声明；不存在或已停用返回 None。"""
-        return next((m for m in self.collaboration_modes if m.id == mode_id and m.enabled), None)
+        return next((m for m in self.work_modes if m.id == mode_id and m.enabled), None)
 
-    def collaboration_prompt(self, mode_id: str) -> str:
-        """渲染协作模式提示词：字符串直取，callable 收 RenderInfo；失败视为空并记日志。"""
-        spec = self.collaboration_spec(mode_id)
+    def work_mode_prompt(self, mode_id: str) -> str:
+        """渲染工作模式提示词：字符串直取，callable 收 RenderInfo；失败视为空并记日志。"""
+        spec = self.work_mode_spec(mode_id)
         if spec is None or mode_id == "default":
             return ""
         instructions = spec.instructions
         if callable(instructions):
             try:
                 return str(instructions(RenderInfo(
-                    mode=self.mode, extension="", collaboration_mode=mode_id,
+                    mode=self.mode, extension="", work_mode=mode_id,
                 ))).strip()
             except Exception:
                 logging.getLogger(__name__).warning(
-                    "协作模式 %s 的提示词渲染失败", mode_id, exc_info=True)
+                    "工作模式 %s 的提示词渲染失败", mode_id, exc_info=True)
                 return ""
         return str(instructions).strip()
 
-    def set_collaboration_mode(self, mode_id: str) -> None:
-        """切换协作模式：重建执行体同步提示词；进入 plan 暂停目标自动续跑，离开恢复。
+    def set_work_mode(self, mode_id: str) -> None:
+        """切换工作模式：重建执行体同步提示词；进入 plan 暂停目标自动续跑，离开恢复。
 
-        幂等跳过同值；构造失败时回滚协作模式与目标状态并把错误抛给调用方。
+        幂等跳过同值；构造失败时回滚工作模式与目标状态并把错误抛给调用方。
         """
-        if self.collaboration_spec(mode_id) is None:
-            raise ValueError(f"未知协作模式：{mode_id}")
-        if mode_id == self.collaboration_mode:
+        if self.work_mode_spec(mode_id) is None:
+            raise ValueError(f"未知工作模式：{mode_id}")
+        if mode_id == self.work_mode:
             return
-        previous = self.collaboration_mode
+        previous = self.work_mode
         previous_goal = self.goal
-        self.collaboration_mode = mode_id
+        self.work_mode = mode_id
         try:
             goal = self.goal
             if goal is not None:
                 if mode_id == "plan" and goal.status == STATUS_ACTIVE:
                     self.goal = replace(goal, status=STATUS_PAUSED, pause_kind=PAUSE_PLAN)
-                elif (previous == "plan" and mode_id != "plan" and goal.status == STATUS_PAUSED
-                      and goal.pause_kind == PAUSE_PLAN):
-                    self.goal = replace(goal, status=STATUS_ACTIVE, pause_kind="")
+                elif (previous == "goal" and mode_id != "goal"
+                      and goal.status == STATUS_ACTIVE):
+                    self.goal = replace(goal, status=STATUS_PAUSED, pause_kind=PAUSE_SWITCH)
             if self.goal is not goal:
                 goal_store.save(self.session_id, self.goal, DB_FILE)
             self.rebuild_runnable()
@@ -601,7 +606,7 @@ class AppState:
             if previous_goal is not None and self.goal is not previous_goal:
                 goal_store.save(self.session_id, previous_goal, DB_FILE)
             self.goal = previous_goal
-            self.collaboration_mode = previous
+            self.work_mode = previous
             raise
 
     def active_goal_sections(self) -> str:
@@ -623,13 +628,16 @@ class AppState:
     def set_goal(self, condition: str, *, token_budget: Optional[int] = None,
                  max_turns: Optional[int] = None) -> Goal:
         """由用户设定（或替换）当前会话目标并开始持久化；注入生效失败则回滚。"""
-        if self.collaboration_mode == "plan":
+        if self.work_mode == "plan":
             raise ValueError("当前处于 plan 模式，请先切回 default 再设定目标")
         condition = str(condition or "").strip()
         budget = int(token_budget if token_budget is not None else self.settings.get("goal.token_budget"))
         turns = int(max_turns if max_turns is not None else self.settings.get("goal.max_turns"))
         goal = Goal(condition=condition, token_budget=budget, max_turns=turns)
         previous = self.goal
+        previous_mode = self.work_mode
+        # `/goal` 是 goal 内置工作模式的入口命令：设定目标即进入 goal 模式并重建执行体。
+        self.work_mode = "goal"
         goal_store.save(self.session_id, goal, DB_FILE)
         try:
             self._apply_goal_state(goal)
@@ -639,6 +647,7 @@ class AppState:
             else:
                 goal_store.save(self.session_id, previous, DB_FILE)
             self.goal = previous
+            self.work_mode = previous_mode
             raise
         return goal
 
@@ -661,18 +670,28 @@ class AppState:
             return goal
         if goal.status != STATUS_PAUSED:
             raise ValueError("只有已暂停的目标可以继续；请重新设定目标")
-        if self.collaboration_mode == "plan":
-            raise ValueError("当前处于 plan 模式，离开后目标会自动恢复；如需现在继续请先切回 default")
-        if goal.tokens_used >= goal.token_budget:
-            raise ValueError("token 预算已用完；请重新设定目标")
-        if goal.turns >= goal.max_turns:
-            raise ValueError("轮次已用完；请重新设定目标")
+        if self.work_mode == "plan":
+            raise ValueError("当前处于 plan 模式，离开后目标保持暂停；如需现在继续请先切回 default 并显式继续")
+        if goal.pause_kind == PAUSE_LIMIT:
+            goal = replace(goal, turns=0, turns_total=max(goal.turns_total, goal.turns))
+        elif goal.turns >= goal.max_turns:
+            raise ValueError("轮次已用完；请显式处理轮次上限后继续")
         resumed = replace(
             goal, status=STATUS_ACTIVE, pause_kind="", stop_reason="", idle_turns=0,
         )
         goal_store.save(self.session_id, resumed, DB_FILE)
         self._apply_goal_state(resumed)
         return resumed
+
+    def stop_goal(self, reason: str = "用户停止") -> Goal:
+        """正式停止当前目标：保留记录与统计，撤销继续能力。"""
+        goal = self.goal
+        if goal is None:
+            raise ValueError("当前会话没有目标")
+        stopped = replace(goal, status=STATUS_STOPPED, stop_reason=str(reason or "用户停止"))
+        goal_store.save(self.session_id, stopped, DB_FILE)
+        self._apply_goal_state(stopped)
+        return stopped
 
     def clear_goal(self) -> None:
         """解除当前会话的目标并让提示词生效；失败时目标保持原样，错误抛给调用方。"""
@@ -691,14 +710,18 @@ class AppState:
         """接收回合结束后已落库的目标新状态（判定/预算/状态变化）。"""
         self._apply_goal_state(goal)
 
-    def cycle_collaboration_mode(self) -> str:
-        """沿注册表 `(order, id)` 顺序循环到下一个已启用模式；仅内置时即 default → plan。"""
-        ids = [m.id for m in self.collaboration_modes if m.enabled]
+    def cycle_work_mode(self) -> str:
+        """沿配置顺序（`modes.order`）或 `(order, id)` 循环到下一个已启用模式。"""
+        ordered = plugins.sort_modes(
+            [m for m in self.work_modes if m.enabled],
+            str(self.settings.get("modes.order") or ""),
+        )
+        ids = [m.id for m in ordered]
         if len(ids) < 2:
-            return self.collaboration_mode
-        index = ids.index(self.collaboration_mode) if self.collaboration_mode in ids else 0
+            return self.work_mode
+        index = ids.index(self.work_mode) if self.work_mode in ids else 0
         target = ids[(index + 1) % len(ids)]
-        self.set_collaboration_mode(target)
+        self.set_work_mode(target)
         return target
 
     def set_permissions(
@@ -820,6 +843,9 @@ class AppState:
     def resolved_tiny_target(self) -> ResolvedTarget:
         return resolve_role(ROLE_TINY, self.settings.governance(), self.catalog, self.secret_default_ref())
 
+    def resolved_judge_target(self) -> ResolvedTarget:
+        return resolve_role(ROLE_JUDGE, self.settings.governance(), self.catalog, self.secret_default_ref())
+
     def run_attribution(self) -> Dict[str, Any]:
         return build_channel_attribution(self.resolved_main_target(), self.resolved_memory_target())
 
@@ -829,6 +855,10 @@ class AppState:
         prefix = f"{main.requested_table}:" if main.requested_table else ""
         suffix = f"({main.primary.thinking})" if main.primary.thinking != THINKING_DEFAULT else ""
         return f"{prefix}{main.primary.model_id}{suffix}"
+
+    def effective_sandbox_mode(self) -> str:
+        """模式阶段约束：只允许收窄权限；plan 阶段强制只读，不修改用户权限配置。"""
+        return "read-only" if self.work_mode == "plan" else self.mode
 
     def _build_runnable_for(
         self,
@@ -847,7 +877,7 @@ class AppState:
             catalog,
             main_target.primary.provider,
             main_target.primary.model_id,
-            self.mode,
+            self.effective_sandbox_mode(),
             settings,
             extra_tools=self.extra_tools,
             skills=self.plugin_skills,
@@ -859,8 +889,8 @@ class AppState:
             extensions=self.extension_registry,
             sandbox=self.sandbox,
             approval=self.approval,
-            collaboration_mode=self.collaboration_mode,
-            collaboration_prompt=self.collaboration_prompt(self.collaboration_mode),
+            work_mode=self.work_mode,
+            work_mode_prompt=self.work_mode_prompt(self.work_mode),
             active_goal=self.active_goal_sections(),
             thinking=main_target.primary.thinking,
             fallback_entries=main_target.fallbacks,
@@ -888,15 +918,15 @@ class AppState:
             "approval": self.approval,
             "memory": mem_label,
             "knowledge": kb_label,
-            "collaboration_mode": self.collaboration_mode,
+            "work_mode": self.work_mode,
         }
 
     def _refresh_completer(self) -> None:
         self.completer = SlashCompleter(
             [ref.display for ref in self.scope()], self.settings,
             extra_commands=[
-                (f"/{m.id}", f"[协作模式] {m.description or m.name}")
-                for m in self.collaboration_modes if m.id != "default" and m.enabled
+                (f"/{m.id}", f"[工作模式] {m.description or m.name}")
+                for m in self.work_modes if m.id != "default" and m.enabled
             ] + [
                 (f"/{c.name}", f"[{_SOURCE_LABELS[c.source]}] 自定义命令")
                 for c in self.plugin_commands.values()
@@ -919,9 +949,9 @@ class AppState:
         self.context_tokens = None
 
     def reload_project_extensions(self, *, ask=None) -> None:
-        """按当前目录重扫项目级声明式扩展（命令、技能、协作模式），替换上一次的发现结果。
+        """按当前目录重扫项目级声明式扩展（命令、技能、工作模式），替换上一次的发现结果。
 
-        进入未信任仓库时只对技能与协作模式两类合并询问一次，拒绝即不加载。MCP、Python
+        进入未信任仓库时只对技能与工作模式两类合并询问一次，拒绝即不加载。MCP、Python
         扩展、记忆引擎与动画不参与：它们保持启动时的装配，重启生效。
         """
         project = plugins.project_dirs() if bool(self.settings.get("project.enabled")) else None
@@ -932,35 +962,38 @@ class AppState:
             project, trusted=trusted,
             skills_user_dirs=plugins.resolve_user_skill_dirs(self.settings, default_dirs=SKILLS_DIRS),
         )
-        commands, modes, _ = _declarative_extensions(discovery, project, trusted, self.extension_registry)
+        commands, modes, _ = _declarative_extensions(
+            discovery, project, trusted, self.extension_registry,
+            str(self.settings.get("modes.order") or ""),
+        )
         self.plugin_commands = commands
         self.plugin_skills = discovery.skills
         self.skill_sources = discovery.skill_sources
         self.skill_packs = discovery.skill_packs
         self.skill_pack_info = discovery.pack_info
-        self.collaboration_modes = tuple(modes)
+        self.work_modes = tuple(modes)
 
     def migrate_cwd(self, target: str, *, ask=None) -> None:
         """把会话工作目录迁到 `target`：项目根变化时先重扫声明式扩展，再重建执行体。
 
         重建取的是重扫后的技能与工具，顺序不能反。任何一步失败都回到迁移前的目录、`PWD`、
-        扩展装配、执行体与协作模式，错误抛给调用方；`os.chdir` 自己失败时什么都没变。
+        扩展装配、执行体与工作模式，错误抛给调用方；`os.chdir` 自己失败时什么都没变。
         迁移成功后把迁移前的目录记在 `previous_cwd`。
         """
         previous_cwd, previous_pwd = os.getcwd(), os.environ.get("PWD")
         previous_root = plugins.project_root()
         before = (self.runnable, self.context_tokens, self.plugin_commands, self.plugin_skills,
-                  self.skill_sources, self.skill_packs, self.skill_pack_info, self.collaboration_modes,
-                  self.collaboration_mode)
+                  self.skill_sources, self.skill_packs, self.skill_pack_info, self.work_modes,
+                  self.work_mode)
         os.chdir(target)
         try:
             # os.chdir 不动环境里的 PWD：同步一次，之后起的子进程才看得到新目录。
             os.environ["PWD"] = os.getcwd()
             if plugins.project_root() != previous_root:
                 self.reload_project_extensions(ask=ask)
-            if self.collaboration_spec(self.collaboration_mode) is None:
+            if self.work_mode_spec(self.work_mode) is None:
                 # 当前模式来自旧项目的文件声明，重扫后已不存在。
-                self.collaboration_mode = "default"
+                self.work_mode = "default"
             self.rebuild_runnable()
         except Exception:
             os.chdir(previous_cwd)
@@ -969,8 +1002,8 @@ class AppState:
             else:
                 os.environ["PWD"] = previous_pwd
             (self.runnable, self.context_tokens, self.plugin_commands, self.plugin_skills,
-             self.skill_sources, self.skill_packs, self.skill_pack_info, self.collaboration_modes,
-             self.collaboration_mode) = before
+             self.skill_sources, self.skill_packs, self.skill_pack_info, self.work_modes,
+             self.work_mode) = before
             raise
         self.previous_cwd = previous_cwd
 

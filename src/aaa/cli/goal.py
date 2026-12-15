@@ -19,12 +19,15 @@ from ..model.provider import build_model
 from ..runtime.prompt import goal_guidance
 from ..sessions import goals as goal_store
 from ..sessions.goals import (
+    PAUSE_BLOCKED,
     PAUSE_FAILURE,
     PAUSE_JUDGE_ERROR,
+    PAUSE_LIMIT,
     PAUSE_NEEDS_USER,
     PAUSE_NO_PROGRESS,
     PAUSE_PLAN,
     PAUSE_RESTORE,
+    PAUSE_SWITCH,
     STATUS_ACTIVE,
     STATUS_COMPLETED,
     STATUS_PAUSED,
@@ -37,7 +40,8 @@ logger = logging.getLogger(__name__)
 VERDICT_MET = "met"
 VERDICT_CONTINUE = "continue"
 VERDICT_NEEDS_USER = "needs_user"
-VERDICTS = (VERDICT_MET, VERDICT_CONTINUE, VERDICT_NEEDS_USER)
+VERDICT_BLOCKED = "blocked"
+VERDICTS = (VERDICT_MET, VERDICT_CONTINUE, VERDICT_NEEDS_USER, VERDICT_BLOCKED)
 
 STATUS_LABELS = {
     STATUS_ACTIVE: "进行中",
@@ -55,9 +59,10 @@ JUDGE_SYSTEM = (
     "本轮执行记录中的工具结果与最终回复是证据：只有当记录中出现足以证明条件满足的"
     "真实工具输出或可见结果时才可判 met；只有助手口头声称完成不算证据。\n"
     "输出严格 JSON，不要代码块或多余文字："
-    '{"verdict":"met|continue|needs_user","reason":"不超过80字的中文理由"}\n'
+    '{"verdict":"met|continue|needs_user|blocked","reason":"不超过80字的中文理由"}\n'
     "- met：条件已被记录证明满足。\n"
     "- needs_user：需要用户提供信息、授权或做决定才能继续。\n"
+    "- blocked：当前条件或授权下客观无法完成，需说明已尝试路径与解除条件。\n"
     "- continue：尚未满足，但可以继续自主推进。"
 )
 
@@ -80,10 +85,13 @@ def status_label(goal: Goal) -> str:
 
 def format_status(goal: Goal) -> str:
     """多行状态摘要：目标、状态、用量/预算、最近判定或停止原因。"""
+    turn_line = f"轮次 {goal.turns}/{goal.max_turns}"
+    if goal.turns_total > goal.turns:
+        turn_line += f"（累计 {goal.turns_total}）"
     lines = [
         f"目标：{goal.condition}",
-        f"状态：{status_label(goal)} · token {fmt_tokens(goal.tokens_used)}/{fmt_tokens(goal.token_budget)}"
-        f" · 轮次 {goal.turns}/{goal.max_turns}",
+        f"状态：{status_label(goal)} · 已用 token {fmt_tokens(goal.tokens_used)}"
+        f" · {turn_line}",
     ]
     if goal.status == STATUS_PAUSED:
         if goal.pause_kind == PAUSE_NEEDS_USER:
@@ -95,9 +103,15 @@ def format_status(goal: Goal) -> str:
         elif goal.pause_kind == PAUSE_FAILURE:
             detail = f"本轮运行失败：{goal.stop_reason or goal.last_reason}"
         elif goal.pause_kind == PAUSE_PLAN:
-            detail = "当前处于 plan 模式，离开后自动恢复"
+            detail = "当前处于 plan 模式，离开后保持暂停，需要时选择「继续目标」"
         elif goal.pause_kind == PAUSE_RESTORE:
             detail = "切换会话、重启或续接后暂停，需要时选择「继续目标」"
+        elif goal.pause_kind == PAUSE_SWITCH:
+            detail = "已切换工作模式，需要时选择「继续目标」"
+        elif goal.pause_kind == PAUSE_BLOCKED:
+            detail = f"当前条件下无法完成：{goal.last_reason or goal.stop_reason or '需要用户处理后重新批准'}"
+        elif goal.pause_kind == PAUSE_LIMIT:
+            detail = "达到轮次上限；显式继续会恢复一轮额度"
         else:
             detail = "由用户暂停"
         lines.append(f"暂停原因：{detail}")
@@ -154,7 +168,7 @@ def goal_kickoff_message(goal: Goal) -> str:
     return (
         "目标已设定，请开始工作并持续向完成条件推进。\n"
         f"目标条件：{goal.condition}\n"
-        f"预算：{fmt_tokens(goal.token_budget)} tokens，轮次上限 {goal.max_turns}。\n\n"
+        f"轮次上限：{goal.max_turns}。\n\n"
         f"{goal_guidance()}"
     )
 
@@ -165,8 +179,7 @@ def build_continue_prompt(goal: Goal) -> str:
         "自动续跑：目标尚未达成。\n"
         f"目标条件：{goal.condition}\n"
         f"上次判定：{goal.last_reason or '未达成'}\n"
-        f"已用 {fmt_tokens(goal.tokens_used)}/{fmt_tokens(goal.token_budget)} tokens，"
-        f"第 {goal.turns}/{goal.max_turns} 轮。\n\n"
+        f"已用 {fmt_tokens(goal.tokens_used)} tokens，第 {goal.turns}/{goal.max_turns} 轮。\n\n"
         f"{goal_guidance()}"
     )
 
@@ -241,7 +254,8 @@ def judge_goal(state, goal: Goal, transcript: str) -> Tuple[Optional[str], str]:
     """调用独立便宜模型判定目标是否达成；失败重试一次，仍失败返回 (None, 原因)。"""
     settings = state.settings
     try:
-        target = state.resolved_tiny_target().primary
+        resolved = getattr(state, "resolved_judge_target", None)
+        target = (resolved() if callable(resolved) else state.resolved_tiny_target()).primary
         channel, model = state.catalog.require(target.provider, target.model_id)
         timeout = float(settings.get("goal.judge_timeout"))
         client = build_model(channel, model, settings, timeout=timeout)
@@ -250,7 +264,8 @@ def judge_goal(state, goal: Goal, transcript: str) -> Tuple[Optional[str], str]:
         return None, f"判定器模型不可用：{exc}"
     messages = evaluator_messages(goal, transcript)
     last_error = ""
-    for attempt in range(2):
+    retries = max(0, int(settings.get("goal.judge_retries")))
+    for attempt in range(retries + 1):
         try:
             response = client.response(messages)
             parsed = parse_verdict(getattr(response, "content", response))
@@ -280,6 +295,19 @@ class GoalOutcome:
     next_prompt: Optional[str] = None
 
 
+_TRANSIENT_FAILURE_HINTS = (
+    "timeout", "timed out", "time out", "connection", "connect", "reset",
+    "temporarily unavailable", "overloaded", "service unavailable",
+    "500", "502", "503", "504", "bad gateway", "gateway timeout",
+)
+
+
+def is_transient_failure(summary: Dict) -> bool:
+    """仅在错误文本可可靠判断为瞬时网络/服务故障时允许自动重试。"""
+    text = " ".join(str(summary.get(key) or "") for key in ("error_type", "error_id", "error_message", "message")).lower()
+    return any(hint in text for hint in _TRANSIENT_FAILURE_HINTS)
+
+
 def advance_goal(
     goal: Goal,
     summary: Dict,
@@ -292,22 +320,21 @@ def advance_goal(
     if goal.status != STATUS_ACTIVE:
         return GoalOutcome(goal)
     turns = goal.turns + 1
+    turns_total = max(goal.turns_total, goal.turns) + 1
     tokens_used = goal.tokens_used + turn_tokens(summary)
-    base = replace(goal, turns=turns, tokens_used=tokens_used)
+    base = replace(goal, turns=turns, turns_total=turns_total, tokens_used=tokens_used)
 
     def exhausted(current: Goal) -> Optional[GoalOutcome]:
-        if current.tokens_used >= current.token_budget:
-            stopped = replace(
-                current, status=STATUS_STOPPED,
-                stop_reason=f"token 预算耗尽（{fmt_tokens(current.tokens_used)}/{fmt_tokens(current.token_budget)}）",
-            )
-            return GoalOutcome(stopped, True, f"目标已停止：{stopped.stop_reason}")
+        # token 仅作只读统计，不再作为停止条件。
         if current.turns >= current.max_turns:
-            stopped = replace(
-                current, status=STATUS_STOPPED,
+            paused = replace(
+                current, status=STATUS_PAUSED, pause_kind=PAUSE_LIMIT,
                 stop_reason=f"达到轮次上限（{current.turns}/{current.max_turns}）",
             )
-            return GoalOutcome(stopped, True, f"目标已停止：{stopped.stop_reason}")
+            return GoalOutcome(
+                paused, True,
+                f"目标已暂停：达到轮次上限（{current.turns}/{current.max_turns}）。显式继续将恢复一轮额度。",
+            )
         return None
 
     if summary.get("cancelled") or summary.get("interrupted"):
@@ -326,21 +353,26 @@ def advance_goal(
         failure_text = "空响应"
     if failure_text:
         failures = goal.failures + 1
-        limit = int(settings.get("goal.max_consecutive_failures"))
+        retries = max(0, int(settings.get("goal.failure_retries")))
         failed = replace(base, failures=failures)
-        if failures >= limit:
-            stopped = replace(
-                failed, status=STATUS_STOPPED,
-                stop_reason=f"连续运行失败 {failures} 次（最近：{failure_text}）",
+        if is_transient_failure(summary) and failures <= retries:
+            retrying = replace(failed, stop_reason=f"{failure_text}（自动重试 {failures}/{retries}）")
+            limit = exhausted(retrying)
+            if limit is not None:
+                return limit
+            return GoalOutcome(
+                retrying, True,
+                f"本轮{failure_text}，自动重试 {failures}/{retries}。",
+                "上一轮遇到瞬时故障未完成，请重试并继续推进目标。",
             )
-            return GoalOutcome(stopped, True, f"目标已停止：{stopped.stop_reason}")
         paused = replace(
             failed, status=STATUS_PAUSED, pause_kind=PAUSE_FAILURE,
-            stop_reason=f"{failure_text}（连续第 {failures}/{limit} 次）",
+            stop_reason=failure_text if not is_transient_failure(summary)
+            else f"{failure_text}（已重试 {retries} 次）",
         )
-        stopped = exhausted(paused)
-        if stopped is not None:
-            return stopped
+        limit = exhausted(paused)
+        if limit is not None:
+            return limit
         return GoalOutcome(paused, True, f"目标已暂停：本轮{failure_text}。打开 /goal 选择「继续目标」可重试。")
 
     transcript = format_turn_transcript(summary, user_text)
@@ -367,14 +399,25 @@ def advance_goal(
         return GoalOutcome(
             done, True,
             "目标达成：" + reason
-            + f"（已用 {fmt_tokens(done.tokens_used)}/{fmt_tokens(done.token_budget)} tokens，"
-              f"{done.turns}/{done.max_turns} 轮）",
+            + f"（已用 {fmt_tokens(done.tokens_used)} tokens，{done.turns}/{done.max_turns} 轮）",
+        )
+    if verdict == VERDICT_BLOCKED:
+        paused = replace(
+            judged, status=STATUS_PAUSED, pause_kind=PAUSE_BLOCKED,
+            stop_reason=reason,
+        )
+        limit = exhausted(paused)
+        if limit is not None:
+            return limit
+        return GoalOutcome(
+            paused, True,
+            f"目标已暂停：当前条件下无法完成（{reason}）。请处理阻塞后显式继续或重新批准契约。",
         )
     if verdict == VERDICT_NEEDS_USER:
         paused = replace(judged, status=STATUS_PAUSED, pause_kind=PAUSE_NEEDS_USER)
-        stopped = exhausted(paused)
-        if stopped is not None:
-            return stopped
+        limit = exhausted(paused)
+        if limit is not None:
+            return limit
         return GoalOutcome(
             paused, True,
             f"目标已暂停，需要你的输入：{reason}。直接回复即可继续，或打开 /goal 管理目标。",
