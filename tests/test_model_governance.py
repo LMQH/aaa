@@ -13,6 +13,7 @@ from aaa.model.governance import (
     CHAT_TABLE_DEFAULT,
     CHAT_TABLE_FAST,
     EMBED_TABLE_DEFAULT,
+    ROLE_JUDGE,
     ROLE_KNOWLEDGE_EMBED,
     ROLE_MAIN,
     ROLE_MEMORY,
@@ -165,6 +166,12 @@ class GovernanceResolutionTest(unittest.TestCase):
         # 未配 embedding 时显式拒绝
         with self.assertRaises(ModelTargetUnavailableError):
             resolve_role(ROLE_KNOWLEDGE_EMBED, gov, self.catalog, self.secret_default)
+
+    def test_judge_has_independent_fast_default(self) -> None:
+        gov = default_governance()
+        self.assertEqual(gov.role(ROLE_JUDGE), RoleBinding.for_table(CHAT_TABLE_FAST))
+        changed = gov.with_role(ROLE_JUDGE, RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+        self.assertEqual(changed.role(ROLE_TINY), RoleBinding.for_table(CHAT_TABLE_FAST))
 
     def test_agent_gets_cross_channel_fallbacks_while_ai_service_and_embedding_do_not(self) -> None:
         gov = (

@@ -62,6 +62,7 @@ ROLE_MAIN = "main"
 ROLE_SUBAGENT = "subagent"
 ROLE_MEMORY = "memory"
 ROLE_TINY = "tiny"
+ROLE_JUDGE = "judge"
 ROLE_KNOWLEDGE_EMBED = "knowledge_embed"
 ROLE_MEMORY_EMBED = "memory_embed"
 
@@ -70,6 +71,7 @@ ROLE_SPECS: Tuple[RoleSpec, ...] = (
     RoleSpec(ROLE_SUBAGENT, "委派默认", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "immediate"),
     RoleSpec(ROLE_MEMORY, "记忆抽取/蒸馏", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "runtime"),
     RoleSpec(ROLE_TINY, "标题等轻任务", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "immediate"),
+    RoleSpec(ROLE_JUDGE, "目标判定", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "immediate"),
     RoleSpec(
         ROLE_KNOWLEDGE_EMBED,
         "知识库向量化",
