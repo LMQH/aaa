@@ -356,7 +356,7 @@ def _edit_single_role(state: AppState, role_id: str) -> None:
         print(f"{GLYPH['fail']} 保存失败（配置未改动）：{sanitize(str(exc))}")
 
 
-def _model_roles_command(state: AppState, arg: str, interactive: bool = False) -> bool:
+def _model_types_command(state: AppState, arg: str, interactive: bool = False) -> bool:
     """返回 True 表示交互路径要求回到 `/model` 主菜单。"""
     if arg == "show":
         _show_roles(state)
@@ -365,7 +365,7 @@ def _model_roles_command(state: AppState, arg: str, interactive: bool = False) -
         _edit_single_role(state, arg)
         return False
     if arg:
-        print("用法：/model roles [show | main | subagent | memory | tiny | knowledge_embed | memory_embed]")
+        print("用法：/model types [show | chat | subagent | memory | tiny | knowledge_embed | memory_embed]")
         return False
     while True:
         gov = state.settings.governance()
@@ -392,7 +392,7 @@ def _switch_main_interactive(state: AppState) -> None:
                                      description=_score_suffix(state, ref.provider, ref.model_id)))
     items.append(picker.Item(None, "模型治理（进阶）", header=True))
     items.append(picker.Item(_PICK_MANAGE_LIST, "管理模型候选档位与清单表（/model list）"))
-    items.append(picker.Item(_PICK_MANAGE_ROLES, "管理角色绑定（/model roles）"))
+    items.append(picker.Item(_PICK_MANAGE_ROLES, "管理角色绑定（/model types）"))
 
     default_key = state.model_ref.display if state.model_ref in scope else None
 
@@ -410,7 +410,7 @@ def _switch_main_interactive(state: AppState) -> None:
                 continue
             return
         if picked == _PICK_MANAGE_ROLES:
-            if _model_roles_command(state, "", interactive=True):
+            if _model_types_command(state, "", interactive=True):
                 continue
             return
         # 具体模型：进入第二步选思考强度，Esc 回到模型列表
@@ -445,7 +445,7 @@ def _model_command(state: AppState, argument: str) -> None:
         _model_list_command(state, tail)
         return
     if head == "roles":
-        _model_roles_command(state, tail)
+        _model_types_command(state, tail)
         return
     if head == "info":
         _show_capabilities(state)

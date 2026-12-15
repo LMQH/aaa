@@ -45,9 +45,9 @@ from ..model import capabilities
 from ..model.catalog import Catalog, ModelRef, from_config, scope_of
 from ..model.governance import (
     CHAT_TABLE_DEEP,
+    ROLE_CHAT,
     ROLE_JUDGE,
     ROLE_KNOWLEDGE_EMBED,
-    ROLE_MAIN,
     ROLE_MEMORY,
     ROLE_MEMORY_EMBED,
     ROLE_SPECS,
@@ -357,7 +357,7 @@ class AppState:
         secret_default = ModelRef(default["provider"], default["model"])
         gov = settings.governance()
         try:
-            main_target = resolve_role(ROLE_MAIN, gov, catalog, secret_default)
+            main_target = resolve_role(ROLE_CHAT, gov, catalog, secret_default)
         except ModelTargetUnavailableError:
             gov, reverted = gov.revert_deep_bindings()
             if reverted:
@@ -366,7 +366,7 @@ class AppState:
                 settings.warnings.append(
                     f"模型表 deep 已无有效模型，已将 {', '.join(reverted)} 自动退回 default 表"
                 )
-            main_target = resolve_role(ROLE_MAIN, gov, catalog, secret_default)
+            main_target = resolve_role(ROLE_CHAT, gov, catalog, secret_default)
         for warning in main_target.warnings:
             settings.warnings.append(warning)
         provider, model_id = main_target.primary.provider, main_target.primary.model_id
@@ -912,7 +912,7 @@ class AppState:
         entry = TableEntry(self.provider, self.model_id, THINKING_DEFAULT)
         if not callable(getattr(self.catalog, "require", None)):
             return ResolvedTarget(
-                role_id=ROLE_MAIN,
+                role_id=ROLE_CHAT,
                 kind=MODEL_KIND_CHAT,
                 service_type=SERVICE_AGENT,
                 requested_table=None,
@@ -925,7 +925,7 @@ class AppState:
             MODEL_KIND_CHAT,
             SERVICE_AGENT,
             self.catalog,
-            role_id=ROLE_MAIN,
+            role_id=ROLE_CHAT,
         )
 
     def resolved_memory_target(self) -> Optional[ResolvedTarget]:
@@ -1120,9 +1120,9 @@ class AppState:
             self.catalog,
             self.secret_default_ref(),
             service_type=SERVICE_AGENT,
-            role_id=ROLE_MAIN,
+            role_id=ROLE_CHAT,
         )
-        candidate_gov = gov.with_role(ROLE_MAIN, RoleBinding.for_table(table_name)) if persist else gov
+        candidate_gov = gov.with_role(ROLE_CHAT, RoleBinding.for_table(table_name)) if persist else gov
         candidate_settings = self.settings.with_governance(candidate_gov) if persist else self.settings
         candidate_runnable = self._build_runnable_for(
             self.catalog, candidate_settings, target, self.secret_default_ref(), self.scope(),
@@ -1151,10 +1151,10 @@ class AppState:
             MODEL_KIND_CHAT,
             SERVICE_AGENT,
             self.catalog,
-            role_id=ROLE_MAIN,
+            role_id=ROLE_CHAT,
         )
         gov = self.settings.governance()
-        candidate_gov = gov.with_role(ROLE_MAIN, RoleBinding.for_entry(target.primary)) if persist else gov
+        candidate_gov = gov.with_role(ROLE_CHAT, RoleBinding.for_entry(target.primary)) if persist else gov
         candidate_settings = self.settings.with_governance(candidate_gov) if persist else self.settings
         candidate_runnable = self._build_runnable_for(
             self.catalog, candidate_settings, target, self.secret_default_ref(), self.scope(),
@@ -1186,7 +1186,7 @@ class AppState:
         old_main = self.resolved_main_target()
         old_mem = self.resolved_memory_target()
 
-        new_main = resolve_role(ROLE_MAIN, new_gov, self.catalog, secret_default)
+        new_main = resolve_role(ROLE_CHAT, new_gov, self.catalog, secret_default)
         resolve_role(ROLE_SUBAGENT, new_gov, self.catalog, secret_default)
         new_mem = (
             resolve_role(ROLE_MEMORY, new_gov, self.catalog, secret_default)
@@ -1221,7 +1221,7 @@ class AppState:
         restart_roles: List[str] = []
         immediate_roles: List[str] = []
         for spec in ROLE_SPECS:
-            if spec.id == ROLE_MAIN:
+            if spec.id == ROLE_CHAT:
                 continue
             if old_gov.role(spec.id) == new_gov.role(spec.id) and old_gov.tables == new_gov.tables:
                 continue
@@ -1271,7 +1271,7 @@ class AppState:
         if not deep_ok:
             gov, reverted_deep = gov.revert_deep_bindings()
 
-        new_main = resolve_role(ROLE_MAIN, gov, new_catalog, new_secret_default)
+        new_main = resolve_role(ROLE_CHAT, gov, new_catalog, new_secret_default)
         candidate_settings = self.settings.with_governance(gov) if reverted_deep else self.settings
         candidate_runnable = self._build_runnable_for(
             new_catalog, candidate_settings, new_main, new_secret_default, new_scope,
@@ -1316,7 +1316,7 @@ class AppState:
     def apply_settings(self) -> None:
         """配置改完：先试构，再落盘。"""
         new_catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
-        new_main = resolve_role(ROLE_MAIN, self.settings.governance(), new_catalog, self.secret_default_ref())
+        new_main = resolve_role(ROLE_CHAT, self.settings.governance(), new_catalog, self.secret_default_ref())
         new_scope = scope_of(new_catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_CHAT)
         candidate_runnable = self._build_runnable_for(
             new_catalog, self.settings, new_main, self.secret_default_ref(), new_scope,

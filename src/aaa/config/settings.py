@@ -420,7 +420,7 @@ class Settings:
                     for field, field_val in row.items():
                         lines.append(f"{field} = {_toml_value(field_val)}")
             lines.append("")
-            lines.append("[model_roles]")
+            lines.append("[model_types]")
             for role_id, value in roles_out.items():
                 lines.append(f"{role_id} = {_toml_value(value)}")
         return "\n".join(lines) + "\n"
@@ -480,7 +480,7 @@ def load_settings() -> Settings:
         settings.warnings.append(f"config.toml 无法解析（{exc}），已全部使用默认值")
         return settings
     raw_tables = data.pop("model_tables", None)
-    raw_roles = data.pop("model_roles", None)
+    raw_roles = data.pop("model_types", None)
     governance, gov_warnings = parse_governance(raw_tables, raw_roles)
 
     flat: Dict[str, Any] = {}

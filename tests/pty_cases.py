@@ -1030,16 +1030,16 @@ Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
         repl.send("\x1b")  # 返回主 REPL
         time.sleep(0.3)
 
-        # 4) /model list show 与 /model roles show 验证展示
+        # 4) /model list show 与 /model types show 验证展示
         repl.buffer = ""
         repl.send("/model list show\r")
         if not repl.wait_for("alpha/embed-a", 10):
             record(name, "FAIL", f"/model list show 未展示 embedding 表；尾部：{repl.buffer[-500:]!r}")
             return
         repl.buffer = ""
-        repl.send("/model roles show\r")
+        repl.send("/model types show\r")
         if not repl.wait_for("knowledge_embed", 10):
-            record(name, "FAIL", f"/model roles show 未展示嵌入角色；尾部：{repl.buffer[-500:]!r}")
+            record(name, "FAIL", f"/model types show 未展示嵌入角色；尾部：{repl.buffer[-500:]!r}")
             return
 
         # 5) /model deep 持久化切换，状态条立即更新为 deep:chat-b(high)

@@ -13,9 +13,9 @@ from aaa.model.governance import (
     CHAT_TABLE_DEFAULT,
     CHAT_TABLE_FAST,
     EMBED_TABLE_DEFAULT,
+    ROLE_CHAT,
     ROLE_JUDGE,
     ROLE_KNOWLEDGE_EMBED,
-    ROLE_MAIN,
     ROLE_MEMORY,
     ROLE_MEMORY_EMBED,
     ROLE_SUBAGENT,
@@ -146,7 +146,7 @@ class GovernanceResolutionTest(unittest.TestCase):
     def test_empty_defaults_and_fast_silent_fallback_and_deep_refusal(self) -> None:
         gov = default_governance()
 
-        main_target = resolve_role(ROLE_MAIN, gov, self.catalog, self.secret_default)
+        main_target = resolve_role(ROLE_CHAT, gov, self.catalog, self.secret_default)
         self.assertEqual(main_target.primary, TableEntry("alpha", "chat-a"))
         self.assertEqual(main_target.fallbacks, ())
         self.assertEqual(main_target.warnings, ())
@@ -200,7 +200,7 @@ class GovernanceResolutionTest(unittest.TestCase):
         )
 
         # Agent 角色（main / subagent）吃完整有序 fallback
-        main_target = resolve_role(ROLE_MAIN, gov, self.catalog, self.secret_default)
+        main_target = resolve_role(ROLE_CHAT, gov, self.catalog, self.secret_default)
         self.assertEqual(main_target.primary, TableEntry("alpha", "chat-a", "medium"))
         self.assertEqual(main_target.fallbacks, (TableEntry("beta", "chat-b", "high"),))
 
@@ -232,14 +232,14 @@ class GovernanceResolutionTest(unittest.TestCase):
                 TableEntry("beta", "chat-b"),
             ],
         )
-        resolved = resolve_role(ROLE_MAIN, gov, self.catalog, self.secret_default)
+        resolved = resolve_role(ROLE_CHAT, gov, self.catalog, self.secret_default)
         self.assertEqual(resolved.primary, TableEntry("alpha", "chat-a"))
         self.assertEqual(resolved.fallbacks, (TableEntry("beta", "chat-b"),))
         self.assertEqual(len(resolved.warnings), 3)
 
         # 禁止把 chat 角色绑到 embedding 表，也禁止把 embedding 角色绑到 chat 表
         with self.assertRaises(ValueError):
-            gov.with_role(ROLE_MAIN, RoleBinding.for_table(EMBED_TABLE_DEFAULT))
+            gov.with_role(ROLE_CHAT, RoleBinding.for_table(EMBED_TABLE_DEFAULT))
         with self.assertRaises(ValueError):
             gov.with_role(ROLE_MEMORY_EMBED, RoleBinding.for_table(CHAT_TABLE_FAST))
 
@@ -256,11 +256,11 @@ class GovernanceResolutionTest(unittest.TestCase):
                 ],
             )
             .with_table(CHAT_TABLE_FAST, [TableEntry("beta", "chat-b")])
-            .with_role(ROLE_MAIN, RoleBinding.for_table(CHAT_TABLE_DEEP))
+            .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
             .with_role(ROLE_SUBAGENT, RoleBinding.for_table(CHAT_TABLE_DEEP))
         )
 
-        deep_target = resolve_role(ROLE_MAIN, gov, self.catalog, self.secret_default)
+        deep_target = resolve_role(ROLE_CHAT, gov, self.catalog, self.secret_default)
         mem_target = resolve_role(ROLE_MEMORY, gov, self.catalog, self.secret_default)
 
         audits = audit_target(deep_target, self.catalog)
@@ -277,8 +277,8 @@ class GovernanceResolutionTest(unittest.TestCase):
         self.assertIsNone(attr["model_channels"]["shared-id"])
 
         reverted, affected = gov.with_table(CHAT_TABLE_DEEP, ()).revert_deep_bindings()
-        self.assertEqual(affected, (ROLE_MAIN, ROLE_SUBAGENT))
-        self.assertEqual(reverted.role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+        self.assertEqual(affected, (ROLE_CHAT, ROLE_SUBAGENT))
+        self.assertEqual(reverted.role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
         self.assertEqual(reverted.role(ROLE_SUBAGENT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
 
 
@@ -295,7 +295,7 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
                 [TableEntry("alpha", "chat-a", "high"), TableEntry("beta", "chat-b", "xhigh")],
             )
             .with_table(EMBED_TABLE_DEFAULT, [TableEntry("alpha", "embed-a")])
-            .with_role(ROLE_MAIN, RoleBinding.for_entry(TableEntry("beta", "chat-b", "medium")))
+            .with_role(ROLE_CHAT, RoleBinding.for_entry(TableEntry("beta", "chat-b", "medium")))
             .with_role(ROLE_SUBAGENT, RoleBinding.for_table(CHAT_TABLE_DEEP))
         )
         base = config_settings.Settings()
@@ -305,7 +305,7 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
 
         # 表与角色绑定绝不进入 /config 键表
         self.assertNotIn("model_tables", cloned.groups())
-        self.assertNotIn("model_roles", cloned.groups())
+        self.assertNotIn("model_types", cloned.groups())
 
         with TemporaryDirectory() as tmp:
             cfg_file = Path(tmp) / "config.toml"
@@ -324,14 +324,14 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
         }
         raw_roles = {
             "ghost": "fast",
-            "main": "embedding",  # 跨种类非法绑定
+            "chat": "embedding",  # 跨种类非法绑定
             "memory": "no_such_table",
             "tiny": {"provider": "a"},  # 缺 model
         }
         gov, warnings = parse_governance(raw_tables, raw_roles)
         self.assertEqual(gov.table(CHAT_TABLE_FAST).entries, (TableEntry("a", "b", "default"),))
         self.assertEqual(gov.table(EMBED_TABLE_DEFAULT).entries, (TableEntry("a", "e", "default"),))
-        self.assertEqual(gov.role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+        self.assertEqual(gov.role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
         self.assertEqual(gov.role(ROLE_MEMORY), RoleBinding.for_table(CHAT_TABLE_FAST))
         self.assertEqual(gov.role(ROLE_TINY), RoleBinding.for_table(CHAT_TABLE_FAST))
         self.assertGreaterEqual(len(warnings), 6)
@@ -934,7 +934,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
     def test_indirect_table_rebuild_and_clear_active_deep_and_provide_channel_delete(self) -> None:
         with TemporaryDirectory() as tmp:
             # 场景 A：main 绑空 fast（实际回落 default），修改 default 表必须触发重建
-            gov_fast = default_governance().with_role(ROLE_MAIN, RoleBinding.for_table(CHAT_TABLE_FAST))
+            gov_fast = default_governance().with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_FAST))
             state, cfg_file, _ = self._make_state(Path(tmp), gov=gov_fast)
             self.assertEqual(state.provider, "alpha")
             res = state.apply_governance(
@@ -948,14 +948,14 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             gov_deep = (
                 state.settings.governance()
                 .with_table(CHAT_TABLE_DEEP, [TableEntry("alpha", "chat-a", "high")])
-                .with_role(ROLE_MAIN, RoleBinding.for_table(CHAT_TABLE_DEEP))
+                .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
             )
             state.apply_governance(gov_deep)
             self.assertEqual(state.status_model_label(), "deep:chat-a(high)")
 
             cleared = state.apply_governance(state.settings.governance().with_table(CHAT_TABLE_DEEP, ()))
-            self.assertEqual(cleared["reverted_deep"], (ROLE_MAIN,))
-            self.assertEqual(state.settings.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+            self.assertEqual(cleared["reverted_deep"], (ROLE_CHAT,))
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
             self.assertEqual(state.provider, "beta")
 
             # 场景 C：/provide 删除了持有在用 deep 唯一模型的渠道 -> deep 角色安全退回 default 并落盘
@@ -963,7 +963,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
                 state.settings.governance()
                 .with_table(CHAT_TABLE_DEFAULT, [TableEntry("alpha", "chat-a")])
                 .with_table(CHAT_TABLE_DEEP, [TableEntry("beta", "chat-b", "xhigh")])
-                .with_role(ROLE_MAIN, RoleBinding.for_table(CHAT_TABLE_DEEP))
+                .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
             )
             self.assertEqual(state.provider, "beta")
             only_alpha = {
@@ -975,9 +975,9 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             notes = state.apply_config(only_alpha, persist_secret=True)
             self.assertTrue(any("deep" in n and "default" in n for n in notes))
             self.assertEqual(state.provider, "alpha")
-            self.assertEqual(state.settings.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
             reloaded = config_settings.load_settings()
-            self.assertEqual(reloaded.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+            self.assertEqual(reloaded.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
 
     def test_provide_keeps_valid_main_binding_and_model_persists_across_restarts(self) -> None:
         from aaa.cli.app import apply_options
@@ -1002,7 +1002,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             self.assertEqual(state.status_model_label(), "chat-b(high)")
             reloaded = config_settings.load_settings()
             self.assertEqual(
-                reloaded.governance().role(ROLE_MAIN),
+                reloaded.governance().role(ROLE_CHAT),
                 RoleBinding.for_entry(TableEntry("beta", "chat-b", "high")),
             )
             self.assertEqual(
@@ -1020,7 +1020,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             self.assertEqual(state.provider, "alpha")
             self.assertEqual(state.status_model_label(), "default:chat-a")
             self.assertEqual(
-                config_settings.load_settings().governance().role(ROLE_MAIN),
+                config_settings.load_settings().governance().role(ROLE_CHAT),
                 RoleBinding.for_entry(TableEntry("beta", "chat-b", "high")),
             )
 
@@ -1065,7 +1065,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
                 default_governance()
                 .with_table(CHAT_TABLE_DEFAULT, [TableEntry("alpha", "chat-a")])
                 .with_table(CHAT_TABLE_DEEP, [TableEntry("beta", "chat-b", "high")])
-                .with_role(ROLE_MAIN, RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+                .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEFAULT))
                 .with_role(ROLE_SUBAGENT, RoleBinding.for_table(CHAT_TABLE_DEEP))
             )
             state, _, _ = self._make_state(Path(tmp), gov=gov)
@@ -1122,7 +1122,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
                 default_governance()
                 .with_table(CHAT_TABLE_DEFAULT, [TableEntry("alpha", "chat-a")])
                 .with_table(CHAT_TABLE_DEEP, [TableEntry("beta", "chat-b", "high")])
-                .with_role(ROLE_MAIN, RoleBinding.for_table(CHAT_TABLE_DEEP))
+                .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
             )
             state, cfg_file, sec_file = self._make_state(Path(tmp), gov=gov)
             before_cfg = cfg_file.read_text(encoding="utf-8")
@@ -1132,7 +1132,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             with patch.object(state_mod, "save", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     state.set_model_table(CHAT_TABLE_DEFAULT, persist=True)
-            self.assertEqual(state.settings.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
             self.assertEqual(state.provider, "beta")
             self.assertEqual(cfg_file.read_text(encoding="utf-8"), before_cfg)
 
@@ -1140,14 +1140,14 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             with patch.object(state_mod, "save", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     state.set_model("alpha", "chat-a", persist=True)
-            self.assertEqual(state.settings.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
             self.assertEqual(state.provider, "beta")
 
             # 3) 单文件 apply_governance 写盘失败：内存 settings 与运行态均不改变
             with patch.object(state_mod, "save", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     state.apply_governance(state.settings.governance().with_table(CHAT_TABLE_DEEP, ()))
-            self.assertEqual(state.settings.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
             self.assertEqual(len(state.settings.governance().table(CHAT_TABLE_DEEP).entries), 1)
 
             # 4) 双文件 /provide 删 beta 渠道触发 deep 回退：第一次写 secret.yaml 成功，第二次写 config.toml 失败 -> 自动回滚 secret.yaml
@@ -1164,7 +1164,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             self.assertEqual(sec_file.read_text(encoding="utf-8"), before_sec)
             self.assertEqual(cfg_file.read_text(encoding="utf-8"), before_cfg)
             self.assertEqual(state.provider, "beta")
-            self.assertEqual(state.settings.governance().role(ROLE_MAIN), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
 
             # 5) 双文件第二步失败且回滚也失败 -> 明确抛出 PartialConfigSaveError，不谎报「配置未保存」
             real_save_config = state_mod.save_config

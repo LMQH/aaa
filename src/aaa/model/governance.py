@@ -58,7 +58,7 @@ class RoleSpec:
     apply: str
 
 
-ROLE_MAIN = "main"
+ROLE_CHAT = "chat"
 ROLE_SUBAGENT = "subagent"
 ROLE_MEMORY = "memory"
 ROLE_TINY = "tiny"
@@ -67,7 +67,7 @@ ROLE_KNOWLEDGE_EMBED = "knowledge_embed"
 ROLE_MEMORY_EMBED = "memory_embed"
 
 ROLE_SPECS: Tuple[RoleSpec, ...] = (
-    RoleSpec(ROLE_MAIN, "主对话", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "runtime"),
+    RoleSpec(ROLE_CHAT, "对话模型", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "runtime"),
     RoleSpec(ROLE_SUBAGENT, "委派默认", SERVICE_AGENT, MODEL_KIND_CHAT, CHAT_TABLE_DEFAULT, "immediate"),
     RoleSpec(ROLE_MEMORY, "记忆抽取/蒸馏", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "runtime"),
     RoleSpec(ROLE_TINY, "标题等轻任务", SERVICE_AI, MODEL_KIND_CHAT, CHAT_TABLE_FAST, "immediate"),
@@ -255,36 +255,36 @@ def parse_governance(
 
     if raw_roles is not None:
         if not isinstance(raw_roles, dict):
-            warnings.append("model_roles 必须是角色映射，已忽略")
+            warnings.append("model_types 必须是角色映射，已忽略")
         else:
             for role_id, raw_val in raw_roles.items():
                 spec = ROLE_BY_ID.get(role_id)
                 if spec is None:
-                    warnings.append(f"未知模型角色已忽略：model_roles.{role_id}")
+                    warnings.append(f"未知模型角色已忽略：model_types.{role_id}")
                     continue
                 if isinstance(raw_val, str):
                     table_name = raw_val.strip()
                     table_kind = TABLE_KINDS.get(table_name)
                     if table_kind is None:
                         warnings.append(
-                            f"model_roles.{role_id} 引用了未知表 {table_name!r}，已回落 {spec.default_table}"
+                            f"model_types.{role_id} 引用了未知表 {table_name!r}，已回落 {spec.default_table}"
                         )
                         continue
                     if table_kind != spec.kind:
                         warnings.append(
-                            f"model_roles.{role_id} 需要 {spec.kind} 模型，不能绑定 {table_kind} 表 {table_name}，已回落 {spec.default_table}"
+                            f"model_types.{role_id} 需要 {spec.kind} 模型，不能绑定 {table_kind} 表 {table_name}，已回落 {spec.default_table}"
                         )
                         continue
                     gov = gov.with_role(role_id, RoleBinding.for_table(table_name))
                 elif isinstance(raw_val, dict):
-                    entry = _parse_entry(raw_val, spec.kind, f"model_roles.{role_id}", warnings)
+                    entry = _parse_entry(raw_val, spec.kind, f"model_types.{role_id}", warnings)
                     if entry is not None:
                         gov = gov.with_role(role_id, RoleBinding.for_entry(entry))
                     else:
-                        warnings.append(f"model_roles.{role_id} 配置无效，已回落 {spec.default_table}")
+                        warnings.append(f"model_types.{role_id} 配置无效，已回落 {spec.default_table}")
                 else:
                     warnings.append(
-                        f"model_roles.{role_id} 必须是表名或模型条目，已回落 {spec.default_table}"
+                        f"model_types.{role_id} 必须是表名或模型条目，已回落 {spec.default_table}"
                     )
 
     return gov, warnings
@@ -671,7 +671,7 @@ def table_names_for_kind(kind: str) -> Tuple[str, ...]:
 
 
 def roles_by_group() -> Tuple[Tuple[str, Tuple[RoleSpec, ...]], ...]:
-    """供 `/model roles` 按服务类型与种类分组展示的稳定顺序。"""
+    """供 `/model types` 按服务类型与种类分组展示的稳定顺序。"""
     return (
         ("Agent · chat", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AGENT and s.kind == MODEL_KIND_CHAT)),
         ("AI 服务 · chat", tuple(s for s in ROLE_SPECS if s.service_type == SERVICE_AI and s.kind == MODEL_KIND_CHAT)),
