@@ -546,6 +546,10 @@ def main() -> int:
                 print("--- P2.17 `>` 透传（PTY）")
                 from pty_cases import passthrough_case
                 passthrough_case(record)
+            if not selected or "P2.18" in selected:
+                print("--- P2.18 自定义工作模式运行时与 /work（PTY）")
+                from pty_cases import work_mode_case
+                work_mode_case(record)
 
         failed = [r for r in RESULTS if r[1] == "FAIL"]
         print("\n=== 汇总 ===")

@@ -94,7 +94,6 @@ from .goal import (
     advance_session_goal,
     build_clarification_prompt,
     build_continue_prompt,
-    fmt_tokens,
     goal_kickoff_message,
 )
 from .goal_contract import contract_card_lines
@@ -1569,7 +1568,7 @@ def _run_application(
         )
 
         def work_mode_badge() -> FormattedText:
-            """角标行：非 default 工作模式角标；目标进行中或暂停时另显示 GOAL 与剩余预算。"""
+            """角标行：非 default 工作模式角标；目标进行中或暂停时另显示 GOAL 与轮次进度。"""
             parts = []
             spec = state.work_mode_spec(state.work_mode)
             if spec is not None and state.work_mode != "default" and spec.badge:
@@ -1581,7 +1580,7 @@ def _run_application(
                 label = "GOAL"
                 if goal.status == STATUS_PAUSED:
                     label += " 暂停"
-                label += f" · 剩余 {fmt_tokens(goal.remaining_tokens)}"
+                label += f" · 轮次 {goal.turns}/{goal.max_turns}"
                 parts.append(("class:picker.selected", f" {GLYPH['title']} {label}"))
             return FormattedText(parts)
 

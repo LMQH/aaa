@@ -270,12 +270,50 @@ def _merge_evidence(previous: str, current: str, limit: int) -> str:
     return marker + (combined[-keep:] if keep else "")
 
 
+_MUTATING_TOOL_MARKERS = (
+    "write", "edit", "delete", "move", "create", "patch", "rename",
+    "run_command", "shell", "bash", "exec",
+)
+
+
+def _has_mutating_tools(summary: Dict) -> bool:
+    for item in summary.get("tool_log") or []:
+        name = str(item.get("tool") or item.get("name") or "").lower()
+        if any(marker in name for marker in _MUTATING_TOOL_MARKERS):
+            return True
+    return False
+
+
+def _mark_acceptance_reverify(goal: Goal) -> Goal:
+    if not goal.acceptance:
+        return goal
+    changed = False
+    items = []
+    for item in goal.acceptance:
+        if item.get("status") == "verified":
+            items.append({**item, "status": "needs_reverify"})
+            changed = True
+        else:
+            items.append(dict(item))
+    return replace(goal, acceptance=tuple(items)) if changed else goal
+
+
 def evaluator_messages(goal: Goal, transcript: str) -> list:
     """独立判定器的消息：系统约束 + 目标条件与执行证据记录。"""
     previous = f"上次判定：{goal.last_reason}\n" if goal.last_reason else ""
+    acceptance = ""
+    if goal.acceptance:
+        lines = ["逐项验收状态："]
+        for index, item in enumerate(goal.acceptance, 1):
+            lines.append(
+                f"{index}. [{item.get('status', 'pending')}] {item.get('text', '')}"
+                + (f"（证据：{item.get('evidence')}）" if item.get("evidence") else "")
+            )
+        acceptance = "\n".join(lines) + "\n\n"
     user = (
         f"目标条件：{goal.condition}\n\n"
         f"{previous}"
+        f"{acceptance}"
         f"本轮执行记录：\n{transcript}"
     )
     return [Message(role="system", content=JUDGE_SYSTEM), Message(role="user", content=user)]
@@ -516,6 +554,8 @@ def advance_goal(
     evidence_limit = int(settings.get("goal.judge_evidence_chars"))
     evidence = _merge_evidence(goal.evidence, transcript, evidence_limit)
     base = replace(base, evidence=evidence)
+    if _has_mutating_tools(summary):
+        base = _mark_acceptance_reverify(base)
     try:
         verdict, reason = judge(base, evidence)
     except Exception as exc:
@@ -533,8 +573,25 @@ def advance_goal(
             paused, True,
             f"目标已暂停：判定器不可用（{paused.last_reason}）。打开 /goal 可重试或解除。",
         )
+    if verdict == VERDICT_MET and any(
+        item.get("status") == "needs_reverify" for item in base.acceptance
+    ) and (not summary.get("tool_log") or _has_mutating_tools(summary)):
+        # 后续变更导致验收项过期时，需要先取得新的验证证据，不能直接宣布完成。
+        verdict = VERDICT_CONTINUE
+        reason = reason + "（存在需复验的验收项，请先用只读/验证工具重新验证）"
     judged = replace(base, failures=0, last_verdict=verdict, last_reason=reason)
     if verdict == VERDICT_MET:
+        if judged.acceptance:
+            updated_items = []
+            for item in judged.acceptance:
+                if item.get("status") in ("pending", "needs_reverify"):
+                    updated_items.append({
+                        **item, "status": "verified",
+                        "evidence": item.get("evidence") or reason,
+                    })
+                else:
+                    updated_items.append(dict(item))
+            judged = replace(judged, acceptance=tuple(updated_items))
         done = replace(judged, status=STATUS_COMPLETED, stop_reason="目标达成")
         notice = (
             "目标达成：" + reason

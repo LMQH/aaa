@@ -609,6 +609,12 @@ class AppState:
             if self.goal is not goal:
                 goal_store.save(self.session_id, self.goal, DB_FILE)
             self.rebuild_runnable()
+            try:
+                from .work_mode_runtime import notify_work_mode_switch
+
+                notify_work_mode_switch(self, previous, mode_id, self.session_id)
+            except Exception:
+                logging.getLogger(__name__).warning("工作模式切换回调失败", exc_info=True)
         except Exception:
             if previous_goal is not None and self.goal is not previous_goal:
                 goal_store.save(self.session_id, previous_goal, DB_FILE)

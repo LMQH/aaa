@@ -1,6 +1,6 @@
 # 工作模式与目标模式设计
 
-状态：**已批准，待实现（2026-12-16）**。本文件描述 owner 已批准的目标形态；代码落地前，现行实现仍是 `docs/collaboration-mode-design.md` 描述的协作模式与目标模式 v2。实施规格见 `docs/plans/work-mode-spec.md`。
+状态：**已实现（2026-12-16）**。本文件描述当前工作模式与目标模式实现；实施规格见 `docs/plans/work-mode-spec.md`。
 
 关联：`docs/architecture.md`、`docs/plans/agent-instance-spec.md`、`docs/model-governance-design.md`、`src/aaa/cli/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/sessions/DESIGN.md`、`src/aaa/extensions/DESIGN.md`、`src/aaa/model/DESIGN.md`、`src/aaa/config/DESIGN.md`。
 

@@ -44,7 +44,12 @@ from .boundary.policy import set_tool_meta
 from .config.paths import HOME_DIR, MODES_DIR, USER_SKILLS_DEFAULT
 from .config.settings import _toml_value, parse_skill_dirs
 from .extensions.loader import PythonExtension, discover_python_extensions
-from .extensions.protocol import WorkModeSpec
+from .extensions.protocol import (
+    WorkModeContext,
+    WorkModeDecision,
+    WorkModeRuntime,
+    WorkModeSpec,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +173,66 @@ def builtin_work_modes() -> List[WorkModeSpec]:
     ]
 
 
+def _declarative_runtime(meta: Dict[str, Any]) -> Tuple[Optional[WorkModeRuntime], Optional[str]]:
+    """从 Markdown frontmatter 构造声明式运行配置；没有运行字段时返回 None。"""
+    keys = ("judge_prompt", "continuation_prompt", "max_turns", "require_contract",
+            "no_progress_turns", "completion_marker")
+    if not any(str(meta.get(key) or "").strip() for key in keys):
+        return None, None
+    warning = None
+    max_turns = 0
+    raw_max = meta.get("max_turns")
+    if raw_max not in (None, ""):
+        try:
+            max_turns = max(0, int(str(raw_max)))
+        except (TypeError, ValueError):
+            warning = f"max_turns（{raw_max!r}）非法，已忽略"
+    no_progress = 0
+    raw_no_progress = meta.get("no_progress_turns")
+    if raw_no_progress not in (None, ""):
+        try:
+            no_progress = max(0, int(str(raw_no_progress)))
+        except (TypeError, ValueError):
+            warning = warning or f"no_progress_turns（{raw_no_progress!r}）非法，已忽略"
+    require_contract = str(meta.get("require_contract") or "").strip().lower() in (
+        "1", "true", "yes", "on", "是",
+    )
+    judge_prompt = str(meta.get("judge_prompt") or "").strip()
+    continuation_prompt = str(meta.get("continuation_prompt") or "").strip()
+    completion_marker = str(meta.get("completion_marker") or "").strip()
+
+    def after_turn(context: WorkModeContext) -> WorkModeDecision:
+        data = dict(context.state or {})
+        turns = int(data.get("turns", 0)) + 1
+        data["turns"] = turns
+        if require_contract and not data.get("approved"):
+            return WorkModeDecision("request_approval", reason="等待用户批准契约", state_patch=data)
+        if max_turns and turns > max_turns:
+            return WorkModeDecision("pause", reason=f"达到轮次上限（{max_turns}）", state_patch=data)
+        if completion_marker and completion_marker in (context.transcript or ""):
+            return WorkModeDecision("complete", reason="完成标记已出现", state_patch=data)
+        idle = 0 if context.tool_log else int(data.get("idle_turns", 0)) + 1
+        data["idle_turns"] = idle
+        if no_progress and idle >= no_progress:
+            return WorkModeDecision("pause", reason=f"连续 {idle} 轮没有工具调用", state_patch=data)
+        return WorkModeDecision(
+            "continue", reason="继续推进",
+            prompt=continuation_prompt or "继续推进当前工作模式任务。",
+            state_patch=data,
+        )
+
+    def render_status(context: WorkModeContext) -> List[str]:
+        data = context.state or {}
+        used = int(data.get("turns", 0))
+        limit = f"/{max_turns}" if max_turns else ""
+        return [f"轮次 {used}{limit}"]
+
+    return WorkModeRuntime(
+        after_turn=after_turn, render_status=render_status,
+        judge_prompt=judge_prompt, continuation_prompt=continuation_prompt,
+    ), warning
+
+
 def _parse_mode_file(path: Path, source: str) -> Tuple[Optional[WorkModeSpec], Optional[str]]:
     """解析一个 `<id>.md` 模式文件；返回 (声明, 告警)。无效定义返回 (None, 告警)。"""
     try:
@@ -190,6 +255,9 @@ def _parse_mode_file(path: Path, source: str) -> Tuple[Optional[WorkModeSpec], O
             order = int(str(raw_order))
         except (TypeError, ValueError):
             warning = f"工作模式 {mode_id} 的 order（{raw_order!r}）非法，回落 100：{path}"
+    runtime, runtime_warning = _declarative_runtime(meta)
+    if runtime_warning:
+        warning = f"工作模式 {mode_id}：{runtime_warning}：{path}"
     return WorkModeSpec(
         id=mode_id,
         name=str(meta.get("name") or "").strip() or mode_id,
@@ -199,6 +267,7 @@ def _parse_mode_file(path: Path, source: str) -> Tuple[Optional[WorkModeSpec], O
         instructions=body,
         source=source,
         path=path,
+        runtime=runtime,
     ), warning
 
 

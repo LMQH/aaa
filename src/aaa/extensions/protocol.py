@@ -105,6 +105,8 @@ class WorkModeRuntime:
     on_switch: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
     on_finish: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
     render_status: Optional[Callable[[WorkModeContext], List[str]]] = None
+    judge_prompt: str = ""
+    continuation_prompt: str = ""
 
 
 @dataclass(frozen=True)

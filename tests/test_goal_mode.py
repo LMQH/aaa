@@ -792,5 +792,26 @@ class GoalStateTest(unittest.TestCase):
         self.assertEqual(stored.tokens_used, 15)
 
 
+class GoalAcceptanceFlowTest(unittest.TestCase):
+    def test_mutation_marks_verified_items_for_reverify_and_blocks_stale_met(self) -> None:
+        item = {"text": "测试通过", "status": "verified", "evidence": "旧测试输出"}
+        goal = make_goal(acceptance=(item,), max_turns=10)
+        settings = Settings()
+        met = judge_returning(VERDICT_MET, "全部通过")
+        changed = advance_goal(
+            goal, summary(tool_log=[{"tool": "write_file", "result": "ok"}]), judge=met, settings=settings,
+        )
+        self.assertEqual(changed.goal.acceptance[0]["status"], "needs_reverify")
+        self.assertEqual(changed.goal.last_verdict, VERDICT_CONTINUE)
+        self.assertIsNotNone(changed.next_prompt)
+        # 只读验证工具重新验证后，判定 met 可以把需复验项更新为已验证并完成。
+        rechecked = advance_goal(
+            changed.goal, summary(tool_log=[{"tool": "read_file", "result": "pytest 3 passed"}]),
+            judge=met, settings=settings,
+        )
+        self.assertEqual(rechecked.goal.status, STATUS_COMPLETED)
+        self.assertEqual(rechecked.goal.acceptance[0]["status"], "verified")
+
+
 if __name__ == "__main__":
     unittest.main()
