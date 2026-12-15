@@ -15,8 +15,8 @@
 - 会话分叉（`fork.py`）用于回到某一轮之前换个问法：把当前会话整份复制成新会话，在副本里删掉目标轮次及其之后的轮次，原会话不动。Agno 按轮次列表线性回放、没有「当前路径」，所以同一会话内不做树状导航；`/edit` 与 `/redo` 仍是最后一轮的原生分叉与重生成。
 - 分叉只用 Agno 公开接口：`fork_session`、`delete_runs`。副本的 `session_state` 取最后一个保留轮次的快照，不带入之后轮次的状态；副本不继承原会话的压缩记录，从完整历史重新压缩。
 - 分叉会话的 id 由 Agno `fork_session` 生成，是完整 UUID，不经 `new_session_id`；`/session <前缀>` 与 `-r` 的前缀匹配照常适用。
-- 目标契约由 `goals.py` 维护 `aaa_session_goal(session_id PK, condition, status, token_budget, max_turns, tokens_used, turns, failures, idle_turns, last_verdict, last_reason, stop_reason, pause_kind, created_at, updated_at)`，与 Agno 同库、沿用 5 秒锁等待。一个会话至多一条当前目标；`fork` 复制活动/暂停目标为暂停副本，删除会话一并删除该行；加载不自动续跑，进行中目标在切会话或恢复时一律转暂停。
-- **计划（工作模式状态，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。状态逻辑归属为 Agent 实例→会话→工作模式任务，存储不得成为跨实例旁路；共享库按 `(agent_id, session_id, mode_id)` 存带状态模式的契约、关键决策、验收项与证据、未完成事项、阻塞、运行授权、统计与 `active|paused|completed|stopped` 状态（独立实例库可省略实例列），并按实例+会话记录当前带状态模式。运行授权与任务阻塞分离；同一会话可保留多模式暂停状态，同一实例同一时刻只有一个活动任务运行；`stop` 保留记录不可恢复，`clear` 删除，失效模式保留记录并标注不可用。切换/会话离开/关闭进程安全暂停，重启恢复暂停不自动运行；任务状态独立于会话压缩并在恢复时重注入；旧 `aaa_session_goal` 表与数据直接删除、不迁移、不兼容。现行 `goals.py` 与 `aaa_session_goal` 在实施前保持。
+- 目标契约由 `goals.py` 通过工作模式状态存储持久化为 `mode_id=goal` 记录（`aaa_session_work_mode` 新表），支持 `load` / `save` / `delete` / `pause` / `copy`；旧 `aaa_session_goal` 表已弃用，初始化新结构时直接删除，不做迁移。与 Agno 同库、沿用 5 秒锁等待；一个会话至多一条当前目标，`fork` 复制活动/暂停目标为暂停副本，删除会话一并删除；加载不自动续跑，进行中目标在切会话或恢复时一律转暂停。
+- **工作模式状态**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。`work_modes.py` 按 `(agent_id, session_id, mode_id)` 隔离，状态逻辑归属为 Agent 实例→会话→工作模式任务；一个实例一个独立进程，运行状态留在所属实例进程的会话存储，不提供跨实例访问旁路；保存契约、关键决策、验收项与证据、未完成事项、阻塞、运行授权、暂停原因、模式可用性与统计字段及 `active|paused|completed|stopped` 状态，并按实例+会话记录当前带状态模式。运行授权与任务阻塞分离；同一会话可保留多模式暂停状态，同一实例同一时刻只有一个活动任务运行；`stop` 保留记录不可恢复，`clear` 删除，失效模式保留记录并标注不可用。切换/会话离开/关闭进程安全暂停，重启恢复暂停不自动运行；任务状态独立于会话压缩并在恢复时重注入。旧 `aaa_session_goal` 表与数据直接删除、不迁移、不兼容。
 
 ## 对外接口
 
