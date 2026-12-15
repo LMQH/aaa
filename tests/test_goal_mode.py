@@ -297,6 +297,19 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertEqual((paused.goal.status, paused.goal.pause_kind), (STATUS_PAUSED, PAUSE_FAILURE))
         self.assertEqual(paused.goal.failures, 4)
 
+        # 已调用工具后失败不自动重放，直接暂停保留进度。
+        with_tools = summary(
+            error=True, error_type="TimeoutError",
+            tool_log=[{"tool": "write_file", "args": {"path": "a"}, "result": "ok"}],
+        )
+        side_effect_pause = self._advance(make_goal(), with_tools, judge)
+        self.assertEqual(
+            (side_effect_pause.goal.status, side_effect_pause.goal.pause_kind),
+            (STATUS_PAUSED, PAUSE_FAILURE),
+        )
+        self.assertIn("禁止盲目重放", side_effect_pause.goal.stop_reason)
+        self.assertIsNone(side_effect_pause.next_prompt)
+
     def test_blocked_verdict_pauses_without_auto_resume(self) -> None:
         outcome = self._advance(
             make_goal(), summary(),
@@ -306,6 +319,26 @@ class AdvanceGoalTest(unittest.TestCase):
         self.assertEqual(outcome.goal.pause_kind, PAUSE_BLOCKED)
         self.assertIsNone(outcome.next_prompt)
         self.assertIn("无法完成", outcome.notice)
+
+    def test_judge_evidence_rolls_and_truncates(self) -> None:
+        seen = []
+
+        def judge(goal, transcript):
+            seen.append((goal.evidence, transcript))
+            return VERDICT_CONTINUE, "继续"
+
+        first = self._advance(make_goal(), summary(content="第一轮证据", tool_log=[{"tool": "read_file", "result": "A"}]), judge)
+        second = self._advance(first.goal, summary(content="第二轮证据", tool_log=[{"tool": "read_file", "result": "B"}]), judge)
+        self.assertIn("第一轮证据", second.goal.evidence)
+        self.assertIn("第二轮证据", second.goal.evidence)
+        self.assertEqual(seen[1][0], seen[1][1])
+
+        self.settings.set("goal.judge_evidence_chars", 1000)
+        long_summary = summary(content="最近证据" + "Z" * 5000, tool_log=[{"tool": "read_file", "result": "NEW"}])
+        outcome = self._advance(second.goal, long_summary, judge)
+        self.assertLessEqual(len(outcome.goal.evidence), 1000)
+        self.assertIn("较早证据已截断", outcome.goal.evidence)
+        self.assertIn("NEW", outcome.goal.evidence)
 
     def test_cancel_keeps_active_for_steering_without_counting_turn(self) -> None:
         goal = make_goal()
@@ -665,6 +698,32 @@ class GoalStateTest(unittest.TestCase):
         state = self._start()
         self.assertIsNone(state.goal)
         self.assertNotIn("<active_goal>", state.runnable.instructions)
+
+    def test_needs_user_reply_requires_judge_clearance(self) -> None:
+        state = self._start(interactive=True)
+        state.set_goal("阻塞解除测试")
+        paused = replace(
+            state.goal, status=STATUS_PAUSED, pause_kind=PAUSE_NEEDS_USER,
+            last_reason="请选择数据库",
+        )
+        goal_store.save(state.session_id, paused, self.root / "sessions.db")
+        state.apply_goal(paused)
+        with mock.patch.object(goal_mod, "judge_blocker_clearance", return_value=False):
+            info = goal_mod.advance_session_goal(
+                state, state.session_id, summary(content="两者有区别"), user_text="两者有什么区别？",
+            )
+        self.assertEqual((info["goal"].status, info["goal"].pause_kind), (STATUS_PAUSED, PAUSE_NEEDS_USER))
+        self.assertIsNone(info["next"])
+        self.assertEqual(goal_store.load(state.session_id, self.root / "sessions.db").tokens_used, 0)
+
+        with mock.patch.object(goal_mod, "judge_blocker_clearance", return_value=True), \
+                mock.patch.object(goal_mod, "judge_goal", return_value=(VERDICT_CONTINUE, "继续")):
+            info = goal_mod.advance_session_goal(
+                state, state.session_id, summary(content="已选择 SQLite"), user_text="用 SQLite",
+            )
+        self.assertEqual(info["goal"].status, STATUS_ACTIVE)
+        self.assertIn("已按你的回复继续目标", info["notice"])
+        self.assertIsNotNone(info["next"])
 
     def test_advance_session_goal_saves_verdict(self) -> None:
         state = self._start(interactive=True)

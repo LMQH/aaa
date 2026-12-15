@@ -1686,15 +1686,8 @@ def _run_application(
             background_wake = background_results is not None
             if not background_wake:
                 background_results = controller.background_on_input()
-            if (not auto_goal and not background_wake and state.goal is not None
-                    and state.work_mode != "plan"
-                    and state.goal.status == STATUS_PAUSED and state.goal.pause_kind == "needs_user"):
-                try:
-                    state.resume_goal()
-                    print(f"{GLYPH['dot']} 已按你的回复继续目标")
-                except Exception as exc:
-                    logger.exception("resuming goal after user reply failed")
-                    print(f"{GLYPH['fail']} 继续目标失败：{exc}")
+            # needs_user 暂停后的用户回复先走普通对话；回合结束后由 judge 判断阻塞是否解除，
+            # 解除才恢复目标（见 advance_session_goal），不再在这里无条件恢复。
             text, images = fit_images(
                 text, images,
                 vision=vision_of(state.catalog, state.provider, state.model_id),

@@ -213,8 +213,19 @@ def format_turn_transcript(summary: Dict, user_text: str = "") -> str:
     return "\n\n".join(parts)
 
 
+def _merge_evidence(previous: str, current: str, limit: int) -> str:
+    """滚动证据窗口：保留最近不超过 limit 字符，截断时显式标注。"""
+    combined = "\n\n".join(part for part in (str(previous or "").strip(), str(current or "").strip()) if part)
+    limit = max(1, int(limit))
+    if len(combined) <= limit:
+        return combined
+    marker = "（较早证据已截断）\n"
+    keep = max(0, limit - len(marker))
+    return marker + (combined[-keep:] if keep else "")
+
+
 def evaluator_messages(goal: Goal, transcript: str) -> list:
-    """独立判定器的消息：系统约束 + 目标条件与本轮记录。"""
+    """独立判定器的消息：系统约束 + 目标条件与执行证据记录。"""
     previous = f"上次判定：{goal.last_reason}\n" if goal.last_reason else ""
     user = (
         f"目标条件：{goal.condition}\n\n"
@@ -248,6 +259,58 @@ def parse_verdict(text: str) -> Optional[Tuple[str, str]]:
         if verdict in VERDICTS and reason:
             return verdict, reason[:400]
     return None
+
+
+BLOCKER_JUDGE_SYSTEM = (
+    "你是目标阻塞解除判定器。根据待决问题、用户回复与助手回复判断阻塞是否已经解除。"
+    "仍在追问、讨论、犹豫或用户要求先别做都不算解除。只输出严格 JSON："
+    '{"cleared":true|false,"reason":"不超过40字理由"}'
+)
+
+
+def _parse_clearance(text: str) -> Optional[Tuple[bool, str]]:
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw).strip()
+    candidates = [raw]
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if match and match.group(0) != raw:
+        candidates.append(match.group(0))
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("cleared"), bool):
+            return bool(data["cleared"]), str(data.get("reason") or "")[:200]
+    return None
+
+
+def judge_blocker_clearance(
+    state, goal: Goal, user_text: str, summary: Dict,
+) -> Optional[bool]:
+    """判断用户回复是否真正解除 needs_user 阻塞；无法判定返回 None。"""
+    settings = state.settings
+    try:
+        resolved = getattr(state, "resolved_judge_target", None)
+        target = (resolved() if callable(resolved) else state.resolved_tiny_target()).primary
+        channel, model = state.catalog.require(target.provider, target.model_id)
+        client = build_model(channel, model, settings, timeout=float(settings.get("goal.judge_timeout")))
+        assistant = _clip(str(summary.get("content") or "").strip(), CONTENT_LIMIT)
+        messages = [
+            Message(role="system", content=BLOCKER_JUDGE_SYSTEM),
+            Message(role="user", content=(
+                f"目标条件：{goal.condition}\n待决阻塞：{goal.last_reason or '等待用户回复'}\n"
+                f"用户回复：{_clip(user_text, 2000)}\n助手回复：{assistant}"
+            )),
+        ]
+        response = client.response(messages)
+        parsed = _parse_clearance(getattr(response, "content", response))
+        return parsed[0] if parsed is not None else None
+    except Exception as exc:
+        logger.warning("阻塞解除判定失败：%s", exc)
+        return None
 
 
 def judge_goal(state, goal: Goal, transcript: str) -> Tuple[Optional[str], str]:
@@ -355,7 +418,11 @@ def advance_goal(
         failures = goal.failures + 1
         retries = max(0, int(settings.get("goal.failure_retries")))
         failed = replace(base, failures=failures)
-        if is_transient_failure(summary) and failures <= retries:
+        transient = is_transient_failure(summary)
+        # 只有尚未调用工具、没有副作用风险（或尚未产生副作用）的瞬时故障才自动重试；
+        # 已调用过工具的失败不盲目重放，直接暂停保留进度等待用户决定。
+        had_side_effects = bool(summary.get("tool_log"))
+        if transient and not had_side_effects and failures <= retries:
             retrying = replace(failed, stop_reason=f"{failure_text}（自动重试 {failures}/{retries}）")
             limit = exhausted(retrying)
             if limit is not None:
@@ -365,10 +432,15 @@ def advance_goal(
                 f"本轮{failure_text}，自动重试 {failures}/{retries}。",
                 "上一轮遇到瞬时故障未完成，请重试并继续推进目标。",
             )
+        if transient and had_side_effects:
+            reason = f"{failure_text}（已执行工具，禁止盲目重放）"
+        elif transient:
+            reason = f"{failure_text}（已重试 {retries} 次）"
+        else:
+            reason = failure_text
         paused = replace(
             failed, status=STATUS_PAUSED, pause_kind=PAUSE_FAILURE,
-            stop_reason=failure_text if not is_transient_failure(summary)
-            else f"{failure_text}（已重试 {retries} 次）",
+            stop_reason=reason,
         )
         limit = exhausted(paused)
         if limit is not None:
@@ -376,8 +448,11 @@ def advance_goal(
         return GoalOutcome(paused, True, f"目标已暂停：本轮{failure_text}。打开 /goal 选择「继续目标」可重试。")
 
     transcript = format_turn_transcript(summary, user_text)
+    evidence_limit = int(settings.get("goal.judge_evidence_chars"))
+    evidence = _merge_evidence(goal.evidence, transcript, evidence_limit)
+    base = replace(base, evidence=evidence)
     try:
-        verdict, reason = judge(base, transcript)
+        verdict, reason = judge(base, evidence)
     except Exception as exc:
         logger.exception("目标判定异常")
         verdict, reason = None, f"判定异常：{exc}"
@@ -452,6 +527,15 @@ def advance_session_goal(
     goal = goal_store.load(session_id, DB_FILE)
     if goal is None:
         return None
+    blocker_cleared = False
+    if goal.status == STATUS_PAUSED and goal.pause_kind == PAUSE_NEEDS_USER and user_text:
+        cleared = judge_blocker_clearance(state, goal, user_text, summary)
+        if cleared is not True:
+            notice = None if cleared is False else "无法判断阻塞是否解除，目标保持暂停"
+            return {"goal": goal, "notice": notice, "next": None}
+        goal = replace(goal, status=STATUS_ACTIVE, pause_kind="", stop_reason="")
+        goal_store.save(session_id, goal, DB_FILE)
+        blocker_cleared = True
     if goal.status != STATUS_ACTIVE:
         if was_active:
             tokens = turn_tokens(summary)
@@ -482,6 +566,6 @@ def advance_session_goal(
         goal_store.save(session_id, outcome.goal, DB_FILE)
     return {
         "goal": outcome.goal,
-        "notice": outcome.notice,
+        "notice": outcome.notice or ("已按你的回复继续目标" if blocker_cleared else None),
         "next": outcome.next_prompt,
     }

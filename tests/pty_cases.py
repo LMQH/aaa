@@ -796,6 +796,7 @@ def _judge(state, goal, transcript):
         return ("needs_user", "请确认是否继续")
     return ("continue", "还没完成")
 _goal_mod.judge_goal = _judge
+_goal_mod.judge_blocker_clearance = lambda state, goal, user_text, summary: "确认继续" in user_text
 import aaa.sessions.query as _session_query
 _session_query.generate_title = lambda *args, **kwargs: "GOAL"
 """
