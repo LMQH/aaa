@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -474,7 +475,8 @@ class LegacyMigrationTest(unittest.TestCase):
             agent_root = base / "agent"
             home = agent_root / "agents" / "amaterasu"
             self.assertEqual((home / "secret.yaml").read_text(encoding="utf-8"), "version: 2\ndefault: x\n")
-            self.assertEqual((home / "secret.yaml").stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual((home / "secret.yaml").stat().st_mode & 0o777, 0o600)
             migrated_config = (home / "config.toml").read_text(encoding="utf-8")
             self.assertIn("[ui]\ntheme = \"ansi\"", migrated_config)
             self.assertIn(str(home / "memory"), migrated_config)

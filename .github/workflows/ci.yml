@@ -257,8 +257,18 @@ jobs:
             (echo > /dev/tcp/127.0.0.1/18765) 2>/dev/null && break
             sleep 0.2
           done
-          mkdir -p "$RUNNER_TEMP/home/.aaa"
-          cat > "$RUNNER_TEMP/home/.aaa/secret.yaml" <<'YAML'
+          mkdir -p "$RUNNER_TEMP/home/.aaa/agent/agents/amaterasu"
+          cat > "$RUNNER_TEMP/home/.aaa/agent/agents.json" <<'JSON'
+          {
+            "version": 1,
+            "default": "amaterasu",
+            "last_number": 0,
+            "agents": {
+              "amaterasu": {"display_name": "Amaterasu", "role": "default"}
+            }
+          }
+          JSON
+          cat > "$RUNNER_TEMP/home/.aaa/agent/agents/amaterasu/secret.yaml" <<'YAML'
           version: 2
           default:
             provider: fake
