@@ -336,7 +336,7 @@ class _Chooser:
             hint_text = f"↑↓ 选择 · Space 切换启停 · {esc_label} · 输入即筛选"
         elif self.multi:
             esc_label = "Esc 清空筛选" if self.query else "Esc 返回"
-            hint_text = f"↑↓ 选择 · Space 勾选 · Enter 确认 · {esc_label} · 输入即筛选"
+            hint_text = f"↑↓ 选择 · 空格键 勾选/取消 · Enter 确认 · {esc_label} · 输入即筛选"
         else:
             esc_label = "Esc 清空筛选" if self.query else "Esc 返回"
             hint_text = f"↑↓ 选择 · Enter 确认 · {esc_label} · 输入即筛选"
