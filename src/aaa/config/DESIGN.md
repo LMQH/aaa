@@ -17,6 +17,7 @@
 - `secret.yaml` 存在但读不出有效配置时抛 `ConfigError`，绝不进向导（向导会覆盖原文件）；只有文件不存在才视为未配置。
 - `config.toml` 的键表是唯一来源（`settings.py` 的 `KEYS`）：路径、默认值、类型、范围、界面说明、生效方式都在一处。新增可调项只改这张表。
 - `config.toml` 全量写回（原子替换）；未知键忽略，缺失或非法值使用默认值，非法值记入 `Settings.warnings`。
+- **计划（工作模式与目标配置，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。新增 `modes.order`（逗号/分号分隔的全局 `Shift+Tab` 顺序，未列出按模式 `order` 兜底）；新增 `goal.no_progress_turns`（默认 8）、`goal.failure_retries`（3）、`goal.judge_retries`（1）、`goal.judge_evidence_chars`（32_000）；`goal.max_turns` 默认改为 250；删除 `goal.token_budget` 与 `goal.max_consecutive_failures`；不新增全局 token/金额/并发实例硬上限。模型类型 `judge` 的绑定归统一模型治理，不进 `/config`。
 - 生效方式三分：`runtime`（立即重建执行体）、`immediate`（下次使用生效）、`restart`（下次启动生效）。
 - 用户级技能控制：`skills.user_enabled`（默认 `true`）一键启停用户级技能发现；`skills.user_dirs`（默认 `~/.agents/skills`）声明用户级技能目录（支持逗号/分号分隔多路径与 `~`，POSIX 另支持冒号，拒绝空值），均重启生效；内置技能常开，`create_skill` 写首目录且在关闭用户级时拒绝创建。
 - `memory.source` 默认 `off`，另外可选 `builtin` 或 `external:<id>`，重启生效。外置引擎不可用时保留已保存选择，本进程以关闭状态运行。`memory.data_root` 指定外置数据根目录，重启生效。

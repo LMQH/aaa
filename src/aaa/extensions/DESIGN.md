@@ -13,6 +13,7 @@ aaa 负责翻译到装配点（Agno 公开接口 + aaa 自有层）。Agno 升�
 - 阶段 3（提示词块）：`register_prompt_block`（`system_tail`）→ `registry.render_blocks(mode, cap)` 渲染 `<extension_block>` 包裹块，单块字符上限来自 `project.instructions_max_chars`（0 关闭），计入 `/insight` 基础提示词段。
 - 阶段 4（面板）：`register_panel`（面板名全局唯一，重复即加载失败）+ `/panel` 命令（列出/打开/off）+ 状态栏插槽（活动面板渲染至多 8 行，渲染异常降级为提示行）。
 - 阶段 5（工具调用前钩子）：`intercept_tool` 守门拦截器，挂 Agno 原生 `tool_hooks`（装配点）；扩展从「看客」变为「管家」。
+- **计划（工作模式协议，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。协作模式更名为工作模式（`WorkModeSpec`、`register_work_mode`、`work_mode` 透传）；自定义模式开放完整生命周期——入口、澄清与契约、请求批准、状态（任意 JSON）、回合前后、用户输入、暂停/恢复/切换、完成/终止、阶段约束、续跑提示与展示；批准由宿主绑定当前草案，模式只能请求不能自行批准。声明式 Markdown 由宿主解释并完全受约束；编程式 Python 是受信任进程内扩展，宿主约束其通过 AAA 发起的操作，不承诺隔离代码自身任意行为；两类都不能改 Agno 执行路径、权限或自起循环。宿主强制权限交集只收窄、信任门、有限轮次、用户控制失效在途结果等底线，`goal` 使用同一公开协议且无私有特判。
 
 ## 组成
 

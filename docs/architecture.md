@@ -91,6 +91,8 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 工具失败一律变成 `Error: …` 文本回填给模型，不抛穿进程；非交互模式与后台委派子代理固定落入 `ApprovalPolicy=never`（彻底静默·越界硬拒）。调用前统一经 `boundary.judge` 按 `SandboxPolicy` × `ApprovalPolicy` 双轴判定。外置记忆与知识库引擎为受信任进程内插件，自行声明工具确认规则。
 
+> 计划（2026-12-16 已批准，待实施）：协作模式更名为工作模式并采用完整生命周期协议，宿主掌握调度且阶段约束只收窄不放宽，用户控制立即使旧授权与在途结果失效；`goal` 回到内置模式并进入 `Shift+Tab`，`/work` 统一管理当前实例任务、独立斜杠命令保留；`judge` 为通用判定模型类型；运行状态按 Agent 实例→会话→模式隔离，进程内多实例并行、后台等待通知和共享写入冲突检测由实例/工具线配合，不设全局用量硬上限。见 [`work-mode-design.md`](work-mode-design.md) 与 [`plans/work-mode-spec.md`](plans/work-mode-spec.md)。本节现行描述实施前不变。
+
 **协作模式（第三正交维度）**
 
 执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与协作模式（`CollaborationMode`，对话的工作姿态）。协作模式只把一段提示词注入系统提示词：进入、切换或退出不改变权限与审批，不增删、不隐藏任何工具，工具装配与权限判定对它零感知；仅限交互主会话（REPL），非交互与委派子代理固定 `default`。内置 `default` 与 `plan`，自定义经 `~/.aaa/modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_collaboration_mode` 开放。目标模式不是协作模式：它是会话级完成条件契约（`/goal` 设定），每轮结束后由独立判定器判定并自动续跑，直到达成、预算/轮次耗尽或失败停止；条件以 `<active_goal>` 块注入系统提示词，同样不改权限与工具面；机制见 [`collaboration-mode-design.md`](collaboration-mode-design.md)。

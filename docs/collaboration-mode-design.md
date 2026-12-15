@@ -1,6 +1,6 @@
 # 协作模式与显式技能调用设计
 
-状态：**已实现**（`plan` 闭环 2026-12-06；目标模式 v2 2026-12-15 重写，旧 `goal` 协作模式已移除）。本文件维护协作模式、内置 `plan` 与目标模式闭环、内置工程技能与 `$<name>` 显式技能调用的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/collaboration-mode-spec.md`（留存用于审核与校对）。
+状态：**现行已实现**（`plan` 闭环 2026-12-06；目标模式 v2 2026-12-15 重写，旧 `goal` 协作模式已移除）。本文件维护现行协作模式、内置 `plan` 与目标模式闭环、内置工程技能与 `$<name>` 显式技能调用的跨模块设计；单模块机制与不变量落位至各自 `DESIGN.md`，实施规格见 `docs/plans/collaboration-mode-spec.md`。**已批准待实现的“工作模式与目标模式重构”见 `docs/work-mode-design.md` 与 `docs/plans/work-mode-spec.md`，实施后取代本文件中协作模式与目标模式部分。**
 
 关联：`docs/architecture.md`、`docs/sandbox-design.md`、`src/aaa/cli/DESIGN.md`、`src/aaa/runtime/DESIGN.md`、`src/aaa/extensions/DESIGN.md`、`src/aaa/boundary/DESIGN.md`。
 

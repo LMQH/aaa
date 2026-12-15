@@ -7,6 +7,7 @@
 ## 拥有者与不变量
 
 - `build_agent` 是主 Agent 的唯一装配入口。
+- **计划（工作模式重构，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。协作模式更名为工作模式，提示词块改为 `<work_mode name="…">`；目标契约并入 `goal` 工作模式状态，移除独立 `<active_goal>` 注入轴。宿主按用户权限、角色工具范围与模式阶段约束取交集，`plan` 与 `goal` 澄清强制只读且只收窄不修改权限配置。模型档位/模型切换安全暂停后重建执行体并保留契约与有效证据，角色身份切换检查职责兼容性；压缩/恢复/重建后重新注入独立保存的任务状态，不依赖压缩摘要。`judge` 是通用判定模型类型，判定与主执行使用独立调用、上下文且无工具。现行注入规则在实施前保持。
 - 切换模型、权限模式、交互偏好、协作模式，或目标条件注入发生变化，均重建执行体，不原地改模型或 fallback 配置；协作模式只改提示词，不改权限轴、交互偏好轴与工具面，也不改会话 id。
 - 持久化固定为 `~/.aaa/data/sessions.db`（`SqliteDb`）；`metadata={"cwd": …}` 写进会话记录，是 `-c` 的目录归属依据。
 - 压缩参数全部来自 `context`（其值来自 `config.toml`）：阈值 `compact_threshold(window, settings)`、`uncompacted_runs=history_runs(settings)`、预算 `compaction_budget(settings)`，并开启压缩消息存储/搜索与溢出即压缩。
