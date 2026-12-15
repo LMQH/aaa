@@ -117,6 +117,8 @@
 
 ## 待定 / 阻塞
 
+- **ChatGPT Plan 技术验证（2026-12-16，暂停，等待账号订阅就绪）**：C1 已完成——本地 mock 确认 Agno `OpenAIResponses` 默认发送 `stream:true`、`store:false`、`developer` 消息、顶层函数工具及 `reasoning`/`include` 字段。真实 SIWC 登录停在 C2：动态注册与浏览器回调成功（回调含 scope `chatgpt.tokens.use.direct`），但 token exchange 返回 `400 invalid_grant`；未保存 token，未调用 `/v1/models` 或 `/v1/responses`。当前账号没有可用的 ChatGPT 订阅套餐；**等 owner 准备好合格订阅账号后再继续 C2-C7，当前不继续验证**；届时可先用已签发 `client_id` 重试授权确认账号资格。
+- **订阅限额与 API 余额查看（2026-12-15，后续独立计划）**：单独设计查看所有 ChatGPT 订阅限额与各渠道 API 余额（仅当 API 返回相关参数）的命令；不纳入 `chatgpt-plan` 设计，不修改现有 `/usage`，当前不实施。
 - **Windows OS 沙箱（后置专项）**：macOS Seatbelt 与 Linux `bwrap` 已落地；Windows OS 沙箱（Restricted Token + 目录 ACL + MIC）按排期列为独立后置专项，当前显式返回不可用并由外层降级为逐条审批（非交互/子代理硬拒）。
 - **隔离强度**：命令与子进程在受限模式下为 OS 内核级文件写隔离（macOS Seatbelt 同时拦截新建尚不存在的 `.git`/`.agents`/`.aws`/`.aaa`；Linux `bwrap` 以 `--ro-bind` 保护已存在的顶层受保护子目录，不为不存在路径在宿主机工作区建占位文件）；内置文件工具在全平台为进程内 `SandboxPolicy` 强校验。读与网络不在 OS 沙箱层拦截。
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖。委派支持 `tasks`；领队在确认前置任务成功后，用 Agno 原生 `update_task_status` 刷新依赖。

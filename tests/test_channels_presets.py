@@ -36,10 +36,10 @@ class _Settings:
 
 
 class PresetTableTest(unittest.TestCase):
-    def test_thirteen_presets_with_unique_legal_ids(self):
-        self.assertEqual(len(PRESETS), 13)
+    def test_fourteen_presets_with_unique_legal_ids(self):
+        self.assertEqual(len(PRESETS), 14)
         ids = [preset.id for preset in PRESETS]
-        self.assertEqual(len(set(ids)), 13)
+        self.assertEqual(len(set(ids)), 14)
         pattern = re.compile(r"[a-z0-9][a-z0-9-]*")
         for pid in ids:
             self.assertTrue(pattern.fullmatch(pid), pid)
@@ -82,12 +82,19 @@ class PresetTableTest(unittest.TestCase):
         self.assertEqual(coding.label, "Zhipu Coding Plan")
         self.assertEqual(preset_for("glm").label, "Zhipu")
 
-    def test_official_global_channels(self):
+    def test_overseas_channels(self):
         self.assertEqual(preset_for("openai").base_url, "https://api.openai.com/v1")
         self.assertEqual(preset_for("anthropic").base_url, "https://api.anthropic.com")
         self.assertEqual(
             preset_for("gemini").base_url, "https://generativelanguage.googleapis.com"
         )
+
+    def test_deepseek_preset(self):
+        preset = preset_for("deepseek")
+        self.assertEqual(preset.label, "DeepSeek")
+        self.assertEqual(preset.api, "deepseek")
+        self.assertEqual(preset.base_url, "https://api.deepseek.com")
+        self.assertFalse(preset.local)
 
     def test_missing_sdk_yields_actionable_error(self):
         load = API_CLASSES["anthropic"]
