@@ -196,6 +196,17 @@
 - 未覆盖风险：真实渠道下的角色委派与技能自动加载未跑；旧版 `[model_roles]` 仅用单元测试验证迁移；`/team`、`/workflow` 按既定计划后续单开。
 
 
+### DeepSeek 渠道真实调用（2026-12-16）
+
+- 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13）；隔离临时 HOME，只复制本机 `~/.aaa/secret.yaml` 的 `deepseek` 渠道配置，不读取或打印 Key，不改现有配置。
+- 命令或人工步骤：
+  1. 真实对话：`python -m aaa --mode json "只回复两个字：正常"`
+  2. 真实工具闭环：`python -m aaa --mode json --permission read-only --approval never "请读取当前目录下的 ping.txt 文件，并只输出文件里的内容，不要添加解释。"`（临时工作目录放置 `ping.txt`，内容 `DEEPSEEK_TOOL_OK`）
+- 预期依据：DeepSeek 预置 `api=deepseek`、`base_url=https://api.deepseek.com` 可完成主对话与工具调用闭环。
+- 结果：两次退出码均 0；对话返回 `正常`（tokens 6759，0.543s）；工具调用触发 `read_file` 并返回 `DEEPSEEK_TOOL_OK`（tokens 13625，0.817s）；输出已脱敏，无 Key 泄漏。
+- 证据位置：本轮隔离环境真实调用输出（临时目录已清理，未落盘）。
+- 未覆盖风险：未走 `/provide` 交互向导创建渠道，未测试 `deepseek-v4-pro` 模型与本渠道的模型探查/刷新路径。
+
 ### Windows 安装脚本（2026-12-15，待下次发版）
 
 - 日期与环境：2026-12-15，macOS arm64，项目 `.venv` Python 3.13，本机 PowerShell 7.7.1（`pwsh`）；隔离 `UV_TOOL_DIR` / `UV_TOOL_BIN_DIR`。
