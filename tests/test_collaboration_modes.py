@@ -1,4 +1,4 @@
-"""协作模式、内置 plan 闭环与 `$技能` 显式调用：发现、信任、注入、状态与解析。
+"""工作模式、内置 plan 闭环与 `$技能` 显式调用：发现、信任、注入、状态与解析。
 
 覆盖规格 `docs/plans/collaboration-mode-spec.md` 的两条接缝：
 单元与集成（离线假模型 + AppState + plugins + extensions），PTY 主路径在
@@ -24,7 +24,13 @@ from aaa.cli.plan import PlanProposal, parse_plan
 from aaa.config.settings import Settings
 from aaa.extensions import ExtensionRegistry
 from aaa.extensions.loader import tool_guard
-from aaa.extensions.protocol import ExtensionContext, RenderInfo
+from aaa.extensions.protocol import (
+    ExtensionContext,
+    RenderInfo,
+    WorkModeContext,
+    WorkModeDecision,
+    WorkModeRuntime,
+)
 from aaa.runtime import agent as agent_mod
 from aaa.runtime import prompt as prompt_mod
 
@@ -51,13 +57,13 @@ class ModesTest(unittest.TestCase):
         plan = modes[1]
         self.assertEqual(plan.badge, "PLAN")
         self.assertEqual(plan.source, "builtin")
-        self.assertIn("Plan 协作模式", plan.instructions)
+        self.assertIn("Plan 工作模式", plan.instructions)
 
     def test_user_mode_loaded_with_frontmatter_and_ordering(self) -> None:
         _write(self.tmp / "modes" / "ask.md",
                "---\nname: 答疑\ndescription: 只答疑\nbadge: ASK\norder: 5\n---\n只答疑不改代码")
         modes, warnings = plugins.discover_modes()
-        self.assertEqual([m.id for m in modes], ["default", "ask", "plan"])
+        self.assertEqual([m.id for m in modes], ["default", "ask", "plan", "goal"])
         ask = modes[1]
         self.assertEqual((ask.name, ask.description, ask.badge, ask.order), ("答疑", "只答疑", "ASK", 5))
         self.assertEqual((ask.source, ask.path), ("user", self.tmp / "modes" / "ask.md"))
@@ -117,15 +123,15 @@ class ModesTest(unittest.TestCase):
     def test_same_layer_duplicate_first_wins_with_warning(self) -> None:
         _write(self.tmp / "modes" / "a.md", "---\norder: 1\n---\n先到")
         # 同层重名只能来自不同文件同名：文件系统不允许，这里直接构造两个声明检验合并。
-        first = plugins.CollaborationModeSpec(
+        first = plugins.WorkModeSpec(
             id="dup", name="dup", description="", badge="DUP", order=1,
             instructions="先到", source="user",
         )
-        second = plugins.CollaborationModeSpec(
+        second = plugins.WorkModeSpec(
             id="dup", name="dup", description="", badge="DUP", order=2,
             instructions="后到", source="user",
         )
-        merged = plugins.builtin_collaboration_modes() + sorted(
+        merged = plugins.builtin_work_modes() + sorted(
             {first.id: first}.values(), key=lambda s: (s.order, s.id))
         merged.sort(key=lambda m: (m.order, m.id))
         self.assertEqual(merged[0].id, "default")
@@ -141,7 +147,7 @@ class ModesTest(unittest.TestCase):
         project = plugins.project_dirs(root)
         _write(project["modes"] / "ask.md", "正文")
         self.assertIn("modes", trust_mod.KINDS)
-        self.assertEqual(trust_mod.KIND_LABELS["modes"], "协作模式")
+        self.assertEqual(trust_mod.KIND_LABELS["modes"], "工作模式")
         files = trust_mod._kind_files(project, "modes")
         self.assertEqual([p.name for p in files], ["ask.md"])
         before = trust_mod.fingerprint(project, "modes")
@@ -211,7 +217,7 @@ class CreateModeTest(ModesTest):
 
 
 class ExtensionModesTest(unittest.TestCase):
-    """编程式注册、校验与 collaboration_mode 透传。"""
+    """编程式注册、校验与 work_mode 透传。"""
 
     def _context(self, registry: ExtensionRegistry, name: str = "ext1") -> ExtensionContext:
         return ExtensionContext(registry, registry.bus, name)
@@ -220,16 +226,16 @@ class ExtensionModesTest(unittest.TestCase):
         registry = ExtensionRegistry()
         ctx = self._context(registry)
         with self.assertRaises(ValueError):
-            ctx.register_collaboration_mode("Bad Id", instructions="正文")
+            ctx.register_work_mode("Bad Id", instructions="正文")
         with self.assertRaises(ValueError):
-            ctx.register_collaboration_mode("plan", instructions="正文")
+            ctx.register_work_mode("plan", instructions="正文")
         with self.assertRaises(ValueError):
-            ctx.register_collaboration_mode("default", instructions="正文")
+            ctx.register_work_mode("default", instructions="正文")
         with self.assertRaises(ValueError):
-            ctx.register_collaboration_mode("ask", instructions="  ")
+            ctx.register_work_mode("ask", instructions="  ")
         with self.assertRaises(ValueError):
-            ctx.register_collaboration_mode("ask", instructions=123)
-        ctx.register_collaboration_mode("ask", instructions="正文", badge="", order=7)
+            ctx.register_work_mode("ask", instructions=123)
+        ctx.register_work_mode("ask", instructions="正文", badge="", order=7)
         (owner, spec), = registry.modes
         self.assertEqual((owner, spec.id, spec.badge, spec.order, spec.source),
                          ("ext1", "ask", "ASK", 7, "extension"))
@@ -237,22 +243,45 @@ class ExtensionModesTest(unittest.TestCase):
     def test_duplicate_same_owner_fails_isolated(self) -> None:
         registry = ExtensionRegistry()
         ctx = self._context(registry)
-        ctx.register_collaboration_mode("ask", instructions="正文")
+        ctx.register_work_mode("ask", instructions="正文")
         with self.assertRaises(ValueError):
-            ctx.register_collaboration_mode("ask", instructions="另一份")
+            ctx.register_work_mode("ask", instructions="另一份")
 
-    def test_render_info_and_tool_call_carry_collaboration_mode(self) -> None:
+    def test_register_work_mode_lifecycle_runtime(self) -> None:
+        registry = ExtensionRegistry()
+        ctx = self._context(registry)
+        runtime = WorkModeRuntime(
+            after_turn=lambda context: WorkModeDecision("continue", reason="ok", prompt="继续"),
+            on_pause=lambda context: WorkModeDecision("pause", reason="已保存"),
+            render_status=lambda context: [f"状态：{context.state.get('phase', '')}"],
+        )
+        ctx.register_work_mode("triage", instructions="分类排查", runtime=runtime)
+        (owner, spec), = registry.modes
+        self.assertIs(spec.runtime, runtime)
+        decision = spec.runtime.after_turn(WorkModeContext(
+            mode_id="triage", session_id="s1", state={"phase": "run"},
+        ))
+        self.assertEqual((decision.action, decision.prompt), ("continue", "继续"))
+        self.assertEqual(spec.runtime.render_status(WorkModeContext(
+            mode_id="triage", state={"phase": "run"},
+        )), ["状态：run"])
+        with self.assertRaises(ValueError):
+            ctx.register_work_mode("bad-runtime", instructions="正文", runtime="not-runtime")
+        with self.assertRaises(ValueError):
+            WorkModeDecision("unknown")
+
+    def test_render_info_and_tool_call_carry_work_mode(self) -> None:
         registry = ExtensionRegistry()
         seen = {}
 
         def block(info: RenderInfo) -> str:
             seen["render"] = info
-            return f"mode={info.collaboration_mode}"
+            return f"mode={info.work_mode}"
 
         registry.register_block(SimpleNamespace(
             owner="ext1", name="status", placement="system_tail", render=block))
-        text_out = registry.render_blocks("read-only", 1000, collaboration_mode="plan")
-        self.assertEqual(seen["render"].collaboration_mode, "plan")
+        text_out = registry.render_blocks("read-only", 1000, work_mode="plan")
+        self.assertEqual(seen["render"].work_mode, "plan")
         self.assertIn("mode=plan", text_out)
 
         calls = []
@@ -262,22 +291,22 @@ class ExtensionModesTest(unittest.TestCase):
             return None
 
         registry.register_interceptor("ext1", interceptor)
-        guard = tool_guard(registry, 5, collaboration_mode="plan")
+        guard = tool_guard(registry, 5, work_mode="plan")
 
         def echo(value: str) -> str:
             return value
 
         self.assertEqual(guard(echo, {"value": "x"}, "echo"), "x")
-        self.assertEqual(calls[0].collaboration_mode, "plan")
+        self.assertEqual(calls[0].work_mode, "plan")
 
-    def test_event_payload_carries_collaboration_mode(self) -> None:
+    def test_event_payload_carries_work_mode(self) -> None:
         from aaa.runtime.agent import _extension_hooks
 
         registry = ExtensionRegistry()
         events = []
         for name in ("run.started", "message.user", "tool.called", "run.completed"):
             registry.bus.subscribe(name, lambda event: events.append(event), owner="test")
-        hooks = _extension_hooks(registry, collaboration_mode="plan")
+        hooks = _extension_hooks(registry, work_mode="plan")
         run_input = SimpleNamespace(input_content_string=lambda: "你好")
         run_context = SimpleNamespace(run_id="r1")
         hooks["pre_hooks"][0](run_input, run_context)
@@ -285,7 +314,7 @@ class ExtensionModesTest(unittest.TestCase):
             tool_name="read_file", tool_args={"path": "a.md"}, result="内容")],
             messages=[], run_id="r1")
         hooks["post_hooks"][0](run_output, run_context)
-        self.assertEqual([e.payload.get("collaboration_mode") for e in events], ["plan"] * 4)
+        self.assertEqual([e.payload.get("work_mode") for e in events], ["plan"] * 4)
 
 
 class PromptInjectionTest(unittest.TestCase):
@@ -296,37 +325,37 @@ class PromptInjectionTest(unittest.TestCase):
 
     def test_plan_block_injected_after_policy_blocks(self) -> None:
         result = prompt_mod.instructions_for(
-            "read-only", set(), collaboration_mode="plan", collaboration_prompt="先规划后动手")
+            "read-only", set(), work_mode="plan", work_mode_prompt="先规划后动手")
         self.assertIn(
             "<sandbox_status>active</sandbox_status>\n\n"
-            '<collaboration_mode name="plan">\n先规划后动手\n</collaboration_mode>', result)
+            '<work_mode name="plan">\n先规划后动手\n</work_mode>', result)
 
     def test_plan_block_placed_at_tail_after_tool_guides(self) -> None:
         result = prompt_mod.instructions_for(
             "workspace-write",
             {"read_file", "write_file", "edit_file", "run_shell_command"},
-            collaboration_mode="plan",
-            collaboration_prompt="严禁写文件",
+            work_mode="plan",
+            work_mode_prompt="严禁写文件",
         )
-        self.assertTrue(result.endswith('<collaboration_mode name="plan">\n严禁写文件\n</collaboration_mode>'))
-        self.assertGreater(result.index('<collaboration_mode name="plan">'), result.index("edit_file"))
+        self.assertTrue(result.endswith('<work_mode name="plan">\n严禁写文件\n</work_mode>'))
+        self.assertGreater(result.index('<work_mode name="plan">'), result.index("edit_file"))
 
     def test_default_injects_nothing(self) -> None:
         base = prompt_mod.instructions_for("read-only", set())
-        same = prompt_mod.instructions_for("read-only", set(), collaboration_mode="default",
-                                           collaboration_prompt="忽略我")
-        self.assertNotIn("<collaboration_mode", base)
-        self.assertNotIn("<collaboration_mode", same)
+        same = prompt_mod.instructions_for("read-only", set(), work_mode="default",
+                                           work_mode_prompt="忽略我")
+        self.assertNotIn("<work_mode", base)
+        self.assertNotIn("<work_mode", same)
         self.assertEqual(base, same)
 
     def test_blank_prompt_injects_nothing(self) -> None:
-        result = prompt_mod.instructions_for("read-only", set(), collaboration_mode="plan",
-                                             collaboration_prompt="  \n ")
-        self.assertNotIn("<collaboration_mode", result)
+        result = prompt_mod.instructions_for("read-only", set(), work_mode="plan",
+                                             work_mode_prompt="  \n ")
+        self.assertNotIn("<work_mode", result)
 
 
 class OrthogonalityTest(unittest.TestCase):
-    """协作模式只改提示词，不改工具面。"""
+    """工作模式只改提示词，不改工具面。"""
 
     def setUp(self) -> None:
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -344,10 +373,10 @@ class OrthogonalityTest(unittest.TestCase):
         )
         self.catalog = catalog
 
-    def _build(self, *, collaboration_mode="default", collaboration_prompt=""):
+    def _build(self, *, work_mode="default", work_mode_prompt=""):
         agent = agent_mod.build_agent(
             self.catalog, "ch", "m1", "read-only", Settings(),
-            collaboration_mode=collaboration_mode, collaboration_prompt=collaboration_prompt,
+            work_mode=work_mode, work_mode_prompt=work_mode_prompt,
         )
         if getattr(agent, "db", None) is not None:
             self.addCleanup(agent.db.db_engine.dispose)
@@ -358,16 +387,16 @@ class OrthogonalityTest(unittest.TestCase):
             return sorted(getattr(fn, "name", "") for fn in agent.tools)
 
         base = names(self._build())
-        plan = names(self._build(collaboration_mode="plan", collaboration_prompt="规划"))
-        custom = names(self._build(collaboration_mode="ask", collaboration_prompt="答疑"))
+        plan = names(self._build(work_mode="plan", work_mode_prompt="规划"))
+        custom = names(self._build(work_mode="ask", work_mode_prompt="答疑"))
         self.assertEqual(base, plan)
         self.assertEqual(base, custom)
 
     def test_plan_mode_injects_prompt_into_system_message(self) -> None:
-        agent = self._build(collaboration_mode="plan", collaboration_prompt="先规划后动手")
+        agent = self._build(work_mode="plan", work_mode_prompt="先规划后动手")
         agent.run("你好")
         system = next(m.content for m in agent.model.invocations[0]["messages"] if m.role == "system")
-        self.assertIn('<collaboration_mode name="plan">', system)
+        self.assertIn('<work_mode name="plan">', system)
         self.assertIn("先规划后动手", system)
 
 
@@ -407,63 +436,81 @@ class AppStateModesTest(unittest.TestCase):
 
     def test_registry_sorted_and_completer_lists_modes(self) -> None:
         state = self._start()
-        self.assertEqual([m.id for m in state.collaboration_modes], ["default", "plan", "ask"])
+        self.assertEqual([m.id for m in state.work_modes], ["default", "plan", "ask", "goal"])
         entries = dict(state.completer.extra_commands)
         self.assertIn("/ask", entries)
-        self.assertIn("协作模式", entries["/ask"])
+        self.assertIn("工作模式", entries["/ask"])
 
     def test_set_mode_rebuilds_and_keeps_axes_and_session(self) -> None:
         state = self._start(interactive=True)
         before_runnable, session_id, mode, approval = state.runnable, state.session_id, state.mode, state.approval
         before_tools = sorted(getattr(fn, "name", "") for fn in state.runnable.tools)
-        state.set_collaboration_mode("plan")
-        self.assertEqual(state.collaboration_mode, "plan")
+        state.set_work_mode("plan")
+        self.assertEqual(state.work_mode, "plan")
         self.assertIsNot(state.runnable, before_runnable)
         self.assertEqual((state.session_id, state.mode, state.approval), (session_id, mode, approval))
         self.assertEqual(sorted(getattr(fn, "name", "") for fn in state.runnable.tools), before_tools)
         with self.assertRaises(ValueError):
-            state.set_collaboration_mode("missing")
-        self.assertEqual(state.collaboration_mode, "plan")
-        state.set_collaboration_mode("plan")  # 幂等
+            state.set_work_mode("missing")
+        self.assertEqual(state.work_mode, "plan")
+        state.set_work_mode("plan")  # 幂等
         self.assertIsNot(state.runnable, before_runnable)
 
     def test_cycle_follows_order(self) -> None:
         state = self._start(interactive=True)
-        self.assertEqual(state.cycle_collaboration_mode(), "plan")
-        self.assertEqual(state.cycle_collaboration_mode(), "ask")
-        self.assertEqual(state.cycle_collaboration_mode(), "default")
+        self.assertEqual(state.cycle_work_mode(), "plan")
+        self.assertEqual(state.cycle_work_mode(), "ask")
+        self.assertEqual(state.cycle_work_mode(), "goal")
+        self.assertEqual(state.cycle_work_mode(), "default")
+
+    def test_cycle_respects_modes_order_setting(self) -> None:
+        state = self._start(interactive=True)
+        state.settings.set("modes.order", "ask,default,plan")
+        self.assertEqual(state.cycle_work_mode(), "plan")
+        self.assertEqual(state.cycle_work_mode(), "goal")
+        self.assertEqual(state.cycle_work_mode(), "ask")
+        self.assertEqual(state.cycle_work_mode(), "default")
+
+    def test_plan_stage_narrows_to_read_only_without_changing_user_mode(self) -> None:
+        state = self._start(interactive=True)
+        original = state.mode
+        state.set_work_mode("plan")
+        self.assertEqual(state.mode, original)
+        self.assertEqual(state.effective_sandbox_mode(), "read-only")
+        state.set_work_mode("default")
+        self.assertEqual(state.effective_sandbox_mode(), original)
 
     def test_session_switch_resets_fork_keeps(self) -> None:
         state = self._start(interactive=True)
-        state.set_collaboration_mode("plan")
+        state.set_work_mode("plan")
         session_before = state.session_id
-        state.select_session(None, keep_collaboration=True)
+        state.select_session(None, keep_work_mode=True)
         self.assertNotEqual(state.session_id, session_before)
-        self.assertEqual(state.collaboration_mode, "plan")
+        self.assertEqual(state.work_mode, "plan")
         state.select_session(None)
-        self.assertEqual(state.collaboration_mode, "default")
+        self.assertEqual(state.work_mode, "default")
 
     def test_default_command_resets_and_is_reported(self) -> None:
         state = self._start(interactive=True)
-        state.set_collaboration_mode("plan")
+        state.set_work_mode("plan")
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             self.assertTrue(handle_command(state, "/default"))
-        self.assertEqual(state.collaboration_mode, "default")
+        self.assertEqual(state.work_mode, "default")
         self.assertIn("default", buffer.getvalue())
 
-    def test_collaboration_prompt_renders_callable_and_string(self) -> None:
+    def test_work_mode_prompt_renders_callable_and_string(self) -> None:
         state = self._start(interactive=True)
-        self.assertEqual(state.collaboration_prompt("plan"), state.collaboration_modes[1].instructions)
-        self.assertEqual(state.collaboration_prompt("ask"), "只答疑不改代码")
-        self.assertEqual(state.collaboration_prompt("default"), "")
+        self.assertEqual(state.work_mode_prompt("plan"), state.work_modes[1].instructions)
+        self.assertEqual(state.work_mode_prompt("ask"), "只答疑不改代码")
+        self.assertEqual(state.work_mode_prompt("default"), "")
 
     def test_failing_rebuild_rolls_back(self) -> None:
         state = self._start(interactive=True)
         with mock.patch.object(state, "rebuild_runnable", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
-                state.set_collaboration_mode("plan")
-        self.assertEqual(state.collaboration_mode, "default")
+                state.set_work_mode("plan")
+        self.assertEqual(state.work_mode, "default")
 
 
 class ParsePlanTest(unittest.TestCase):
@@ -600,7 +647,7 @@ class CompleterSkillTest(unittest.TestCase):
 
     def test_mode_commands_offered_through_extra_commands(self) -> None:
         completer = self._completer()
-        completer.extra_commands = [("/plan", "[协作模式] 规划模式")]
+        completer.extra_commands = [("/plan", "[工作模式] 规划模式")]
         values = self._completions(completer, "/plan")
         self.assertEqual(values, ["/plan"])
 

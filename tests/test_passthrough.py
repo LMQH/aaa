@@ -517,7 +517,7 @@ class MigrateTest(unittest.TestCase):
     def _found(self):
         state = self.state
         skills = {name for name, *_ in state.completer._skill_entries()}
-        return skills, set(state.plugin_commands), [mode.id for mode in state.collaboration_modes]
+        return skills, set(state.plugin_commands), [mode.id for mode in state.work_modes]
 
     def _system_prompt(self) -> str:
         agent = self.state.runnable
@@ -534,7 +534,7 @@ class MigrateTest(unittest.TestCase):
 
     def test_moving_to_another_repo_rescans_then_rebuilds(self) -> None:
         state = self.state
-        state.set_collaboration_mode("ask")
+        state.set_work_mode("ask")
         before = state.runnable
         asked = []
         state.migrate_cwd(str(self.b), ask=lambda kinds, text: asked.append(kinds) or "once")
@@ -547,8 +547,8 @@ class MigrateTest(unittest.TestCase):
         self.assertNotIn("skill-a", skills)
         self.assertIn("cmd-b", commands)
         self.assertNotIn("cmd-a", commands)
-        self.assertEqual(modes, ["default", "plan", "review"])
-        self.assertEqual(state.collaboration_mode, "default")
+        self.assertEqual(modes, ["default", "plan", "goal", "review"])
+        self.assertEqual(state.work_mode, "default")
         self.assertIsNot(state.runnable, before)
         system = self._system_prompt()
         self.assertIn("skill-b", system)
@@ -561,7 +561,7 @@ class MigrateTest(unittest.TestCase):
         skills, commands, modes = self._found()
         self.assertNotIn("skill-b", skills)
         self.assertIn("cmd-b", commands)
-        self.assertEqual(modes, ["default", "plan"])
+        self.assertEqual(modes, ["default", "plan", "goal"])
 
     def test_moving_inside_the_same_repo_only_rebuilds(self) -> None:
         sub = self.a / "sub"
@@ -577,7 +577,7 @@ class MigrateTest(unittest.TestCase):
 
     def test_failed_rebuild_restores_directory_pwd_agent_and_extensions(self) -> None:
         state = self.state
-        state.set_collaboration_mode("ask")
+        state.set_work_mode("ask")
         pwd_before, agent_before = os.environ.get("PWD"), state.runnable
 
         def broken() -> None:
@@ -592,8 +592,8 @@ class MigrateTest(unittest.TestCase):
         self.assertIs(state.runnable, agent_before)
         self.assertIsNone(state.previous_cwd)
         self.assertIn("cmd-a", state.plugin_commands)
-        self.assertIn("ask", [mode.id for mode in state.collaboration_modes])
-        self.assertEqual(state.collaboration_mode, "ask")
+        self.assertIn("ask", [mode.id for mode in state.work_modes])
+        self.assertEqual(state.work_mode, "ask")
 
     def test_chdir_failure_changes_nothing(self) -> None:
         ask = mock.Mock()

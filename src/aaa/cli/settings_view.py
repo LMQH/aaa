@@ -42,7 +42,7 @@ GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
     "model": ("model", "context", "images"),
     "memory": ("memory", "knowledge"),
     "tools": ("tools", "delegation"),
-    "boundary": ("cli", "sessions", "goal"),
+    "boundary": ("cli", "sessions", "goal", "modes"),
     "extensions": ("project", "skills", "extensions", "log"),
 }
 

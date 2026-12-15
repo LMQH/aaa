@@ -9,7 +9,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Optional, Union
+from typing import Callable, Dict, List, Literal, Optional, Tuple, Union
 
 CURRENT_PROTOCOL_VERSION = 1
 COMMAND_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -56,14 +56,63 @@ class RenderInfo:
 
     mode: str
     extension: str
-    collaboration_mode: str = "default"
+    work_mode: str = "default"
+
+
+WORK_MODE_ACTIONS = (
+    "continue", "pause", "complete", "needs_user", "blocked",
+    "request_approval", "request_stage",
+)
 
 
 @dataclass(frozen=True)
-class CollaborationModeSpec:
-    """协作模式声明：内置、声明式文件与编程式扩展汇聚成同一份注册表条目。
+class WorkModeContext:
+    """宿主交给工作模式运行协议的只读上下文快照；不含 Agent/工具装配入口。"""
+
+    mode_id: str
+    session_id: str = ""
+    user_text: str = ""
+    transcript: str = ""
+    state: Dict = field(default_factory=dict)
+    tool_log: Tuple[Dict, ...] = ()
+
+
+@dataclass(frozen=True)
+class WorkModeDecision:
+    """模式回合/用户输入后的动作请求；最终执行与底线校验由宿主控制器负责。"""
+
+    action: str
+    reason: str = ""
+    prompt: str = ""
+    blockers: Tuple[str, ...] = ()
+    state_patch: Dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.action not in WORK_MODE_ACTIONS:
+            raise ValueError(f"未知工作模式动作：{self.action}")
+
+
+@dataclass(frozen=True)
+class WorkModeRuntime:
+    """编程式工作模式可选生命周期回调；宿主在固定阶段调用，模式不能自行起循环。"""
+
+    on_entry: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    before_turn: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    after_turn: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    on_user_message: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    on_pause: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    on_resume: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    on_switch: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    on_finish: Optional[Callable[[WorkModeContext], Optional[WorkModeDecision]]] = None
+    render_status: Optional[Callable[[WorkModeContext], List[str]]] = None
+
+
+@dataclass(frozen=True)
+class WorkModeSpec:
+    """工作模式声明：内置、声明式文件与编程式扩展汇聚成同一份注册表条目。
 
     `instructions` 为提示词正文；callable 形式在渲染时收到 `RenderInfo`。
+    `runtime` 为可选的编程式生命周期协议；声明式模式不使用。
     `source` 取 builtin / user / project / extension；`path` 仅文件来源有值。
     """
 
@@ -76,6 +125,7 @@ class CollaborationModeSpec:
     source: str
     path: Optional[Path] = None
     enabled: bool = True
+    runtime: Optional[WorkModeRuntime] = None
 
 
 @dataclass(frozen=True)
@@ -104,7 +154,7 @@ class ToolCall:
 
     name: str
     args: Dict = field(default_factory=dict)
-    collaboration_mode: str = "default"
+    work_mode: str = "default"
 
 
 @dataclass(frozen=True)
@@ -217,7 +267,7 @@ class ExtensionContext:
             raise ValueError(f"命令 {name} 的模板不能为空")
         self._registry.register_command(CommandSpec(owner=self.name, name=name, template=template))
 
-    def register_collaboration_mode(
+    def register_work_mode(
         self,
         id: str,
         *,
@@ -226,24 +276,27 @@ class ExtensionContext:
         description: str = "",
         badge: str = "",
         order: int = 100,
+        runtime: Optional[WorkModeRuntime] = None,
     ) -> None:
-        """注册协作模式：与声明式文件汇聚到同一份注册表；同 id 时文件声明优先。
+        """注册工作模式：与声明式文件汇聚到同一份注册表；同 id 时文件声明优先。
 
         名称须为 `[a-z0-9][a-z0-9_-]*` 且不是内置保留名（default、plan、goal）；
         `instructions` 为非空字符串或接收 `RenderInfo` 的渲染函数；`badge`
-        缺省取 `id.upper()`。协作模式只影响系统提示词，不改权限与工具面。
+        缺省取 `id.upper()`。工作模式只影响系统提示词，不改权限与工具面。
         """
         if not COMMAND_NAME_RE.fullmatch(id or ""):
-            raise ValueError(f"协作模式名不合法：{id!r}（须为 [a-z0-9][a-z0-9_-]*）")
+            raise ValueError(f"工作模式名不合法：{id!r}（须为 [a-z0-9][a-z0-9_-]*）")
         if id in ("default", "plan", "goal"):
-            raise ValueError(f"协作模式名是内置保留名：{id}")
+            raise ValueError(f"工作模式名是内置保留名：{id}")
         if isinstance(instructions, str):
             if not instructions.strip():
-                raise ValueError(f"协作模式 {id} 的 instructions 不能为空")
+                raise ValueError(f"工作模式 {id} 的 instructions 不能为空")
         elif not callable(instructions):
-            raise ValueError(f"协作模式 {id} 的 instructions 须为字符串或渲染函数")
-        self._registry.register_mode(self.name, CollaborationModeSpec(
+            raise ValueError(f"工作模式 {id} 的 instructions 须为字符串或渲染函数")
+        if runtime is not None and not isinstance(runtime, WorkModeRuntime):
+            raise ValueError(f"工作模式 {id} 的 runtime 须为 WorkModeRuntime")
+        self._registry.register_mode(self.name, WorkModeSpec(
             id=id, name=name.strip() or id, description=description.strip(),
             badge=badge.strip() or id.upper(), order=int(order),
-            instructions=instructions, source="extension",
+            instructions=instructions, source="extension", runtime=runtime,
         ))
