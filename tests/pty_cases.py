@@ -53,6 +53,9 @@ class PtyRepl:
         env = os.environ.copy()
         env.pop("ALL_PROXY", None)
         env.pop("all_proxy", None)
+        # 隔离靠 HOME 生效：这两个变量一旦外泄，子进程会改用真实的 Agent 家目录。
+        env.pop("AAA_BASE_HOME", None)
+        env.pop("AAA_AGENT", None)
         env["HOME"] = str(home)
         env["PYTHONPATH"] = os.pathsep.join((str(SRC), str(ROOT / "tests")))
         self.master, slave = pty.openpty()
@@ -118,8 +121,8 @@ def background_delegation_case() -> None:
         root = Path(directory)
         home, work = root / "home", root / "work"
         work.mkdir()
-        (home / ".aaa").mkdir(parents=True)
-        secret = home / ".aaa" / "secret.yaml"
+        agent_dir(home).mkdir(parents=True)
+        secret = agent_dir(home) / "secret.yaml"
         secret.write_text(json.dumps({
             "version": 2,
             "default": {"provider": "offline", "model": "fixture"},
@@ -164,7 +167,7 @@ class Model(FakeModel):
                 await asyncio.sleep(.02)
         return text("BG-FIXTURE-RESULT")
 
-Catalog.build = lambda *args: Model()
+Catalog.build = lambda *args, **kwargs: Model()
 Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
 """
         repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
@@ -197,9 +200,17 @@ Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
             repl.close()
 
 
+AGENT_HOME = Path(".aaa") / "agent" / "agents" / "amaterasu"
+
+
+def agent_dir(home: Path) -> Path:
+    """临时 HOME 里 Main Agent 的家目录（实例布局：`agent/agents/<标识>/`）。"""
+    return home / AGENT_HOME
+
+
 def _home() -> Path:
     home = _tempdir("aaa-pty-")
-    (home / ".aaa").mkdir(parents=True, exist_ok=True)
+    agent_dir(home).mkdir(parents=True, exist_ok=True)
     return home
 
 
@@ -212,7 +223,7 @@ def hitl_case(record) -> None:
     readonly.mkdir()
     inside = work / "inside"
     approved, refused = readonly / "approved.txt", readonly / "refused.txt"
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
         "default": {"provider": "offline", "model": "fixture"},
@@ -222,7 +233,7 @@ def hitl_case(record) -> None:
         }},
     }), encoding="utf-8")
     secret.chmod(0o600)
-    (home / ".aaa" / "config.toml").write_text(
+    (agent_dir(home) / "config.toml").write_text(
         '[boundary]\ndefault_mode = "workspace-write"\n', encoding="utf-8",
     )
     # 只替换模型回复；Agno 暂停、CLI 渲染、按键和工具执行均走正式路径。
@@ -245,7 +256,7 @@ class Scripted(FakeModel):
         super().__init__([])
         self.script = self.queue
 
-Catalog.build = lambda *args: Scripted()
+Catalog.build = lambda *args, **kwargs: Scripted()
 Catalog.title_model = lambda *args: FakeModel([text("HITL")])
 main()
 """
@@ -268,7 +279,7 @@ main()
         # 待批详情必须是当前 write_file，而非先前完成的 shell。
         repl.buffer = ""
         repl.send("\x0f")
-        if not repl.wait_for("Ctrl-O 关闭", timeout=10):
+        if not repl.wait_for("Esc 关闭", timeout=10):
             record(name, "FAIL", f"审批详情未展开；尾部：{repl.buffer[-500:]!r}")
             return
         if "write_file" not in repl.buffer:
@@ -305,7 +316,7 @@ def wizard_case(record, api_key: str) -> None:
     """P2.12：首次启动的 /provide 向导走自定义路径并真实探查落盘。"""
     name = "P2.12 /provide 真实向导（PTY）"
     home = _home()
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     repl = PtyRepl(home, _tempdir("aaa-ws-"))
     try:
         if not repl.wait_for("首次启动"):
@@ -373,7 +384,7 @@ def preset_case(record) -> None:
     """P2.13：预置路径一键建渠道——跳过协议与地址，探查失败回落手填。"""
     name = "P2.13 /provide 预置向导（PTY）"
     home = _home()
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     repl = PtyRepl(home, _tempdir("aaa-ws-"))
     try:
         if not repl.wait_for("首次启动"):
@@ -441,7 +452,7 @@ def visual_case(record) -> None:
     name = "P2.14 视觉与运行态（PTY）"
     home = _home()
     work = _tempdir("aaa-ws-")
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
         "default": {"provider": "offline", "model": "fixture"},
@@ -486,7 +497,7 @@ class Model(FakeModel):
         self.count += 1
         return text(f"reply-{self.count}")
 
-Catalog.build = lambda *args: Model()
+Catalog.build = lambda *args, **kwargs: Model()
 Catalog.title_model = lambda *args: FakeModel([text("visual")])
 """
     repl = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
@@ -513,7 +524,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
         # 运行中 Esc：草稿原样保留、绝不自动发送；打断完成后草稿可按 Enter 正常发送。
         repl.buffer = ""
         repl.send("slow\r")
-        if not repl.wait_for("思考中", 10):
+        if not repl.wait_for("等待模型响应", 10):
             record(name, "FAIL", f"运行态未显示当前阶段；尾部：{repl.buffer[-300:]!r}")
             return
         repl.send("draft-pending")
@@ -551,14 +562,14 @@ def collaboration_case(record) -> None:
     """
     name = "P2.15 工作模式与 plan 闭环（PTY）"
     home = _home()
-    modes_dir = home / ".aaa" / "modes"
+    modes_dir = agent_dir(home) / "modes"
     modes_dir.mkdir(parents=True, exist_ok=True)
     (modes_dir / "ask.md").write_text(
         "---\nname: 答疑\ndescription: 只答疑不改代码\nbadge: ASK\norder: 20\n---\n只答疑不改代码",
         encoding="utf-8",
     )
     work = _tempdir("aaa-collab-")
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
         "default": {"provider": "offline", "model": "fixture"},
@@ -599,7 +610,7 @@ class Model(FakeModel):
     async def ainvoke(self, **kwargs):
         return self._reply(kwargs)
 
-Catalog.build = lambda *args: Model()
+Catalog.build = lambda *args, **kwargs: Model()
 # 标题生成改为本地桩：离线端点会让 openai 客户端重试约 10 秒，期间控制器仍忙，
 # 下一条消息会被当成温和插话，面板轮就被吞掉。
 import aaa.sessions.query as _session_query
@@ -719,15 +730,16 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         if not wait_idle(20):
             record(name, "FAIL", f"退出后未回到空闲；尾部：{repl.buffer[-600:]!r}")
             return
-        # `$grilling`：先看补全菜单（描述片段连续可匹配），收起菜单后整句发送验证展开。
+        # `$grilling`：先看补全菜单，清空草稿后整句发送验证展开。
         repl.buffer = ""
         repl.send("$gr")
-        if not repl.wait_for("面向模糊需求", 5):
+        if not repl.wait_for("Grill the user", 5):
             record(name, "FAIL", f"$ 补全未列出 grilling；尾部：{repl.buffer[-600:]!r}")
             return
-        repl.send("\x1b")
+        repl.send("\x03")  # 清空草稿，避免残留 `$gr` 拼成不存在的技能名。
         time.sleep(0.3)
-        repl.send("ill-me 这是什么\r")
+        repl.buffer = ""
+        repl.send("$grilling 这是什么\r")
         if not repl.wait_for("skill-ok", 15):
             record(name, "FAIL", f"$grilling 正文未展开；尾部：{repl.buffer[-800:]!r}")
             return
@@ -742,7 +754,7 @@ def goal_case(record) -> None:
     home = _home()
     work = _tempdir("aaa-goal-")
     (work / "answer.txt").write_text("PASS-MARK\n", encoding="utf-8")
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
         "default": {"provider": "offline", "model": "fixture"},
@@ -950,7 +962,7 @@ def work_mode_case(record) -> None:
     name = "P2.18 自定义工作模式运行时与 /work（PTY）"
     home = _home()
     work = _tempdir("aaa-workmode-")
-    modes = home / ".aaa" / "modes"
+    modes = agent_dir(home) / "modes"
     modes.mkdir(parents=True, exist_ok=True)
     (modes / "triage.md").write_text(
         "---\n"
@@ -965,7 +977,7 @@ def work_mode_case(record) -> None:
         "你在排查模式下工作。\n",
         encoding="utf-8",
     )
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
         "default": {"provider": "offline", "model": "fixture"},
@@ -1081,9 +1093,9 @@ def model_governance_case(record):
     name = "P5.1 四层模型治理与 /provide + /model 交互（PTY）"
     home = _tempdir("aaa-pty-gov-")
     work = _tempdir("aaa-pty-gov-work-")
-    (home / ".aaa").mkdir(parents=True)
+    agent_dir(home).mkdir(parents=True)
     # 初始不预写任何模型表；alpha/embed-a 尚未标记为 embedding，由 /provide 交互配置
-    (home / ".aaa" / "secret.yaml").write_text(
+    (agent_dir(home) / "secret.yaml").write_text(
         "version: 2\n"
         "default:\n"
         "  provider: alpha\n"
@@ -1108,7 +1120,7 @@ def model_governance_case(record):
         "        context_window: 128000\n",
         encoding="utf-8",
     )
-    (home / ".aaa" / "config.toml").write_text("[ui]\nbanner_enabled = false\n", encoding="utf-8")
+    (agent_dir(home) / "config.toml").write_text("[ui]\nbanner_enabled = false\n", encoding="utf-8")
     bootstrap = """
 from aaa.cli.app import main
 from aaa.model.catalog import Catalog
@@ -1244,7 +1256,7 @@ Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
         repl2.buffer = ""
         # 菜单项：0=[主] beta/chat-b, 1=＋ 添加模型, 2=清空此表
         repl2.send("\x1b[B\x1b[B\r")
-        if not repl2.wait_for("已自动退回 default 表", 10):
+        if not repl2.wait_for("已自动退回 DEFAULT 表", 10):
             record(name, "FAIL", f"清空在用 deep 未提示自动退回 default；尾部：{repl2.buffer[-500:]!r}")
             return
         time.sleep(0.2)
@@ -1275,7 +1287,7 @@ def passthrough_case(record) -> None:
     approved, approved_alt, approved_split = (work / "approved.txt", work / "approved-alt.txt",
                                               work / "approved-split.txt")
     positional = work / "positional.txt"
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text(json.dumps({
         "version": 2,
         "default": {"provider": "offline", "model": "fixture"},

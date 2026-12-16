@@ -68,10 +68,10 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -m unittest test
 | 项 | 要求 |
 |---|---|
 | 解释器 | 仓库根执行 `uv sync --frozen --extra embedding` 后的 `.venv/bin/python`（Windows 原生为 `.venv\Scripts\python.exe`），或 `AAA_PYTHON=<python>` 指定 |
-| 配置 | `~/.aaa/secret.yaml` 存在，至少一个可用渠道；脚本复制到临时 `HOME` 后按需改动，不碰真实配置 |
+| 配置 | 真实 Main Agent 的 `~/.aaa/agent/agents/<标识>/` 下有 `secret.yaml` 与 `config.toml`，至少一个可用渠道；脚本在临时 `HOME` 中按实例布局复制并改写路径，不碰真实配置与数据 |
 | 网络 | 需要外网或代理；默认保留环境代理（含 `ALL_PROXY`）；代理不可用时加 `--no-proxy` |
 | tokenizer | 需要 `tiktoken`；缺失时 token 计数退回 `字符数/4`，真实历史实测低估 3.17×，压缩触发会晚约 3 倍。脚本在跑 P1 前检查，缺失直接报错 |
-| 成本 | P0 十条约 70–100 秒；P1.7/P1.8 各最多 10–12 轮长输出，输入每轮约 +540 token |
+| 成本 | P0 十一项约 1–2 分钟；P1.7/P1.8 各最多 10–12 轮长输出，输入每轮约 +540 token |
 
 ### 用例
 
@@ -89,6 +89,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -m unittest test
 | P0.8 | 非交互直接执行不危险的命令 | `workspace-write`，要求执行 `echo` | 命令执行、结果回填；日志无拒绝记录 |
 | P0.9 | grep 工具 | read-only，要求用 grep 找 `build_agent` 定义位置（Agno `CodingTools`） | 答出 `src/app.py`（正则检索闭环） |
 | P0.10 | 大结果卸载可回读 | read-only，1500 行文件，要求读最后一行 | 会话库出现 `<result id=` 与 `read_result`；答出末行标记 |
+| P0.11 | 按 ID 续聊已有 Agent 会话 | 预置一条已有会话，以 `-r <会话 ID>` 续聊 | 退出码 0；答出标记且原会话 ID 未改写 |
 
 #### P1 治理（默认执行）
 
@@ -103,8 +104,20 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -m unittest test
 |---|---|---|---|
 | P2.11 | HITL 真实确认 | PTY 起 REPL → `/mode workspace-write` → 要求执行 `echo hitl-ok` → 应答 `y` | 出现「允许执行」，审批后输出 `hitl-ok` |
 | P2.12 | `/provide` 真实向导 | 空 `HOME` 起 REPL，按提示输入渠道 id、协议、URL、Key，等真实探查后勾选模型 | `secret.yaml` 落盘 0600、渠道与模型正确、默认模型可用 |
+| P2.13 | `/provide` 预置向导 | 用预置渠道信息进入向导，探查失败后回落手填 | 跳过协议/地址输入；落盘字段与权限 0600；默认模型正确 |
+| P2.14 | 视觉与运行态 | 起 REPL 切主题/动效，运行中按 Esc 打断并保留草稿再发送 | 顶细线与状态条渲染；主题/动效热切；Esc 只打断，草稿保留后可发送 |
+| P2.15 | 工作模式与 plan 闭环 | `Shift+Tab` / `/plan` 切换、计划卡片四选一、`$` 补全与展开 | 切模式与角标正确；四条路径可走通；补全与展开正常 |
+| P2.16 | 目标模式闭环 | `/goal` 澄清 → 契约批准 → `needs_user` 暂停 → 用户回复恢复 → continue/met | 契约卡片、暂停/续跑、验收报告与解除目标均正确 |
+| P2.17 | `>` 透传 | 将命令以 `>` 透传给子进程 | 流式输出、退出码回填且不展开；`cd` 迁移；运行中/审批待决拒绝；Ctrl-C 杀进程组 |
+| P2.18 | 自定义工作模式运行时与 `/work` | 契约拦截、面板批准、自动续跑、额度暂停、跨模式恢复 | 未批准不发模型；续跑与完成记录正确；面板退出回到输入框 |
 
-P2 实现在 `tests/pty_cases.py`，由 `e2e.py --pty` 导入。
+#### P5 模型治理（`--pty`，默认不跑）
+
+| # | 目标 | 步骤 | 断言 |
+|---|---|---|---|
+| P5.1 | 四层模型治理与 `/provide` + `/model` 交互 | `/provide` 标 embedding 与维度、`/model list` 交互编表、`/model deep` 跨重启、清空在用 deep | 状态条与表菜单正确更新；持久化跨重启保持；清空后在用表安全回退 default |
+
+P2/P5 实现在 `tests/pty_cases.py`，由 `e2e.py --pty` 导入。P2.12 需要真实渠道网络，其余交互用例使用本地假模型或本地端点。
 
 ### 运行与清理
 
@@ -114,13 +127,14 @@ P2 实现在 `tests/pty_cases.py`，由 `e2e.py --pty` 导入。
 .venv/bin/python tests/e2e.py --list      # 只列用例，零请求
 .venv/bin/python tests/e2e.py             # P0 + P1
 .venv/bin/python tests/e2e.py --suite p0  # 只跑闭环
-.venv/bin/python tests/e2e.py --pty       # 追加交互面
+.venv/bin/python tests/e2e.py --pty       # 追加交互面（P2 + P5）
+.venv/bin/python tests/e2e.py --model zhipu-coding-plan/glm-5.4  # 只改临时配置的对话模型
 .venv/bin/python tests/e2e.py --keep-temp # 保留临时目录（默认跑完删除）
 ```
 
 Windows 原生把 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`，或经 `scripts\aaa-test.cmd e2e <参数>` 调用。
 
-每次运行在系统临时目录下建一个根（`aaa-e2e-run-*`），用例的 `HOME` 与工作目录都建在其下；跑完即删。有失败或带 `--keep-temp` 时保留并打印路径，便于排查。`~/.aaa/data/sessions.db` 不被脚本写入。
+每次运行在系统临时目录下建一个根（`aaa-e2e-run-*`），用例的 `HOME` 与工作目录都建在其下；跑完即删。有失败或带 `--keep-temp` 时保留并打印路径，便于排查。临时 HOME 按实例布局建 `~/.aaa/agent/agents/<标识>/`，真实 Agent 的 `data/sessions.db` 不被脚本写入。
 
 ## 维护者验收记录
 
@@ -150,7 +164,7 @@ Windows 原生把 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`，或经 
 
 ### 维护者本地渠道基线（验收当时配置）
 
-以下是维护者某次验收时的本地渠道配置示例，贡献者使用自己的 `~/.aaa/secret.yaml` 即可。
+以下是维护者某次验收时的本地渠道配置示例，贡献者使用自己 Main Agent 的 `~/.aaa/agent/agents/<标识>/secret.yaml` 即可。
 
 | 渠道 | api | 模型 | 窗口 |
 |---|---|---|---|

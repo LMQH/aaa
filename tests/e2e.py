@@ -5,14 +5,15 @@
     .venv/bin/python tests/e2e.py            # P0 + P1
     .venv/bin/python tests/e2e.py --suite p0
     .venv/bin/python tests/e2e.py --pty      # 追加交互面（需 PTY）
+    .venv/bin/python tests/e2e.py --model zhipu-coding-plan/glm-5.4   # 固定对话模型
 
 约定：
-- 每个用例独立 `HOME`，配置从真实 `~/.aaa/secret.yaml` 复制后按需改动；
-  不写真实会话库。
+- 每个用例独立 `HOME`，按实例布局搭临时 Agent（`~/.aaa/agent/agents/amaterasu/`），
+  配置从真实 Main Agent 的 `secret.yaml` 与 `config.toml` 复制后按需改动；不写真实会话库。
 - 临时目录跑完即删；有失败或带 `--keep-temp` 时保留并打印路径。
 - 默认保留环境代理（含 `ALL_PROXY`/`all_proxy`），以匹配用户真实网络；
   代理不可用或只想直连时加 `--no-proxy`。
-- 断言只依赖 CLI 的可观察输出、产物文件与 `~/.aaa/logs/aaa.log`。
+- 断言只依赖 CLI 的可观察输出、产物文件与临时 Agent 家目录下的 `logs/aaa.log`。
 - 结果三态：PASS / FAIL / SKIP（含原因）。任一 FAIL 退出码 1。
 """
 
@@ -23,18 +24,30 @@ import atexit
 import json
 import os
 import random
+import re
 import shutil
 import string
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-REAL_SECRET = Path.home() / ".aaa" / "secret.yaml"
+REAL_AGENT_DIR = Path.home() / ".aaa" / "agent" / "agents" / "amaterasu"
+REAL_SECRET = REAL_AGENT_DIR / "secret.yaml"
+REAL_CONFIG = REAL_AGENT_DIR / "config.toml"
+# 临时 HOME 里的 Main Agent 家目录与注册表，和真实布局同形。
+AGENT_HOME = Path(".aaa") / "agent" / "agents" / "amaterasu"
+AGENT_REGISTRY = {
+    "version": 1, "default": "amaterasu", "last_number": 0,
+    "agents": {"amaterasu": {"display_name": "Amaterasu", "role": "default"}},
+}
 PYTHON = os.environ.get("AAA_PYTHON", sys.executable)
 STRIP_PROXY = False
+# --model 固定的对话模型「渠道/模型」；None 表示沿用真实配置的对话模型。
+PINNED_MODEL: tuple[str, str] | None = None
 
 RESULTS: list[tuple[str, str, str]] = []
 
@@ -69,6 +82,56 @@ def default_provider(cfg: dict) -> str:
     return (cfg.get("default") or {}).get("provider") or next(iter(cfg["providers"]))
 
 
+def agent_dir(home: Path) -> Path:
+    """临时 HOME 里 Main Agent 的家目录（实例布局：`agent/agents/<标识>/`）。"""
+    return home / AGENT_HOME
+
+
+def run_provider(cfg: dict) -> str:
+    """本次运行真正使用的渠道：固定了对话模型时取它的渠道，否则取默认渠道，缺省时取第一个。"""
+    if PINNED_MODEL is not None:
+        return PINNED_MODEL[0]
+    return default_provider(cfg)
+
+
+def _pin_chat_model(cfg: dict, config_text: str) -> str:
+    """把临时配置的对话模型固定到 --model 指定的「渠道/模型」；真实配置不动。
+
+    对话模型由 config.toml 的模型类型绑定决定时，只改 secret 的默认模型不生效，所以改写
+    `chat`（旧键 `main`）那条内联绑定；secret 默认模型同时指过去，让没有模型类型绑定节
+    或按渠道调整模型的用例落到真正在用的渠道。改完回读核对，没改成就直接终止，避免悄悄用了别的模型。
+    """
+    if PINNED_MODEL is None:
+        return config_text
+    provider, model_id = PINNED_MODEL
+    cfg["default"] = {"provider": provider, "model": model_id}
+
+    def chat_binding(text: str) -> dict:
+        data = tomllib.loads(text)
+        types = data.get("model_types") or data.get("model_roles") or {}
+        return types.get("chat") or types.get("main") or {}
+
+    sections = tomllib.loads(config_text)
+    types = sections.get("model_types") or sections.get("model_roles")
+    if not types:
+        return config_text  # 没有模型类型绑定节时，对话模型跟随 secret 的默认模型。
+    key = "chat" if isinstance(types.get("chat"), dict) else "main"
+    if not isinstance(types.get(key), dict):
+        raise SystemExit(f"--model 无法生效：{REAL_CONFIG} 的对话模型不是内联绑定")
+    binding = re.compile(rf"(?m)^(\s*{key}\s*=\s*\{{)([^\n]*)(\}}\s*)$")
+
+    def fix(match: re.Match[str]) -> str:
+        body = re.sub(r'\bprovider\s*=\s*"[^"]*"', lambda _: f'provider = "{provider}"', match.group(2))
+        body = re.sub(r'\bmodel\s*=\s*"[^"]*"', lambda _: f'model = "{model_id}"', body)
+        return match.group(1) + body + match.group(3)
+
+    pinned, count = binding.subn(fix, config_text)
+    bound = chat_binding(pinned)
+    if count != 1 or (bound.get("provider"), bound.get("model")) != (provider, model_id):
+        raise SystemExit(f"--model 无法生效：未能把对话模型改写为 {provider}/{model_id}")
+    return pinned
+
+
 def deepseek_channel(cfg: dict) -> dict | None:
     """P2.12 的向导建 deepseek 协议渠道：取本机第一个可用的 deepseek 渠道。"""
     for provider in cfg["providers"].values():
@@ -81,9 +144,15 @@ def make_home(config: dict | None = None) -> Path:
     import yaml
 
     home = _tempdir("aaa-e2e-")
-    (home / ".aaa").mkdir(parents=True, exist_ok=True)
+    agent = agent_dir(home)
+    agent.mkdir(parents=True, exist_ok=True)
+    registry = home / ".aaa" / "agent" / "agents.json"
+    registry.write_text(json.dumps(AGENT_REGISTRY, ensure_ascii=False), encoding="utf-8")
     cfg = config if config is not None else load_base_config()
-    secret = home / ".aaa" / "secret.yaml"
+    # 真实配置里指向真实 Agent 家目录的绝对路径改到临时家目录，避免读写真实记忆等数据。
+    config_text = REAL_CONFIG.read_text(encoding="utf-8").replace(str(REAL_AGENT_DIR), str(agent))
+    (agent / "config.toml").write_text(_pin_chat_model(cfg, config_text), encoding="utf-8")
+    secret = agent / "secret.yaml"
     secret.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
     os.chmod(secret, 0o600)
     return home
@@ -93,6 +162,9 @@ def run_cli(args: list[str], home: Path, cwd: Path, timeout: int = 240) -> tuple
     env = os.environ.copy()
     env.pop("ALL_PROXY", None)
     env.pop("all_proxy", None)
+    # 隔离靠 HOME 生效：这两个变量一旦外泄，子进程会改用真实的 Agent 家目录。
+    env.pop("AAA_BASE_HOME", None)
+    env.pop("AAA_AGENT", None)
     env["HOME"] = str(home)
     env["PYTHONPATH"] = str(SRC)
     env.setdefault("AAA_LOG_LEVEL", "INFO")
@@ -108,7 +180,7 @@ def run_cli(args: list[str], home: Path, cwd: Path, timeout: int = 240) -> tuple
 
 
 def log_text(home: Path) -> str:
-    path = home / ".aaa" / "logs" / "aaa.log"
+    path = agent_dir(home) / "logs" / "aaa.log"
     return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
 
 
@@ -116,7 +188,7 @@ def _db_contains(home: Path, needle: str) -> bool:
     """会话库里是否出现某段文本（用于断言卸载信封与回读调用）。"""
     import sqlite3
 
-    db = home / ".aaa" / "data" / "sessions.db"
+    db = agent_dir(home) / "data" / "sessions.db"
     if not db.exists():
         return False
     try:
@@ -145,8 +217,8 @@ def seed_legacy_session(home: Path, work: Path) -> str:
     from agno.db.sqlite import SqliteDb
     from agno.session import AgentSession
 
-    data = home / ".aaa" / "data"
-    data.mkdir(exist_ok=True)
+    data = agent_dir(home) / "data"
+    data.mkdir(parents=True, exist_ok=True)
     db = SqliteDb(db_file=str(data / "sessions.db"))
     session_id = f"legacy-{token()}"
     try:
@@ -291,7 +363,7 @@ def p05_json_events():
 def p06_bad_key():
     cfg = load_base_config()
     # 坏 key 要落在本次运行真正使用的渠道上：默认渠道，缺省时取第一个。
-    provider = default_provider(cfg)
+    provider = run_provider(cfg)
     cfg["providers"][provider]["api_key"] = "invalid-key"
     home, work = make_home(cfg), _tempdir("aaa-ws-")
     code, out, err = run_cli(["-p", "只回复 ok"], home, work, timeout=180)
@@ -305,7 +377,7 @@ def p06_bad_key():
 @case("P0.7 损坏配置不被覆盖")
 def p07_corrupt_config():
     home, work = make_home(), _tempdir("aaa-ws-")
-    secret = home / ".aaa" / "secret.yaml"
+    secret = agent_dir(home) / "secret.yaml"
     secret.write_text("providers:\n  tokenhub:\n    base_url: {broken\n", encoding="utf-8")
     before = secret.read_bytes()
     code, out, err = run_cli(["-p", "只回复 ok"], home, work, timeout=60)
@@ -389,7 +461,7 @@ def p10_offload():
 def p07_compaction():
     cfg = load_base_config()
     # 窗口改在本次运行真正使用的渠道上：默认渠道，缺省时取第一个。
-    for model in cfg["providers"][default_provider(cfg)]["models"]:
+    for model in cfg["providers"][run_provider(cfg)]["models"]:
         model["context_window"] = 20000  # 阈值 = 20000 − 16384 = 3616，压低成本
     home, work = make_home(cfg), _tempdir("aaa-ws-")
     session_id = seed_legacy_session(home, work)
@@ -407,7 +479,7 @@ def p07_compaction():
 @case("P1.8 归档检索（search_compacted_history）")
 def p08_archive_search():
     cfg = load_base_config()
-    for model in cfg["providers"][default_provider(cfg)]["models"]:
+    for model in cfg["providers"][run_provider(cfg)]["models"]:
         model["context_window"] = 20000
     home, work = make_home(cfg), _tempdir("aaa-ws-")
     session_id = seed_legacy_session(home, work)
@@ -478,19 +550,39 @@ def main() -> int:
     parser.add_argument("--only", default=None, help="只跑用例名包含该子串的用例")
     parser.add_argument("--no-proxy", action="store_true", help="剔除 ALL_PROXY/all_proxy（代理不可用时）")
     parser.add_argument("--keep-temp", action="store_true", help="保留临时 HOME 与工作目录，便于排查失败")
+    parser.add_argument("--model", default=None, metavar="渠道/模型名",
+                        help="把临时配置的对话模型固定到指定模型，如 zhipu-coding-plan/glm-5.4")
     args = parser.parse_args()
-    global STRIP_PROXY
+    global STRIP_PROXY, PINNED_MODEL
     STRIP_PROXY = bool(args.no_proxy)
+    if args.model:
+        provider, _, model_id = args.model.partition("/")
+        if not provider or not model_id:
+            parser.error("--model 须写成 渠道/模型名")
+        PINNED_MODEL = (provider, model_id)
 
     if args.list:
         for suite, cases in CASES:
             for fn in cases:
                 print(f"{suite}\t{fn.case_name}")
-        print("p2\tP2.11 HITL 真实确认（PTY）")
+        for item in (
+            "P2.11 HITL 真实确认（PTY）",
+            "P2.12 /provide 真实向导（PTY）",
+            "P2.13 /provide 预置向导（PTY）",
+            "P2.14 视觉与运行态（PTY）",
+            "P2.15 工作模式与 plan 闭环（PTY）",
+            "P2.16 目标模式闭环（PTY）",
+            "P2.17 `>` 透传（PTY）",
+            "P2.18 自定义工作模式运行时与 /work（PTY）",
+            "P5.1 四层模型治理与 /provide + /model 交互（PTY）",
+        ):
+            print(f"{item[:2].lower()}\t{item}")
         return 0
 
-    if not (args.pty and args.only == "P2.11") and not REAL_SECRET.exists():
-        print(f"缺少 {REAL_SECRET}，先配置渠道", file=sys.stderr)
+    only = args.only or ""
+    offline_pty = args.pty and bool(only) and not only.upper().startswith(("P0", "P1")) and "P2.12" not in only
+    if not offline_pty and not (REAL_SECRET.exists() and REAL_CONFIG.exists()):
+        print(f"缺少 {REAL_SECRET} 或 {REAL_CONFIG}，先配置 Main Agent", file=sys.stderr)
         return 2
 
     # P1.7/P1.8 靠轮数压到阈值，依赖准确计数；缺 tiktoken 时退回 chars/4
@@ -550,6 +642,10 @@ def main() -> int:
                 print("--- P2.18 自定义工作模式运行时与 /work（PTY）")
                 from pty_cases import work_mode_case
                 work_mode_case(record)
+            if not selected or "P5.1" in selected:
+                print("--- P5.1 四层模型治理与 /provide + /model 交互（PTY）")
+                from pty_cases import model_governance_case
+                model_governance_case(record)
 
         failed = [r for r in RESULTS if r[1] == "FAIL"]
         print("\n=== 汇总 ===")
@@ -563,6 +659,8 @@ def main() -> int:
         if ok and not args.keep_temp:
             shutil.rmtree(root, ignore_errors=True)
         else:
+            # 保留现场时清空退出清理登记，否则 atexit 会把刚保留的目录删掉。
+            _TEMP_DIRS.clear()
             print(f"临时文件保留在 {root}")
 
 
