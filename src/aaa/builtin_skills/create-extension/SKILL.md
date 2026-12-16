@@ -1,23 +1,38 @@
 ---
 name: create-extension
-description: 为 aaa 创建扩展或插件：启动动画、自定义斜杠命令、MCP 扩展、记忆引擎、技能；也可指导用户配置渠道、模型和运行设置。
+description: 为 aaa 创建扩展或插件：自定义斜杠命令、工作模式、启动动画，接入 MCP 服务、记忆引擎、知识引擎或知识库存储后端，编写工具、事件处理、拦截器与面板。
 ---
 # 创建 aaa 扩展
 
-选择用户当前要处理的类型，先调用 `get_skill_instructions(skill_name="create-extension")` 读取本技能，再按需用 `get_skill_reference(skill_name="create-extension", reference_path="对应文件名")` 读取该指南，然后按它生成内容或指导操作。一次只读需要的指南。
+## 1. 先判断是否需要扩展
 
-| 用户要做的事 | 引用文件名 | 写入方式 |
-|---|---|---|
-| 自定义开场动画 | `animations.md` | 给用户完整文件内容，由用户自己保存到动画目录 |
-| 增加斜杠命令 | `commands.md` | `create_plugin(kind="command", ...)` |
-| 自定义工作模式 | `collaboration-modes.md` | `create_plugin(kind="mode", ...)` |
-| 接入 MCP 服务 | `mcp-extensions.md` | `create_plugin(kind="extension", ...)` |
-| 接入记忆引擎 | `memory-engine.md` | 给用户完整文件内容，由用户保存到 `~/.aaa/memory_engines/`；或提供 entry_points 声明 |
-| 接入知识引擎 | `knowledge-engines.md` | 给用户完整文件内容，由用户保存到 `~/.aaa/knowledge_engines/`；或提供 entry_points 声明 |
-| 接入知识库存储后端 | `knowledge-engines.md` | 给用户完整文件内容，由用户保存到 `~/.aaa/knowledge_stores/`；或提供 entry_points 声明 |
-| 写编程式扩展（工具/事件/拦截/面板/命令） | `extensions.md` | 给用户完整目录内容（`extension.toml` + `extension.py`），由用户保存到 `~/.aaa/extensions/<名>/`；参考 `examples/hello/` |
-| 创建技能 | `skills.md` | `create_skill(...)` |
-| 配置渠道或模型 | `models-and-channels.md` | 指导用户使用 `/provide`，凭据由用户自己填写 |
-| 调整运行设置或自有提示词 | `settings.md` | 按指南指向 `/config` 或由用户维护提示词文件 |
+用一句话说清「谁在什么时候触发，aaa 要多做什么，用户怎样看出成功」。先查现有命令、`/plugin`、相关设置和目标目录，能启用或调整已有能力就不新建。修改已有扩展时先核对来源、现有内容和同名覆盖关系。
 
-创建工具写入前需用户确认。动画是启动时执行的 Python，交付文件内容即可，不代用户安装。按指南说明生效时机，并给出对应的验证步骤。
+- 只是把已有工具的使用方法整理成可复用流程，转 `create-skill`。
+- 只是配置渠道、模型或运行参数，分别引导用户用 `/provide`、`/config`。需要细节时查 `models-and-channels.md` 或 `settings.md`，凭据由用户自己填写。到此结束。
+
+## 2. 按行为选一种实现
+
+选能满足要求的最简单方式。只读命中行的指南：`get_skill_reference(skill_name="create-extension", reference_path="文件名")`。按指南核对格式和依赖，向用户说明选择理由。
+
+| 需求与边界 | 指南 | 交付物 | 生效后怎么验 |
+|---|---|---|---|
+| 用户输入 `/名`，仅本次发送一段提示词 | `commands.md` | `command`：Markdown 模板，需要参数就写 `$ARGUMENTS` | 带示例参数调用，核对参数进入消息 |
+| 切换后连续多轮遵循同一工作方式，不改变权限 | `collaboration-modes.md` | `mode`：模式提示词与可选头部 | 交互会话中切入，下一轮仍有效，`/default` 能退出 |
+| 已有 MCP 服务，只需让 aaa 调它的工具 | `mcp-extensions.md` | `extension`：含 `[mcp]` 的 TOML，指定 `command` 或 `url` | `/plugin` 确认启用；获准后用 `/mcp test <名>` 检查连接和工具 |
+| 要注册本地工具、订阅事件、拦截调用、添加提示词块、面板或动态命令 | `extensions.md` | Python 扩展目录：`extension.toml` 和导出 `activate(ctx)` 的 `extension.py` | 触发一次目标行为，核对实际工具结果、事件响应或面板内容 |
+| 只改变启动时的画面 | `animations.md` | 动画 Python 文件 | `/config start <名>` 选择后，下次启动观察画面 |
+| 需要跨会话记住和召回用户信息 | `memory-engine.md` | 记忆引擎模块或入口点 | `/memory` 选择，重启确认当前引擎，使用获准的样例检查召回 |
+| 要自定义资料入库和检索逻辑 | `knowledge-engines.md` | 知识引擎模块或入口点 | `/knowledge` 选择，重启后用已知资料验证检索 |
+| 保留内置知识引擎，只替换向量存储 | `knowledge-engines.md` | 导出 `STORE` 的存储模块或入口点 | `/config knowledge.vector_db` 选择，重启核对后端和样例检索；不假设旧索引已迁移 |
+
+## 3. 按目标位置交付
+
+- 先定用户级还是项目级。名称匹配 `[a-z0-9][a-z0-9_-]*`；命令与模式共用斜杠入口，避开内置名称及已有入口。列出目标文件和会覆盖的内容。只要方案或处于 `plan` 模式时，到方案为止。
+- 用户级命令、工作模式、MCP 声明才用 `create_plugin(kind, name, content)`，`kind` 取表中对应值，`content` 传文件全文。工具会写入同名文件，每次写入都需用户确认。以返回的实际路径或失败原因作为结果。
+- `kind="extension"` 只写 MCP 声明。Python 扩展、动画和引擎交付完整文件、依赖及保存位置，由用户审阅安装。只使用公开扩展接口；接口表达不了需求时说明缺口并停在方案。
+- 项目级先按对应指南确认支持该位置，交付仓库 `.aaa/` 下的相对路径和文件内容。需要仓库信任时提示用 `/trust` 核对；知识库存储后端不支持项目目录。用户级路径按当前 Agent 的实际目录确定。
+
+## 4. 区分写入和生效
+
+说明启用或选择步骤，提示用户重启 aaa 后按表验证。验收以用户要的结果为准：例如能列出 MCP 插件不等于服务已连通。若未生效，先核对来源、同名冲突、启停和信任状态，再按指南查加载错误。报告已交付文件、实际验证结果以及待安装或待重启项；按真实完成状态说明是否可用。
