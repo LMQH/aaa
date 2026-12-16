@@ -9,19 +9,17 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..config.paths import DB_FILE
+from . import store
 
-TIMEOUT_SECONDS = 5
 DEFAULT_AGENT_ID = "main"
-# 工作线程的末次核对与写回必须和 UI 的暂停/停止/解除互斥。
-control_lock = threading.RLock()
+# 工作线程的末次核对与写回必须和 UI 的暂停/停止/解除互斥；`goals` 复用同一把锁。
+control_lock = store.control_lock
 
 STATUS_ACTIVE = "active"
 STATUS_PAUSED = "paused"
@@ -57,6 +55,8 @@ SCHEMA = (
     )
     """,
 )
+# 内测阶段不迁移旧目标表：新结构建立后直接丢弃旧数据。
+_SCHEMA = (*SCHEMA, "DROP TABLE IF EXISTS aaa_session_goal")
 
 
 @dataclass(frozen=True)
@@ -98,17 +98,6 @@ class WorkModeState:
             and not self.blockers
             and self.available
         )
-
-
-def _connect(db_file: Path) -> sqlite3.Connection:
-    return sqlite3.connect(str(db_file), timeout=TIMEOUT_SECONDS)
-
-
-def _ensure_schema(conn: sqlite3.Connection) -> None:
-    for statement in SCHEMA:
-        conn.execute(statement)
-    # 内测阶段不迁移旧目标表：新结构建立后直接丢弃旧数据。
-    conn.execute("DROP TABLE IF EXISTS aaa_session_goal")
 
 
 def _row_to_state(row: tuple) -> WorkModeState:
@@ -161,20 +150,15 @@ def load(
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> Optional[WorkModeState]:
     """读取一个模式记录；库、表或行不存在返回 None。"""
-    if not Path(db_file).exists():
-        return None
-    conn = _connect(db_file)
-    try:
+    def query(conn):
         row = conn.execute(
             f"SELECT {_select_columns()} FROM aaa_session_work_mode "
             "WHERE agent_id = ? AND session_id = ? AND mode_id = ?",
             (agent_id, session_id, mode_id),
         ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    finally:
-        conn.close()
-    return _row_to_state(row) if row else None
+        return _row_to_state(row) if row else None
+
+    return store.read(db_file, query)
 
 
 @_locked
@@ -186,10 +170,9 @@ def save(state: WorkModeState, db_file: Path = DB_FILE) -> WorkModeState:
     state = replace(state, updated_at=now)
     payload = json.dumps(state.data, ensure_ascii=False, separators=(",", ":"))
     blockers = json.dumps(list(state.blockers), ensure_ascii=False)
-    conn = _connect(db_file)
-    try:
-        _ensure_schema(conn)
-        conn.execute(
+    store.write(
+        db_file,
+        lambda conn: conn.execute(
             """
             INSERT INTO aaa_session_work_mode (
                 agent_id, session_id, mode_id, status, state_json, elapsed_ms,
@@ -207,10 +190,9 @@ def save(state: WorkModeState, db_file: Path = DB_FILE) -> WorkModeState:
                 payload, int(state.elapsed_ms), int(state.run_authorized), blockers,
                 state.pause_reason, int(state.available), state.created_at, state.updated_at,
             ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        ),
+        schema=_SCHEMA,
+    )
     return state
 
 
@@ -221,20 +203,15 @@ def list_for_session(
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> List[WorkModeState]:
     """列出某实例某会话保存的全部带状态模式记录。"""
-    if not Path(db_file).exists():
-        return []
-    conn = _connect(db_file)
-    try:
+    def query(conn):
         rows = conn.execute(
             f"SELECT {_select_columns()} FROM aaa_session_work_mode "
             "WHERE agent_id = ? AND session_id = ? ORDER BY mode_id",
             (agent_id, session_id),
         ).fetchall()
-    except sqlite3.OperationalError:
-        return []
-    finally:
-        conn.close()
-    return [_row_to_state(row) for row in rows]
+        return [_row_to_state(row) for row in rows]
+
+    return store.read(db_file, query, default=[])
 
 
 @_locked
@@ -245,10 +222,7 @@ def delete(
     *,
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> None:
-    if not Path(db_file).exists():
-        return
-    conn = _connect(db_file)
-    try:
+    def change(conn):
         conn.execute(
             "DELETE FROM aaa_session_work_mode WHERE agent_id = ? AND session_id = ? AND mode_id = ?",
             (agent_id, session_id, mode_id),
@@ -258,11 +232,8 @@ def delete(
             "WHERE agent_id = ? AND session_id = ? AND mode_id = ?",
             (agent_id, session_id, mode_id),
         )
-        conn.commit()
-    except sqlite3.OperationalError:
-        return
-    finally:
-        conn.close()
+
+    store.write(db_file, change, create=False, ignore_missing=True)
 
 
 def set_current(
@@ -273,10 +244,9 @@ def set_current(
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> None:
     """记录当前带状态模式；调用方应在切入带状态模式或恢复时更新。"""
-    conn = _connect(db_file)
-    try:
-        _ensure_schema(conn)
-        conn.execute(
+    store.write(
+        db_file,
+        lambda conn: conn.execute(
             """
             INSERT INTO aaa_session_work_mode_current (agent_id, session_id, mode_id, updated_at)
             VALUES (?, ?, ?, ?)
@@ -284,10 +254,9 @@ def set_current(
                 mode_id=excluded.mode_id, updated_at=excluded.updated_at
             """,
             (agent_id, session_id, mode_id, time.time()),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        ),
+        schema=_SCHEMA,
+    )
 
 
 def current(
@@ -296,19 +265,14 @@ def current(
     *,
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> Optional[str]:
-    if not Path(db_file).exists():
-        return None
-    conn = _connect(db_file)
-    try:
+    def query(conn):
         row = conn.execute(
             "SELECT mode_id FROM aaa_session_work_mode_current WHERE agent_id = ? AND session_id = ?",
             (agent_id, session_id),
         ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    finally:
-        conn.close()
-    return str(row[0]) if row else None
+        return str(row[0]) if row else None
+
+    return store.read(db_file, query)
 
 
 def clear_current(
@@ -317,19 +281,14 @@ def clear_current(
     *,
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> None:
-    if not Path(db_file).exists():
-        return
-    conn = _connect(db_file)
-    try:
-        conn.execute(
+    store.write(
+        db_file,
+        lambda conn: conn.execute(
             "DELETE FROM aaa_session_work_mode_current WHERE agent_id = ? AND session_id = ?",
             (agent_id, session_id),
-        )
-        conn.commit()
-    except sqlite3.OperationalError:
-        return
-    finally:
-        conn.close()
+        ),
+        create=False, ignore_missing=True,
+    )
 
 
 @_locked
@@ -436,10 +395,7 @@ def delete_session(
     *,
     agent_id: str = DEFAULT_AGENT_ID,
 ) -> None:
-    if not Path(db_file).exists():
-        return
-    conn = _connect(db_file)
-    try:
+    def change(conn):
         conn.execute(
             "DELETE FROM aaa_session_work_mode WHERE agent_id = ? AND session_id = ?",
             (agent_id, session_id),
@@ -448,8 +404,5 @@ def delete_session(
             "DELETE FROM aaa_session_work_mode_current WHERE agent_id = ? AND session_id = ?",
             (agent_id, session_id),
         )
-        conn.commit()
-    except sqlite3.OperationalError:
-        return
-    finally:
-        conn.close()
+
+    store.write(db_file, change, create=False, ignore_missing=True)

@@ -7,6 +7,7 @@
 ## 拥有者与不变量
 
 - 会话 id 由 `new_session_id(settings)` 生成：uuid hex 前 `sessions.id_length` 位，短且可读。
+- 会话侧自建表（目录索引、会话角色、目标角色快照、工作模式状态）共用 `sessions/store.py`：5 秒锁等待、读失败返回缺省值、写入按需建表、唯一跨表互斥锁 `control_lock`。
 - 「本目录最近会话」由库内索引表 `aaa_cwd_session(cwd PK, session_id, seq)` 维护，与 Agno 的会话表同库。`seq` 单调递增，用来在 `updated_at` 只有秒级精度时仍能定序；主键查询走 B-tree，等价于按键取值的索引。
 - 会话名称格式 `"{title_prefix} {TAG: summary}"`：`TAG` 为 3–5 位大写 ASCII，摘要不超过 12 词；标题截断长度取 `sessions.title_length`；生成失败返回空串，不报错、不改名。
 - 已命名的会话不重复生成（进程内 `named` 集合 + `get_session_name` 双重判断）。

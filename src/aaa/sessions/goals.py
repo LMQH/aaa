@@ -14,6 +14,7 @@ from typing import Optional, Tuple
 
 from ..config.paths import DB_FILE
 from . import work_modes as work_mode_store
+from .store import control_lock
 
 STATUS_ACTIVE = "active"
 STATUS_PAUSED = "paused"
@@ -34,9 +35,6 @@ PAUSE_BLOCKED = "blocked"
 PAUSE_LIMIT = "limit"
 
 GOAL_MODE_ID = "goal"
-
-# 同一实例内，工作线程的末次核对与写回不能被 UI 的暂停/停止/解除拆开。
-control_lock = work_mode_store.control_lock
 
 
 @dataclass(frozen=True)

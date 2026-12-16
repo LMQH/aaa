@@ -4,9 +4,10 @@
 `updated_at` 只有秒级精度时仍能定序。索引在库内，不再有文件系统旁路。
 """
 
-import sqlite3
 from pathlib import Path
 from typing import Optional
+
+from . import store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS aaa_cwd_session (
@@ -16,20 +17,12 @@ CREATE TABLE IF NOT EXISTS aaa_cwd_session (
 )
 """
 
-# 写锁竞争时的等待上限（秒）：与 Agno 共用同一个库文件。
-TIMEOUT_SECONDS = 5
-
-
-def _connect(db_file: Path) -> sqlite3.Connection:
-    return sqlite3.connect(str(db_file), timeout=TIMEOUT_SECONDS)
-
 
 def remember(db_file: Path, cwd: str, session_id: str) -> None:
     """记下某目录最近的会话；重复写入同一目录时覆盖并推进 seq。"""
-    conn = _connect(db_file)
-    try:
-        conn.execute(SCHEMA)
-        conn.execute(
+    store.write(
+        db_file,
+        lambda conn: conn.execute(
             """
             INSERT INTO aaa_cwd_session (cwd, session_id, seq)
             VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM aaa_cwd_session))
@@ -38,39 +31,29 @@ def remember(db_file: Path, cwd: str, session_id: str) -> None:
                 seq = excluded.seq
             """,
             (cwd, session_id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        ),
+        schema=SCHEMA,
+    )
 
 
 def latest(db_file: Path, cwd: str) -> Optional[str]:
     """该目录最近记录的会话 id；没有记录时返回 None。"""
-    if not Path(db_file).exists():
-        return None
-    conn = _connect(db_file)
-    try:
+    def query(conn):
         row = conn.execute(
             "SELECT session_id FROM aaa_cwd_session WHERE cwd = ?", (cwd,)
         ).fetchone()
-    except sqlite3.OperationalError:
-        # 表还没建过：等同于没有记录。
-        return None
-    finally:
-        conn.close()
-    return row[0] if row else None
+        return row[0] if row else None
+
+    return store.read(db_file, query)
 
 
 def forget(db_file: Path, cwd: str, session_id: str) -> None:
     """会话删除后清掉指向它的索引；不匹配（目录已指向别的会话）则不动。"""
-    if not Path(db_file).exists():
-        return
-    conn = _connect(db_file)
-    try:
-        conn.execute(
+    store.write(
+        db_file,
+        lambda conn: conn.execute(
             "DELETE FROM aaa_cwd_session WHERE cwd = ? AND session_id = ?",
             (cwd, session_id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        ),
+        create=False,
+    )

@@ -6,13 +6,11 @@
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 from typing import Optional, Tuple
 
 from ..config.paths import DB_FILE
-
-TIMEOUT_SECONDS = 5
+from . import store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS aaa_goal_role (
@@ -23,50 +21,34 @@ CREATE TABLE IF NOT EXISTS aaa_goal_role (
 """
 
 
-def _connect(db_file: Path) -> sqlite3.Connection:
-    return sqlite3.connect(str(db_file), timeout=TIMEOUT_SECONDS)
-
-
 def load(session_id: str, db_file: Path = DB_FILE) -> Optional[Tuple[str, str]]:
-    if not Path(db_file).exists():
-        return None
-    conn = _connect(db_file)
-    try:
+    def query(conn):
         row = conn.execute(
             "SELECT role_id, fingerprint FROM aaa_goal_role WHERE session_id = ?", (session_id,)
         ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    finally:
-        conn.close()
-    return (str(row[0]), str(row[1])) if row else None
+        return (str(row[0]), str(row[1])) if row else None
+
+    return store.read(db_file, query)
 
 
 def save(session_id: str, role_id: str, fingerprint: str, db_file: Path = DB_FILE) -> None:
-    conn = _connect(db_file)
-    try:
-        conn.execute(SCHEMA)
-        conn.execute(
+    store.write(
+        db_file,
+        lambda conn: conn.execute(
             "INSERT INTO aaa_goal_role (session_id, role_id, fingerprint) VALUES (?, ?, ?) "
             "ON CONFLICT(session_id) DO UPDATE SET role_id=excluded.role_id, fingerprint=excluded.fingerprint",
             (session_id, role_id, fingerprint),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        ),
+        schema=SCHEMA,
+    )
 
 
 def delete(session_id: str, db_file: Path = DB_FILE) -> None:
-    if not Path(db_file).exists():
-        return
-    conn = _connect(db_file)
-    try:
-        conn.execute("DELETE FROM aaa_goal_role WHERE session_id = ?", (session_id,))
-        conn.commit()
-    except sqlite3.OperationalError:
-        return
-    finally:
-        conn.close()
+    store.write(
+        db_file,
+        lambda conn: conn.execute("DELETE FROM aaa_goal_role WHERE session_id = ?", (session_id,)),
+        create=False, ignore_missing=True,
+    )
 
 
 def copy(source_session: str, target_session: str, db_file: Path = DB_FILE) -> None:
