@@ -503,7 +503,7 @@ class CommandWiringTest(unittest.TestCase):
             require=lambda *_: (None, SimpleNamespace(context_window=100_000)),
             scope=lambda _: [], build=lambda *_: FakeModel([text("ok")]), fallbacks=lambda *_: [],
         )
-        with mock.patch.object(plugins_mod, "EXTENSIONS_DIR_DEFAULT", user_ext), \
+        with mock.patch.object(plugins_mod._base, "EXTENSIONS_DIR_DEFAULT", user_ext), \
              mock.patch("aaa.cli.state.from_config", return_value=catalog), \
              mock.patch("aaa.cli.state.plugins.discover_mcp", return_value=[]), \
              mock.patch("aaa.runtime.agent.DATA_DIR", root), \
@@ -534,7 +534,7 @@ class LoadFailureVisibilityTest(unittest.TestCase):
             require=lambda *_: (None, SimpleNamespace(context_window=100_000)),
             scope=lambda _: [], build=lambda *_: FakeModel([text("ok")]), fallbacks=lambda *_: [],
         )
-        with mock.patch.object(plugins_mod, "EXTENSIONS_DIR_DEFAULT", user_ext), \
+        with mock.patch.object(plugins_mod._base, "EXTENSIONS_DIR_DEFAULT", user_ext), \
              mock.patch("aaa.cli.state.from_config", return_value=catalog), \
              mock.patch("aaa.cli.state.plugins.discover_mcp", return_value=[]), \
              mock.patch("aaa.runtime.agent.DATA_DIR", root), \

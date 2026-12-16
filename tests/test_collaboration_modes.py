@@ -49,7 +49,7 @@ class ModesTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        patcher = mock.patch.object(plugins, "MODES_DIR", self.tmp / "modes")
+        patcher = mock.patch.object(plugins._base, "MODES_DIR", self.tmp / "modes")
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -113,7 +113,7 @@ class ModesTest(unittest.TestCase):
         _write(self.tmp / "modes" / "ask.md", "用户级正文")
         _write(project["modes"] / "ask.md", "项目级正文")
         _write(project["modes"] / "repo.md", "仓库正文")
-        with mock.patch.object(plugins, "project_root", lambda *_: root):
+        with mock.patch.object(plugins._base, "project_root", lambda *_: root):
             untrusted, _ = plugins.discover_modes(project, trusted=frozenset())
             trusted, warnings = plugins.discover_modes(project, trusted=frozenset({"modes"}))
         self.assertNotIn("repo", [m.id for m in untrusted])
@@ -204,8 +204,8 @@ class CreateModeTest(ModesTest):
         create_plugin_fn, _ = plugins.make_create_tools()
         result = create_plugin_fn.entrypoint("mode", "ask", "---\nname: ask\n---\n只答疑")
         self.assertIn("已创建 mode:ask", result)
-        self.assertEqual((plugins.MODES_DIR / "ask.md").read_text(encoding="utf-8"), "---\nname: ask\n---\n只答疑")
-        self.assertFalse((plugins.MODES_DIR / "ask.md.tmp").exists())
+        self.assertEqual((self.tmp / "modes" / "ask.md").read_text(encoding="utf-8"), "---\nname: ask\n---\n只答疑")
+        self.assertFalse((self.tmp / "modes" / "ask.md.tmp").exists())
 
     def test_create_mode_rejects_reserved_names(self) -> None:
         create_plugin_fn, _ = plugins.make_create_tools()

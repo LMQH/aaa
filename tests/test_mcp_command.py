@@ -34,7 +34,7 @@ class McpAddTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        patcher = mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", self.tmp)
+        patcher = mock.patch.object(plugins._base, "EXTENSIONS_DIR_DEFAULT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -80,7 +80,7 @@ class McpRemoveTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        patcher = mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", self.tmp)
+        patcher = mock.patch.object(plugins._base, "EXTENSIONS_DIR_DEFAULT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -204,7 +204,7 @@ class AddMcpServerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="aaa-mcp-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        patcher = mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", self.tmp)
+        patcher = mock.patch.object(plugins._base, "EXTENSIONS_DIR_DEFAULT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
 

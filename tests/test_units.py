@@ -1260,9 +1260,9 @@ class PluginsTest(unittest.TestCase):
 
         home = Path(tempfile.mkdtemp(prefix="aaa-inst-"))
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
-        with mock.patch.object(plugins, "COMMANDS_DIR_DEFAULT", home / "commands"), \
-             mock.patch.object(plugins, "EXTENSIONS_DIR_DEFAULT", home / "extensions"), \
-             mock.patch.object(plugins, "SKILLS_ROOT_DEFAULT", home / ".agents" / "skills"):
+        with mock.patch.object(plugins._base, "COMMANDS_DIR_DEFAULT", home / "commands"), \
+             mock.patch.object(plugins._base, "EXTENSIONS_DIR_DEFAULT", home / "extensions"), \
+             mock.patch.object(plugins._base, "SKILLS_ROOT_DEFAULT", home / ".agents" / "skills"):
             create_plugin, create_skill = plugins.make_create_tools()
             self.assertTrue(create_plugin.requires_confirmation)
             self.assertTrue(create_skill.requires_confirmation)
