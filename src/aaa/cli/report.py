@@ -4,14 +4,13 @@
 报告本身不写进滚动历史。
 """
 
-from prompt_toolkit import Application
 from prompt_toolkit.application import get_app
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
-from .ui import report_lines, style_for
+from .ui import FullScreenApplication, report_lines, style_for
 
 
 def show(title: str, lines, theme: str = "default", pages=None) -> None:
@@ -87,7 +86,7 @@ def show(title: str, lines, theme: str = "default", pages=None) -> None:
                 fragments.append(("", "\n"))
         return FormattedText(fragments)
 
-    Application(
+    FullScreenApplication(
         layout=Layout(Window(FormattedTextControl(text), wrap_lines=False)),
         key_bindings=kb,
         style=style_for(theme),

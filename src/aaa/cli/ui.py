@@ -5,11 +5,47 @@ import sys
 from typing import Dict
 
 import questionary
+from prompt_toolkit import Application as PromptApplication
+from prompt_toolkit.renderer import Renderer
 from prompt_toolkit.styles import Style as PromptStyle
 from prompt_toolkit.utils import get_cwidth
 
 from . import usage_stats
 from .render import sanitize
+
+
+class _ExitRenderer(Renderer):
+    """退出全屏面板时直接离开副屏，不在副屏内清屏。
+
+    prompt_toolkit 默认退出前会把光标移到左上角再清屏；在 iTerm2 默认
+    「清屏时写入滚动历史」设置下，这会把整块面板写进 scrollback。
+    """
+
+    def erase(self, leave_alternate_screen: bool = True) -> None:
+        if self.full_screen and self._in_alternate_screen and leave_alternate_screen:
+            self.output.reset_attributes()
+            self.output.enable_autowrap()
+            self.output.flush()
+            self.reset(leave_alternate_screen=True)
+            return
+        super().erase(leave_alternate_screen=leave_alternate_screen)
+
+
+class FullScreenApplication(PromptApplication):
+    """全屏面板应用：退出时直接切回主屏，不留滚动历史。"""
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs.setdefault("full_screen", True)
+        kwargs.setdefault("erase_when_done", True)
+        super().__init__(*args, **kwargs)
+        self.renderer = _ExitRenderer(
+            self._merged_style,
+            self.output,
+            full_screen=self.full_screen,
+            mouse_support=self.mouse_support,
+            cpr_not_supported_callback=self.cpr_not_supported_callback,
+        )
+
 
 # 配置向导与菜单的样式：只加粗关键位置，不使用主题色。
 UI_STYLE = questionary.Style([

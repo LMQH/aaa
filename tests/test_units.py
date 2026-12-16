@@ -1770,16 +1770,60 @@ class TerminalCleanupAndReportEraseTest(unittest.TestCase):
             def run(self, **kwargs):
                 return None
 
-        with mock.patch.object(report_mod, "Application", FakeApp):
+        with mock.patch.object(report_mod, "FullScreenApplication", FakeApp):
             report_mod.show("/usage", [("合计 10", "")])
         self.assertTrue(captured[-1]["full_screen"])
         self.assertTrue(captured[-1]["erase_when_done"])
 
         state = SimpleNamespace(settings=Settings())
-        with mock.patch.object(sv, "Application", FakeApp):
+        with mock.patch.object(sv, "FullScreenApplication", FakeApp):
             sv.run(state, lambda *_: (True, "ok"))
         self.assertTrue(captured[-1]["full_screen"])
         self.assertTrue(captured[-1]["erase_when_done"])
+
+    def test_full_screen_panel_exit_skips_erase_down(self) -> None:
+        from prompt_toolkit.layout import Layout, Window
+        from prompt_toolkit.layout.controls import FormattedTextControl
+        from prompt_toolkit.output import DummyOutput
+
+        from aaa.cli.ui import FullScreenApplication
+
+        class RecordingOutput(DummyOutput):
+            def __init__(self):
+                super().__init__()
+                self.calls = []
+
+            def reset_attributes(self):
+                self.calls.append("reset_attributes")
+
+            def enable_autowrap(self):
+                self.calls.append("enable_autowrap")
+
+            def erase_down(self):
+                self.calls.append("erase_down")
+
+            def quit_alternate_screen(self):
+                self.calls.append("quit_alternate_screen")
+
+            def flush(self):
+                self.calls.append("flush")
+
+            def reset_cursor_shape(self):
+                self.calls.append("reset_cursor_shape")
+
+            def show_cursor(self):
+                self.calls.append("show_cursor")
+
+        output = RecordingOutput()
+        app = FullScreenApplication(
+            layout=Layout(Window(FormattedTextControl("panel"))),
+            output=output,
+        )
+        app.renderer._in_alternate_screen = True
+        app.renderer.erase()
+        self.assertNotIn("erase_down", output.calls)
+        self.assertIn("quit_alternate_screen", output.calls)
+        self.assertIn("enable_autowrap", output.calls)
 
     def test_build_restart_argv_preserves_launcher_and_trust_repo_and_resumes(self) -> None:
         from aaa.cli.app import build_restart_argv

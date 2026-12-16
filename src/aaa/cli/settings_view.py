@@ -11,7 +11,6 @@ import os
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from prompt_toolkit import Application
 from prompt_toolkit.application import get_app
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
@@ -21,7 +20,15 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import DynamicStyle
 
 from ..config.settings import BY_PATH, KEYS
-from .ui import display_width, editor_status, ellipsize, pad, style_for, wrap
+from .ui import (
+    FullScreenApplication,
+    display_width,
+    editor_status,
+    ellipsize,
+    pad,
+    style_for,
+    wrap,
+)
 
 # 6 个语义页签，覆盖全部 `/config` 管辖的配置项（由单测强制校验零遗漏）；
 # 权限与审批项由 `/permissions` 独占管理，不在 `/config` 重复展示。
@@ -1110,7 +1117,7 @@ def run(
         return FormattedText(fragments)
 
     current_rows()
-    Application(
+    FullScreenApplication(
         layout=Layout(Window(FormattedTextControl(text), wrap_lines=False)),
         key_bindings=kb,
         style=DynamicStyle(active_style),
