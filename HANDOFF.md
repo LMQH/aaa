@@ -6,12 +6,15 @@
 - 当前布局：Agent 家目录 `~/.aaa/agent/agents/<标识>/`（默认 Main Agent `amaterasu`），共享角色库 `~/.aaa/agent/roles/`，注册表 `~/.aaa/agent/agents.json`；用户技能默认只读当前 Agent 的 `skills/`（`skills.user_dirs = "self"`），项目级开发技能 `.aaa/skills/dev/SKILL.md` 需仓库 `skills` 信任。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
+## 待下次发版
+
+### 卸载命令与卸载脚本
 
 - **交付**：`aaa uninstall [-y|--yes]`、`scripts/uninstall.sh`、`scripts/uninstall.ps1` 与 `scripts/uninstall.cmd`。`aaa uninstall` 不进入会话、不触发数据迁移：先列出删除范围并确认（非交互环境必须 `--yes`），删除 `BASE_HOME_DIR`（默认 `~/.aaa`，尊重 `AAA_BASE_HOME`）整棵目录、配置中位于其外的自定义记忆/知识数据根目录与临时渲染缓存 `aaa-render`，再经 `uv tool uninstall amaterasu-agno-agent` 移除程序与命令；取消退出 1，无终端/用法问题退出 2。POSIX 与 Windows 脚本确认后优先委托新版 `aaa uninstall --yes`，旧版无该子命令时兜底执行 uv 移除与目录删除；Windows 脚本为 UTF-8 BOM，CMD 入口为 CRLF 并按需下载 `uninstall.ps1`。`release.yml`、`scripts/release.py`、`README.md`、`docs/commands.md`、`docs/release.md`、`src/aaa/cli/DESIGN.md` 已同步。
 - **验证（2026-12-16，macOS arm64，Python 3.13）**：命令 `PYTHONPATH=src:tests .venv/bin/python -m unittest test_cli_uninstall test_cli_update -v` 与 `uvx ruff==0.17.6 check src/aaa/cli/uninstall.py src/aaa/cli/args.py src/aaa/cli/app.py scripts/release.py tests/test_cli_uninstall.py`；预期依据：解析与分派、取消/无终端保留数据、符号链接清理、外部不安全目录保护、自定义数据根清理、uv 卸载失败非零退出、真实 uv 隔离环境移除工具与数据、POSIX 与 PowerShell 脚本确认/兜底/委托分支均应覆盖；结果：卸载测试 21 项（含 PowerShell 脚本在 macOS pwsh 下）与更新测试 24 项全部通过，ruff 无错误；证据位置：`tests/test_cli_uninstall.py` 与本次终端验证记录。
 - **未覆盖风险**：Windows 原生 PowerShell 5.1 / CMD 实机未运行（脚本分支在 macOS PowerShell 7 与隔离环境下验证）；Windows 上从 uv 工具环境运行时的延迟移除批处理分支未在 Windows 实机验证。
 
-## 更新器修复与真实 uv 升级验收（待下次发版）
+### 更新器修复与真实 uv 升级验收
 
 - **修复**：按包名来源改为 `uv tool install PACKAGE@latest`；Release wheel 来源识别同时接受 `url` 与安装脚本使用的本地 `path`；`src/aaa/cli/update.py`、`src/aaa/cli/DESIGN.md`、`docs/release.md` 已同步。
 - **验收测试**：`tests/test_cli_update.py` 的 `RealUvUpgradeTest` 在隔离 `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` 中验证：本地最小 wheel 的 `0.1.3` 精确锁定安装经真实 `upgrade_via_uv()` 升级到 `0.2.0`；安装脚本式本地 wheel 安装的 receipt 被识别为 Release wheel 来源；不走网络，随 `./tests/run.sh` 离线回归执行。
