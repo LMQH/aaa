@@ -23,11 +23,14 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import in_terminal, set_app
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.clipboard.base import ClipboardData
+from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition, is_done
 from prompt_toolkit.formatted_text import ANSI, FormattedText
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.named_commands import get_by_name
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import (
     ConditionalContainer,
     Dimension,
@@ -80,6 +83,7 @@ from ..usage import ledger as usage_ledger
 from ..usage.cost import billable_input, cost_of
 from . import banner as banner_view
 from . import images as images_mod
+from . import paste as paste_mod
 from . import picker
 from . import renderers as renderers_mod
 from . import report as report_panel
@@ -645,6 +649,338 @@ def enter_action(buffer: Buffer, data: Optional[str], commands: Optional[set] = 
     buffer.validate_and_handle()
 
 
+class PasteAwareFileHistory(FileHistory):
+    """输入历史只落盘展开后的纯文本，不保存粘贴标签。"""
+
+    def __init__(self, filename, expand: Callable[[str], str]) -> None:
+        super().__init__(filename)
+        self._expand = expand
+
+    def append_string(self, string: str) -> None:
+        super().append_string(self._expand(string))
+
+
+class PasteBufferGuard:
+    """把折叠标签当作整体编辑单元的最小 Buffer 适配。"""
+
+    def __init__(self, buffer: Buffer) -> None:
+        self.buffer = buffer
+        self.tags: List[paste_mod.PasteTag] = []
+        self._last_text = buffer.text
+        self._last_cursor = buffer.cursor_position
+        self._guarding = False
+        self._undo_tags: List[List[paste_mod.PasteTag]] = []
+        self._redo_tags: List[List[paste_mod.PasteTag]] = []
+        self._active_index = buffer.working_index
+        self._working_lines_count = len(buffer._working_lines)
+        self._tags_by_index: Dict[int, tuple] = {}
+        self.lock_check: Optional[Callable[[], bool]] = None
+        self.on_edit: Optional[Callable[[], None]] = None
+        self._orig_insert_text = buffer.insert_text
+        self._orig_delete_before = buffer.delete_before_cursor
+        self._orig_delete = buffer.delete
+        self._orig_cut_selection = buffer.cut_selection
+        self._orig_copy_selection = buffer.copy_selection
+        self._orig_reset = buffer.reset
+        self._orig_save_undo = buffer.save_to_undo_stack
+        self._orig_undo = buffer.undo
+        self._orig_redo = buffer.redo
+        buffer.insert_text = self._insert_text
+        buffer.delete_before_cursor = self._delete_before_cursor
+        buffer.delete = self._delete
+        buffer.cut_selection = self._cut_selection
+        buffer.copy_selection = self._copy_selection
+        buffer.reset = self._reset
+        buffer.save_to_undo_stack = self._save_to_undo_stack
+        buffer.undo = self._undo
+        buffer.redo = self._redo
+        buffer.on_text_changed += self._on_text_changed
+        buffer.on_cursor_position_changed += self._on_cursor_changed
+
+    def _set_text(self, text: str, cursor: int) -> None:
+        self._guarding = True
+        try:
+            self.buffer.document = Document(text, max(0, min(cursor, len(text))))
+        finally:
+            self._guarding = False
+        self._last_text = self.buffer.text
+        self._last_cursor = self.buffer.cursor_position
+
+    def _replace_range(self, start: int, end: int, insert: str, cursor: int) -> None:
+        old = self.buffer.text
+        new = old[:start] + insert + old[end:]
+        self.tags = paste_mod.sync_tags(old, new, self.tags)
+        self._set_text(new, cursor)
+
+    def clear(self) -> None:
+        self.tags.clear()
+        self._last_text = self.buffer.text
+        self._last_cursor = self.buffer.cursor_position
+
+    def expand_text(self, text: str) -> str:
+        return paste_mod.submission(text, self.tags).expanded_text
+
+    def submission(self, text: Optional[str] = None):
+        return paste_mod.submission(self.buffer.text if text is None else text, self.tags)
+
+    def _on_text_changed(self, buffer: Buffer) -> None:
+        if self._guarding:
+            return
+        count = len(buffer._working_lines)
+        if buffer.working_index != self._active_index:
+            if (count > self._working_lines_count and buffer.text == self._last_text):
+                # 历史异步载入会前插条目并整体抬升索引；条目数增加才说明是载入而非切行。
+                self._active_index = buffer.working_index
+                self._working_lines_count = count
+                self._last_cursor = buffer.cursor_position
+                return
+            self._tags_by_index[self._active_index] = (
+                self._last_text, [replace(tag) for tag in self.tags],
+            )
+            saved = self._tags_by_index.get(buffer.working_index)
+            if saved is not None and saved[0] == buffer.text:
+                self.tags = [replace(tag) for tag in saved[1]]
+            else:
+                self.tags = []
+            self._active_index = buffer.working_index
+            self._working_lines_count = count
+            self._last_text = buffer.text
+            self._last_cursor = buffer.cursor_position
+            return
+        old, new = self._last_text, buffer.text
+        if old == new:
+            return
+        self.tags = paste_mod.sync_tags(old, new, self.tags)
+        self._last_text = new
+        pos = buffer.cursor_position
+        fixed = paste_mod.clamp_cursor(pos, self._last_cursor, self.tags)
+        if fixed != pos:
+            self._guarding = True
+            try:
+                buffer.cursor_position = fixed
+            finally:
+                self._guarding = False
+        self._last_cursor = fixed
+
+    def _on_cursor_changed(self, buffer: Buffer) -> None:
+        if self._guarding:
+            return
+        if self.lock_check is not None and self.lock_check():
+            previous = self._last_cursor
+            if buffer.cursor_position != previous:
+                self._guarding = True
+                try:
+                    buffer.cursor_position = previous
+                finally:
+                    self._guarding = False
+            return
+        pos = buffer.cursor_position
+        fixed = paste_mod.clamp_cursor(pos, self._last_cursor, self.tags)
+        if fixed != pos:
+            self._guarding = True
+            try:
+                buffer.cursor_position = fixed
+            finally:
+                self._guarding = False
+        self._last_cursor = fixed
+
+    def _sync_loaded_index(self) -> None:
+        buffer = self.buffer
+        count = len(buffer._working_lines)
+        if (buffer.working_index != self._active_index and count > self._working_lines_count
+                and buffer.text == self._last_text):
+            self._active_index = buffer.working_index
+            self._working_lines_count = count
+
+    def _insert_text(self, data: str, overwrite: bool = False, move_cursor: bool = True,
+                     fire_event: bool = True) -> None:
+        if self.on_edit is not None:
+            self.on_edit()
+        self._sync_loaded_index()
+        buffer = self.buffer
+        pos = paste_mod.clamp_cursor(buffer.cursor_position, self._last_cursor, self.tags)
+        old = buffer.text
+        if overwrite:
+            self._orig_insert_text(
+                data, overwrite=overwrite, move_cursor=move_cursor, fire_event=fire_event,
+            )
+            self.tags = paste_mod.sync_tags(old, buffer.text, self.tags)
+            self._last_text, self._last_cursor = buffer.text, buffer.cursor_position
+            return
+        self._guarding = True
+        try:
+            buffer.cursor_position = pos
+            self._orig_insert_text(
+                data, overwrite=False, move_cursor=move_cursor, fire_event=fire_event,
+            )
+        finally:
+            self._guarding = False
+        self.tags = paste_mod.shift_tags_on_insert(self.tags, pos, len(data))
+        self._last_text = buffer.text
+        self._last_cursor = paste_mod.clamp_cursor(buffer.cursor_position, pos, self.tags)
+
+    def _delete_range(self, start: int, end: int, cursor: int) -> str:
+        self._sync_loaded_index()
+        old = self.buffer.text
+        deleted = old[start:end]
+        new = old[:start] + old[end:]
+        self.tags = paste_mod.drop_tags_in_range(self.tags, start, end)
+        self._set_text(new, cursor)
+        return deleted
+
+    def _delete_before_cursor(self, count: int = 1) -> str:
+        if count <= 0 or self.buffer.cursor_position <= 0:
+            return ""
+        start = max(0, self.buffer.cursor_position - count)
+        end = self.buffer.cursor_position
+        start, end = paste_mod.snap_range(start, end, self.tags)
+        return self._delete_range(start, end, start)
+
+    def _delete(self, count: int = 1) -> str:
+        if count <= 0 or self.buffer.cursor_position >= len(self.buffer.text):
+            return ""
+        start = self.buffer.cursor_position
+        end = min(len(self.buffer.text), start + count)
+        start, end = paste_mod.snap_range(start, end, self.tags)
+        return self._delete_range(start, end, start)
+
+    def _snap_selection(self) -> None:
+        sel = self.buffer.selection_state
+        if sel is None:
+            return
+        anchor, cursor = sel.original_cursor_position, self.buffer.cursor_position
+        forward = cursor >= anchor
+        start, end = sorted((anchor, cursor))
+        start, end = paste_mod.snap_range(start, end, self.tags)
+        self._guarding = True
+        try:
+            if forward:
+                sel.original_cursor_position = start
+                self.buffer.cursor_position = end
+            else:
+                sel.original_cursor_position = end
+                self.buffer.cursor_position = start
+        finally:
+            self._guarding = False
+        self._last_cursor = self.buffer.cursor_position
+
+    def _copy_selection(self, _cut: bool = False) -> ClipboardData:
+        sel = self.buffer.selection_state
+        if sel is None:
+            return self._orig_copy_selection(_cut=_cut)
+        self._snap_selection()
+        start, end = sorted((sel.original_cursor_position, self.buffer.cursor_position))
+        text = self.buffer.text[start:end]
+        self.buffer.selection_state = None
+        if _cut:
+            self._delete_range(start, end, start)
+        return ClipboardData(text, sel.type)
+
+    def _cut_selection(self) -> ClipboardData:
+        sel = self.buffer.selection_state
+        if sel is None:
+            return self._orig_cut_selection()
+        self._snap_selection()
+        start, end = sorted((sel.original_cursor_position, self.buffer.cursor_position))
+        text = self.buffer.text[start:end]
+        self.buffer.selection_state = None
+        self._delete_range(start, end, start)
+        return ClipboardData(text, sel.type)
+
+    def _save_to_undo_stack(self, clear_redo_stack: bool = True) -> None:
+        buffer = self.buffer
+        snapshot = [replace(tag) for tag in self.tags]
+        before = len(buffer._undo_stack)
+        self._orig_save_undo(clear_redo_stack)
+        after = len(buffer._undo_stack)
+        while len(self._undo_tags) > after:
+            self._undo_tags.pop()
+        if after > before:
+            while len(self._undo_tags) < before:
+                self._undo_tags.append([])
+            self._undo_tags.append(snapshot)
+        elif after == before and after > 0:
+            while len(self._undo_tags) < after:
+                self._undo_tags.append([])
+            self._undo_tags[-1] = snapshot
+        if clear_redo_stack:
+            self._redo_tags.clear()
+
+    def _undo(self) -> None:
+        buffer = self.buffer
+        while buffer._undo_stack:
+            text, pos = buffer._undo_stack.pop()
+            tags = self._undo_tags.pop() if self._undo_tags else []
+            if text != buffer.text:
+                buffer._redo_stack.append((buffer.text, buffer.cursor_position))
+                self._redo_tags.append([replace(tag) for tag in self.tags])
+                self.tags = [replace(tag) for tag in tags]
+                self._guarding = True
+                try:
+                    buffer.document = Document(text, cursor_position=pos)
+                finally:
+                    self._guarding = False
+                self._last_text, self._last_cursor = buffer.text, buffer.cursor_position
+                break
+
+    def _redo(self) -> None:
+        buffer = self.buffer
+        if not buffer._redo_stack:
+            return
+        self._save_to_undo_stack(clear_redo_stack=False)
+        text, pos = buffer._redo_stack.pop()
+        tags = self._redo_tags.pop() if self._redo_tags else []
+        self.tags = [replace(tag) for tag in tags]
+        self._guarding = True
+        try:
+            buffer.document = Document(text, cursor_position=pos)
+        finally:
+            self._guarding = False
+        self._last_text, self._last_cursor = buffer.text, buffer.cursor_position
+
+    def _reset(self, document: Optional[Document] = None, append_to_history: bool = False) -> None:
+        self._orig_reset(document, append_to_history)
+        self.tags.clear()
+        self._undo_tags.clear()
+        self._redo_tags.clear()
+        self._tags_by_index.clear()
+        self._active_index = self.buffer.working_index
+        self._working_lines_count = len(self.buffer._working_lines)
+        self._last_text = self.buffer.text
+        self._last_cursor = self.buffer.cursor_position
+
+    def insert_fold(self, text: str, lines: int, chars: int) -> None:
+        label = paste_mod.fold_label(lines)
+        self._insert_tag(text, lines, chars, label, "fold")
+
+    def insert_file(self, path: str, lines: int, chars: int) -> None:
+        label = paste_mod.file_label(lines)
+        self._insert_tag(path, lines, chars, label, "file")
+
+    def _insert_tag(self, payload: str, lines: int, chars: int, label: str, kind: str) -> None:
+        old = self.buffer.text
+        pos = paste_mod.clamp_cursor(
+            self.buffer.cursor_position, self._last_cursor, self.tags,
+        )
+        new = old[:pos] + label + old[pos:]
+        shifted = []
+        for tag in self.tags:
+            if tag.start >= pos:
+                shifted.append(replace(tag, start=tag.start + len(label), end=tag.end + len(label)))
+            else:
+                shifted.append(tag)
+        shifted.append(paste_mod.PasteTag(
+            start=pos, end=pos + len(label), kind=kind, lines=lines, chars=chars,
+            payload=payload, label=label,
+        ))
+        shifted.sort(key=lambda tag: tag.start)
+        self.tags = shifted
+        self._sync_loaded_index()
+        self._active_index = self.buffer.working_index
+        self._working_lines_count = len(self.buffer._working_lines)
+        self._set_text(new, pos + len(label))
+
+
 def approval_enter(buffer: Buffer, data: Optional[str], ready: bool, selected: bool, answer) -> None:
     """审批待决时的 Enter：Shift+Enter 只换行；草稿非空先拒绝并发送这条消息。
 
@@ -1082,6 +1418,50 @@ def _run_application(
         def sync_approval() -> None:
             approval_ui.sync(controller.approval if controller is not None else None)
 
+        paste_files = paste_mod.TempPasteFiles()
+        paste_ui = {"pending": None, "index": 0, "swallow_until": 0.0}
+        paste_filter = Condition(lambda: paste_ui["pending"] is not None)
+        swallow_filter = Condition(lambda: time.monotonic() < float(paste_ui["swallow_until"]))
+        accepted_submission = {"value": None}
+        paste_guard = None  # 在 PromptSession 建好后绑定，回调按调用时解析
+
+        def paste_conflict_active() -> bool:
+            return approval_active() or plan_active() or tool_details.expanded
+
+        def cancel_paste_with_notice(message: Optional[str] = None) -> None:
+            if paste_ui["pending"] is None:
+                return
+            paste_ui["pending"] = None
+            print(
+                f"{GLYPH['dot']} "
+                + (message or "当前有审批或面板占用按键，本次粘贴已取消，请处理后再粘贴。")
+            )
+
+        def apply_paste_action(action: str, pending: paste_mod.PendingPaste, *, from_menu: bool) -> bool:
+            """把一段待决粘贴落地；文件写入失败且来自菜单时保留待决供重新选择。"""
+            if action == "file":
+                try:
+                    path = paste_files.save(pending.text)
+                except OSError as exc:
+                    print(f"{GLYPH['fail']} 保存粘贴文件失败：{exc}")
+                    return not from_menu
+                paste_ui["pending"] = None
+                paste_guard.insert_file(str(path), pending.lines, pending.chars)
+                print(f"{GLYPH['dot']} 粘贴文本已保存到 {path}")
+            elif action == "fold":
+                paste_ui["pending"] = None
+                paste_guard.insert_fold(pending.text, pending.lines, pending.chars)
+            else:
+                paste_ui["pending"] = None
+                paste_guard.buffer.insert_text(pending.text)
+            if session is not None:
+                session.app.invalidate()
+            return True
+
+        def sync_paste_conflict() -> None:
+            if paste_ui["pending"] is not None and (approval_active() or plan_active()):
+                cancel_paste_with_notice()
+
         approval_size = {"rows": 0, "visible": False}
 
         def approval_rows() -> FormattedText:
@@ -1182,17 +1562,17 @@ def _run_application(
             def sync_selection(ui=panel_ui, name=attribute) -> None:
                 ui.sync(getattr(controller, name))
 
-            @kb.add("up", filter=panel_filter & ~approval_filter, eager=True)
+            @kb.add("up", filter=panel_filter & ~approval_filter & ~paste_filter, eager=True)
             def _(event, ui=panel_ui, choices=choices_of, sync=sync_selection) -> None:
                 sync()
                 ui.move(-1, len(choices()))
 
-            @kb.add("down", filter=panel_filter & ~approval_filter, eager=True)
+            @kb.add("down", filter=panel_filter & ~approval_filter & ~paste_filter, eager=True)
             def _(event, ui=panel_ui, choices=choices_of, sync=sync_selection) -> None:
                 sync()
                 ui.move(1, len(choices()))
 
-            @kb.add("enter", filter=panel_filter & ~approval_filter, eager=True)
+            @kb.add("enter", filter=panel_filter & ~approval_filter & ~paste_filter, eager=True)
             def _(event, ui=panel_ui, pick=choose) -> None:
                 data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
                 if is_shift_enter(data):
@@ -1207,10 +1587,104 @@ def _run_application(
                     return
                 pick(ui.index)
 
-            @kb.add("escape", filter=panel_filter & ~approval_filter, eager=True)
+            @kb.add("escape", filter=panel_filter & ~approval_filter & ~paste_filter, eager=True)
             def _(event, pick=choose) -> None:
                 # Esc 等同第 3 项：留在当前模式继续修改 / 保留当前目标。
                 pick(2)
+
+        paste_key_filter = paste_filter & ~approval_filter & ~review_filter & Condition(
+            lambda: not tool_details.expanded
+        )
+
+        def _paste_menu_fits() -> bool:
+            return paste_menu_fits()
+
+        @kb.add("up", filter=paste_key_filter, eager=True)
+        def _(event) -> None:
+            if paste_ui["pending"] is None or not _paste_menu_fits():
+                return
+            count = len(paste_mod.PASTE_CHOICES)
+            paste_ui["index"] = (paste_ui["index"] - 1) % count
+            event.app.invalidate()
+
+        @kb.add("down", filter=paste_key_filter, eager=True)
+        def _(event) -> None:
+            if paste_ui["pending"] is None or not _paste_menu_fits():
+                return
+            count = len(paste_mod.PASTE_CHOICES)
+            paste_ui["index"] = (paste_ui["index"] + 1) % count
+            event.app.invalidate()
+
+        @kb.add("enter", filter=paste_key_filter, eager=True)
+        def _(event) -> None:
+            data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
+            if is_shift_enter(data):
+                return
+            pending = paste_ui["pending"]
+            if pending is None or not _paste_menu_fits():
+                return
+            action = paste_mod.PASTE_CHOICES[paste_ui["index"]][0]
+            apply_paste_action(action, pending, from_menu=True)
+
+        @kb.add("escape", filter=paste_key_filter, eager=True)
+        def _(event) -> None:
+            cancel_paste_with_notice("已放弃本次粘贴。")
+            # Alt+Enter/Alt+Up 以 Esc 加下一键到达：吞掉随后立刻到达的那一键，避免误提交或翻历史。
+            paste_ui["swallow_until"] = time.monotonic() + 0.15
+
+        @kb.add("c-c", filter=paste_key_filter, eager=True)
+        def _(event) -> None:
+            cancel_paste_with_notice("已放弃本次粘贴。")
+
+        @kb.add("enter", filter=swallow_filter & ~paste_filter, eager=True)
+        @kb.add("up", filter=swallow_filter & ~paste_filter, eager=True)
+        def _(event) -> None:
+            paste_ui["swallow_until"] = 0.0
+
+        def _ignore_paste_key(event) -> None:
+            return None
+
+        for _key in (
+            "c-j", "c-d", "c-g", "c-o", "tab", "s-tab", "left", "right",
+            "home", "end", "pageup", "pagedown", "delete", "backspace",
+            "c-a", "c-b", "c-e", "c-f", "c-k", "c-u", "c-w", "c-y", "c-z",
+            "c-t", "c-x", "c-v", "c-q", "c-r", "c-s", "c-l", "c-n", "c-p",
+            "c-delete", "c-left", "c-right", "c-home", "c-end", "insert",
+            "s-left", "s-right", "s-up", "s-down",
+        ):
+            kb.add(_key, filter=paste_key_filter, eager=True)(_ignore_paste_key)
+
+        @kb.add(Keys.BracketedPaste)
+        def _(event) -> None:
+            data = event.data or ""
+            if not data:
+                return
+            text = paste_mod.normalize_paste(data)
+            if not text:
+                return
+            if paste_ui["pending"] is not None:
+                print(f"{GLYPH['dot']} 请先处理当前粘贴选择。")
+                return
+            lines_threshold = int(settings.get("ui.paste_trigger_lines"))
+            chars_threshold = int(settings.get("ui.paste_trigger_chars"))
+            if not paste_mod.is_large_paste(text, lines_threshold, chars_threshold):
+                paste_guard.buffer.insert_text(text)
+                return
+            lines, chars, nbytes = paste_mod.paste_stats(text)
+            pending = paste_mod.PendingPaste(text, lines, chars, nbytes)
+            mode = str(settings.get("ui.paste_mode"))
+            default_action = str(settings.get("ui.paste_default"))
+            if mode == "silent":
+                apply_paste_action(default_action, pending, from_menu=False)
+                return
+            if paste_conflict_active():
+                print(f"{GLYPH['dot']} 当前有审批或面板占用按键，本次粘贴已取消，请处理后再粘贴。")
+                return
+            event.current_buffer.cancel_completion()
+            actions = [item[0] for item in paste_mod.PASTE_CHOICES]
+            paste_ui["index"] = actions.index(default_action) if default_action in actions else 0
+            paste_ui["pending"] = pending
+            event.app.invalidate()
 
         SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         motion_state = {"frame": 0, "task": None}
@@ -1274,6 +1748,8 @@ def _run_application(
         def editor_hint() -> FormattedText:
             if is_done() or controller is None or controller.phase == "stopping":
                 return FormattedText([])
+            if paste_ui["pending"] is not None:
+                return FormattedText([])
             if controller.approval is not None:
                 text = "↑↓ 选择 · Enter 确认 · Esc 拒绝"
             elif controller.busy:
@@ -1310,7 +1786,7 @@ def _run_application(
 
             return on_usage
 
-        @kb.add("c-o", filter=~approval_filter)
+        @kb.add("c-o", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             if not tool_details.toggle():
                 print(f"{GLYPH['dot']} 暂无本轮详情。")
@@ -1328,37 +1804,37 @@ def _run_application(
 
         details_open = Condition(lambda: tool_details.expanded)
 
-        @kb.add("up", filter=details_open & ~approval_filter & ~review_filter, eager=True)
+        @kb.add("up", filter=details_open & ~approval_filter & ~review_filter & ~paste_filter, eager=True)
         def _(event) -> None:
             tool_details.scroll_lines(-1)
             event.app.invalidate()
 
-        @kb.add("down", filter=details_open & ~approval_filter & ~review_filter, eager=True)
+        @kb.add("down", filter=details_open & ~approval_filter & ~review_filter & ~paste_filter, eager=True)
         def _(event) -> None:
             tool_details.scroll_lines(1)
             event.app.invalidate()
 
-        @kb.add("left", filter=details_open & ~review_filter, eager=True)
+        @kb.add("left", filter=details_open & ~review_filter & ~paste_filter, eager=True)
         def _(event) -> None:
             tool_details.step(-1)
             event.app.invalidate()
 
-        @kb.add("right", filter=details_open & ~review_filter, eager=True)
+        @kb.add("right", filter=details_open & ~review_filter & ~paste_filter, eager=True)
         def _(event) -> None:
             tool_details.step(1)
             event.app.invalidate()
 
-        @kb.add("pageup", filter=details_open, eager=True)
+        @kb.add("pageup", filter=details_open & ~paste_filter, eager=True)
         def _(event) -> None:
             tool_details.scroll(-1)
             event.app.invalidate()
 
-        @kb.add("pagedown", filter=details_open, eager=True)
+        @kb.add("pagedown", filter=details_open & ~paste_filter, eager=True)
         def _(event) -> None:
             tool_details.scroll(1)
             event.app.invalidate()
 
-        @kb.add("escape", filter=~approval_filter & ~review_filter)
+        @kb.add("escape", filter=~approval_filter & ~review_filter & ~paste_filter)
         def _(event) -> None:
             if event.current_buffer.complete_state:
                 event.current_buffer.cancel_completion()
@@ -1385,7 +1861,7 @@ def _run_application(
 
         @kb.add(
             "backspace",
-            filter=~approval_filter & ~review_filter,
+            filter=~approval_filter & ~review_filter & ~paste_filter,
             save_before=lambda e: not e.is_repeat,
         )
         def _(event) -> None:
@@ -1396,7 +1872,7 @@ def _run_application(
             if buffer.text != before:
                 buffer.start_completion(select_first=False)
 
-        @kb.add("tab", filter=~approval_filter)
+        @kb.add("tab", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             # 初始未选态补全：优先补历史灰色建议（buffer.suggestion）；有补全菜单但尚未
             # 选中任何项（complete_index is None）且无历史建议时，插入当前候选的命令名。
@@ -1410,7 +1886,7 @@ def _run_application(
             elif state and state.complete_index is None and state.completions:
                 buffer.apply_completion(state.completions[0])
 
-        @kb.add("s-tab", filter=~approval_filter)
+        @kb.add("s-tab", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             if controller.busy:
                 print(f"{GLYPH['dot']} 运行中不能切换工作模式，请空闲后重试。")
@@ -1426,11 +1902,11 @@ def _run_application(
             session.completer = state.completer
             event.app.invalidate()
 
-        @kb.add("c-j", filter=~approval_filter)
+        @kb.add("c-j", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             event.current_buffer.insert_text("\n")
 
-        @kb.add("enter", filter=~approval_filter & ~review_filter)
+        @kb.add("enter", filter=~approval_filter & ~review_filter & ~paste_filter)
         def _(event) -> None:
             data = getattr(event.key_sequence[-1], "data", None) if event.key_sequence else None
             known = {item[0][1:] for item in COMMANDS} | set(state.plugin_commands)
@@ -1439,14 +1915,14 @@ def _run_application(
         cleared: List[str] = []
         last_interrupt = [0.0]
 
-        @kb.add("c-c", filter=~approval_filter)
+        @kb.add("c-c", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             """Ctrl-C：清草稿可召回；900ms 内再次按下才退出。"""
             buffer = event.current_buffer
             now = time.monotonic()
             window = float(settings.get("ui.exit_confirm_window"))
             if buffer.text:
-                cleared.append(buffer.text)
+                cleared.append(paste_guard.expand_text(buffer.text))
                 buffer.reset()
                 print(f"{GLYPH['dot']} 已清空草稿；按 Up 取回")
                 last_interrupt[0] = 0.0
@@ -1457,7 +1933,7 @@ def _run_application(
             last_interrupt[0] = now
             print(f"{GLYPH['dot']} 再按一次 Ctrl-C 退出")
 
-        @kb.add("up", filter=~approval_filter & ~review_filter & ~details_open)
+        @kb.add("up", filter=~approval_filter & ~review_filter & ~details_open & ~paste_filter)
         def _(event) -> None:
             buffer = event.current_buffer
             if buffer.complete_state:
@@ -1468,17 +1944,18 @@ def _run_application(
                 return
             buffer.insert_text(cleared.pop())
 
-        @kb.add("c-g", filter=~approval_filter)
+        @kb.add("c-g", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             buffer = event.current_buffer
             original = buffer.text
+            expanded = paste_guard.expand_text(original)
 
             async def edit_draft() -> None:
                 path = None
                 try:
                     fd, path = tempfile.mkstemp(suffix=".md")
                     with os.fdopen(fd, "w", encoding="utf-8") as file:
-                        file.write(original)
+                        file.write(expanded)
                     editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi")
                     async with in_terminal():
                         result = await asyncio.to_thread(subprocess.run, [*editor, path], check=False)
@@ -1486,7 +1963,9 @@ def _run_application(
                         print(f"{GLYPH['fail']} 编辑器退出码 {result.returncode}，草稿未改变。")
                         return
                     with open(path, encoding="utf-8") as file:
-                        buffer.text = file.read()
+                        new_text = file.read()
+                    paste_guard.clear()
+                    buffer.text = new_text
                 except Exception as exc:
                     print(f"{GLYPH['fail']} 编辑器失败：{exc}；草稿未改变。")
                 finally:
@@ -1498,7 +1977,7 @@ def _run_application(
 
             asyncio.create_task(edit_draft())
 
-        @kb.add("escape", "up", filter=~approval_filter)
+        @kb.add("escape", "up", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             if event.current_buffer.text:
                 print(f"{GLYPH['dot']} 请先处理当前草稿。")
@@ -1510,10 +1989,11 @@ def _run_application(
                 else:
                     event.current_buffer.insert_text(text)
 
-        @kb.add("escape", "enter", filter=~approval_filter)
+        @kb.add("escape", "enter", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             """运行中把草稿排队（等待中的轮次结束后自动执行）。"""
-            text = event.current_buffer.text.strip()
+            raw_text = event.current_buffer.text
+            text = raw_text.strip()
             if text == "/exit":
                 event.app.exit(result=text)
                 return
@@ -1525,10 +2005,11 @@ def _run_application(
                 return
             if event.current_buffer.complete_state:
                 event.current_buffer.cancel_completion()
-            dispatch(text, queue_only=True)
+            submission = paste_guard.submission(raw_text)
+            dispatch(raw_text, queue_only=True, submission=submission)
             event.current_buffer.reset()
 
-        @kb.add("c-d", filter=~approval_filter)
+        @kb.add("c-d", filter=~approval_filter & ~paste_filter)
         def _(event) -> None:
             if event.current_buffer.text:
                 event.current_buffer.delete()
@@ -1546,10 +2027,16 @@ def _run_application(
         except AttributeError:
             pass
         apply_cursor(theme_state["current"] if not theme_state["low"] else "ansi")
+        def expand_history_text(string: str) -> str:
+            sub = accepted_submission["value"]
+            if sub is not None and sub.raw_text == string:
+                return sub.expanded_text
+            return string
+
         session = PromptSession(
             input=terminal_input,
             output=cli_output,
-            history=FileHistory(str(HISTORY_FILE)),
+            history=PasteAwareFileHistory(str(HISTORY_FILE), expand_history_text),
             auto_suggest=AutoSuggestFromHistory(),
             completer=state.completer,
             lexer=InputTokenLexer(state.completer),
@@ -1560,6 +2047,17 @@ def _run_application(
             rprompt=editor_hint,
             key_bindings=kb,
         )
+        paste_guard = PasteBufferGuard(session.default_buffer)
+        paste_guard.lock_check = lambda: paste_ui["pending"] is not None
+        paste_guard.on_edit = lambda: paste_ui.__setitem__("swallow_until", 0.0)
+        session.default_buffer.read_only = paste_filter
+        original_accept_handler = session.default_buffer.accept_handler
+
+        def accept_with_paste(buffer: Buffer) -> bool:
+            accepted_submission["value"] = paste_guard.submission(buffer.text)
+            return original_accept_handler(buffer) if original_accept_handler is not None else False
+
+        session.default_buffer.accept_handler = accept_with_paste
         editor = session.layout.current_window
         # 通栏淡底色带：只铺输入区窗口背景，无左右边框字符，复制零污染。
         editor.style = "class:composer.band"
@@ -1567,7 +2065,54 @@ def _run_application(
         # 自建菜单替换自带全部补全浮层（单列与多列）：需要指针、对齐列与滚动条。
         _disable_builtin_completion_menus(session.layout.container)
 
+        def paste_menu_lines():
+            pending = paste_ui["pending"]
+            if pending is None:
+                return []
+            columns = max(20, session.app.output.get_size().columns)
+            if not paste_menu_fits():
+                return [[("class:picker.hint", ellipsize(
+                    "窗口太矮，放大后选择 · Esc 放弃本次粘贴", columns,
+                ))]]
+            lines = [[("class:picker.title", ellipsize(
+                f"已粘贴 {pending.lines} 行 · {pending.size_text}", columns,
+            ))]]
+            for index, (_action, label, description) in enumerate(paste_mod.PASTE_CHOICES):
+                selected = index == paste_ui["index"]
+                row_style = "class:picker.selected" if selected else "class:picker.description"
+                lines.append([
+                    ("class:picker.pointer" if selected else "",
+                     GLYPH["pointer"] + " " if selected else "  "),
+                    (row_style, label),
+                    (row_style, f"  {description}"),
+                ])
+            lines.append([("class:picker.hint", ellipsize(
+                "↑↓ 选择 · Enter 确认 · Esc 放弃本次粘贴", columns,
+            ))])
+            return lines
+
+        def paste_rows() -> FormattedText:
+            lines = paste_menu_lines()
+            fragments = []
+            for index, line in enumerate(lines):
+                if index:
+                    fragments.append(("", "\n"))
+                fragments.extend(line)
+            return FormattedText(fragments)
+
+        def paste_menu_fits() -> bool:
+            if paste_ui["pending"] is None:
+                return False
+            size = session.app.output.get_size()
+            above = (2 + bool(activity())
+                     + (approval_size["rows"] if controller and controller.approval else 0)
+                     + (len(plan_lines()) if plan_active() else 0)
+                     + (1 if bool(work_mode_badge()) else 0))
+            return size.rows - above - 1 - 5 >= 1
+
         def menu_rows():
+            if paste_ui["pending"] is not None:
+                return []
             complete_state = session.default_buffer.complete_state
             if complete_state is None or not complete_state.completions:
                 return []
@@ -1587,11 +2132,11 @@ def _run_application(
                     fragments.append(("", "\n"))
             return FormattedText(fragments)
 
-        @kb.add("pageup", filter=completion_open & ~details_open & ~approval_filter)
+        @kb.add("pageup", filter=completion_open & ~details_open & ~approval_filter & ~paste_filter)
         def _(event) -> None:
             event.current_buffer.complete_previous(count=5)
 
-        @kb.add("pagedown", filter=completion_open & ~details_open & ~approval_filter)
+        @kb.add("pagedown", filter=completion_open & ~details_open & ~approval_filter & ~paste_filter)
         def _(event) -> None:
             event.current_buffer.complete_next(count=5)
 
@@ -1602,7 +2147,10 @@ def _run_application(
                      + (len(plan_lines()) if plan_active() else 0)
                      + (1 if bool(work_mode_badge()) else 0))
             # Leave a terminal line outside the active area; long drafts scroll in the editor.
-            available = max(1, size.rows - above - 1 - len(menu_rows()))
+            available = max(
+                1,
+                size.rows - above - 1 - len(menu_rows()) - len(paste_menu_lines()),
+            )
             draft_rows = editor.content.preferred_height(
                 max(1, size.columns), available, wrap_lines=True, get_line_prefix=editor.get_line_prefix,
             ) or 1
@@ -1610,7 +2158,7 @@ def _run_application(
 
         session.app.before_render += lambda app: (
             sync_approval(), approval_rows() if approval_active() else None,
-            sync_plan_selection(), sync_motion()
+            sync_plan_selection(), sync_paste_conflict(), sync_motion()
         )
 
         def pane_rows() -> int:
@@ -1761,12 +2309,19 @@ def _run_application(
             Window(FormattedTextControl(menu_text), height=lambda: len(menu_rows()), wrap_lines=False),
             filter=~is_done & completion_open,
         )
+        paste_view = ConditionalContainer(
+            Window(
+                FormattedTextControl(paste_rows),
+                height=lambda: len(paste_menu_lines()), wrap_lines=False,
+            ),
+            filter=~is_done & paste_filter,
+        )
         session.layout.container = HSplit(
             [
                 todo_view, detail_view, approval_view, plan_view,
                 activity_view, panel_view,
                 badge_view, rule_view, status_view,
-                session.layout.container, menu_view,
+                session.layout.container, paste_view, menu_view,
             ],
             align=VerticalAlign.TOP,
         )
@@ -2103,14 +2658,44 @@ def _run_application(
             # 正文不再按命令解析，保留 @ 与 $ 展开后直发；回合结束停留在新模式。
             send_user_message(body)
 
-        def dispatch(text: str, from_queue: bool = False, queue_only: bool = False) -> None:
-            text = text.strip()
-            if not text:
+        def dispatch(text: str, from_queue: bool = False, queue_only: bool = False,
+                     submission: Optional[paste_mod.PasteSubmission] = None) -> None:
+            if getattr(text, "plain_message", False):
+                message = str(text)
+                if not from_queue and controller.plan_proposal is not None:
+                    close_plan_panel()
+                if controller.busy:
+                    outgoing = paste_mod.PlainMessage(message)
+                    if queue_only:
+                        controller.enqueue(outgoing)
+                    else:
+                        controller.stop_and_send(outgoing)
+                else:
+                    send_user_message(message)
+                return
+            had_tags = bool(submission is not None and submission.had_tags)
+            if had_tags:
+                clean_source = submission.clean_text
+                expanded_source = submission.expanded_text
+            else:
+                clean_source = text
+                expanded_source = text
+            text = clean_source.strip()
+            # 折叠原文的首尾空白属于内容本身，不能沿用命令输入的 strip；无标签时保持旧行为。
+            message = expanded_source if had_tags else expanded_source.strip()
+            if not text and not message:
                 return
             name = text[1:].split(None, 1)[0] if text.startswith("/") and text[1:].strip() else ""
             builtin = {item[0][1:] for item in COMMANDS}
             mode_ids = {m.id for m in state.work_modes
                         if m.enabled and m.id not in ("default", "goal")}
+            if had_tags and text and (
+                text.startswith(">")
+                or (name and (name in builtin or name in mode_ids
+                              or name in state.plugin_commands
+                              or name in {"work", "goal", "fork", "redo", "edit"}))
+            ):
+                print(f"{GLYPH['dot']} 当前输入按命令或透传处理，本次粘贴内容未发送。")
             if not from_queue and controller.plan_proposal is not None:
                 # 计划面板挂起期间提交普通消息或斜杠命令：面板立即失效，按当前输入处理。
                 close_plan_panel()
@@ -2146,13 +2731,17 @@ def _run_application(
                 elif text.startswith(">"):
                     print(f"{GLYPH['dot']} 运行中不能执行透传，请空闲后重试。")
                 elif not text.startswith("/") or (name in state.plugin_commands and name not in builtin):
-                    if name and not from_queue and name in state.plugin_commands:
+                    plugin = bool(name and name in state.plugin_commands and name not in builtin)
+                    if plugin and not from_queue:
                         note_used(name)
+                    # 普通消息保留“纯消息”身份，重放时不会再被当成命令或透传；
+                    # 插件命令只发用户自己输入的正文，不带粘贴展开内容，且保持命令文本身份。
+                    outgoing = text if plugin else paste_mod.PlainMessage(message)
                     if queue_only:
-                        controller.enqueue(text)
+                        controller.enqueue(outgoing)
                     else:
                         # 运行中提交消息 = 温和插话：等当前工具结束后打断并发送。
-                        controller.stop_and_send(text)
+                        controller.stop_and_send(outgoing)
                 else:
                     print(f"{GLYPH['dot']} 运行中不能执行 {text}，请空闲后重试。")
                 return
@@ -2179,7 +2768,9 @@ def _run_application(
                     prompt = build_continue_prompt(state.goal) if state.work_mode == "goal" else action
                     start_turn(prompt, auto_goal=True)
                 return
-            handled = run_report(text) if is_report(text) else handle_command(state, text)
+            handled = False
+            if text:
+                handled = run_report(text) if is_report(text) else handle_command(state, text)
             if handled:
                 session.completer = state.completer
                 session.lexer.follow(state.completer)
@@ -2251,7 +2842,7 @@ def _run_application(
                 start_continue({"run_id": last, "regenerate": True} if text == "/redo"
                                else {"run_id": last, "input": new_text, "fork": True})
                 return
-            send_user_message(text)
+            send_user_message(message)
 
         protocol = images_mod.detect_protocol()
         image_max_bytes = int(settings.get("ui.image_max_kb")) * 1024
@@ -2487,6 +3078,7 @@ def _run_application(
         try:
             while not controller.shutdown:
                 from_startup = pending is not None
+                submission = None
                 if from_startup:
                     text, pending = pending, None
                     # 补显行与输入带同底色：用户消息行在转录里保持通栏色带形态。
@@ -2498,6 +3090,7 @@ def _run_application(
                         # 回合之间保留 1 空行；用户消息以左竖条锚定回合起点。
                         print()
                         turn_ran = False
+                    accepted_submission["value"] = None
                     try:
                         text = await session.prompt_async(
                             FormattedText([
@@ -2511,6 +3104,8 @@ def _run_application(
                     except EOFError:
                         controller.request_exit()
                         break
+                    submission = accepted_submission["value"]
+                    accepted_submission["value"] = None
                 before_owner = state.delegation_owner
                 before_session = state.session_id
                 try:
@@ -2518,7 +3113,7 @@ def _run_application(
                         # 启动参数里的消息不是从输入框敲的：`>` 开头按普通消息发给模型，不进透传。
                         send_user_message(text)
                     else:
-                        dispatch(text)
+                        dispatch(text, submission=submission)
                 except Exception as exc:
                     logger.exception("command dispatch failed")
                     print(f"{GLYPH['fail']} 命令失败：{exc}")
@@ -2541,6 +3136,10 @@ def _run_application(
                 await controller.done.wait()
             notify_work_mode_switch(state, state.work_mode, "default", state.session_id)
             git_task.cancel()
+            try:
+                paste_files.cleanup()
+            except OSError:
+                logger.exception("cleaning paste temporary files failed")
             renderer.close()
 
     try:

@@ -82,6 +82,14 @@ def _motion_modes() -> Tuple[str, ...]:
     return ("full", "reduced", "none")
 
 
+def _paste_modes() -> Tuple[str, ...]:
+    return ("ask", "silent")
+
+
+def _paste_actions() -> Tuple[str, ...]:
+    return ("fold", "raw", "file")
+
+
 def _knowledge_vector_dbs() -> Tuple[str, ...]:
     """可用存储后端：内置 lancedb 与发现的插件；只列名字，不加载插件。"""
     from ..knowledge.builtin import vector_db_ids
@@ -246,6 +254,16 @@ KEYS: Tuple[Key, ...] = (
         "用已安装的外部命令（如 mermaid-cli 的 mmdc）把代码块渲染成图片；未安装则照常显示源码", apply=APPLY_IMMEDIATE),
     Key("ui.render_timeout", 30, "int", "外部渲染器的超时秒数", minimum=5, maximum=300, apply=APPLY_IMMEDIATE),
     Key("ui.completion_rows", 10, "int", "补全菜单最大可见行数", minimum=3, maximum=20, apply=APPLY_IMMEDIATE),
+    Key("ui.paste_mode", "ask", "str",
+        "长文本粘贴处理（ask=每次询问，silent=静默采用默认动作）", choices=_paste_modes,
+        apply=APPLY_IMMEDIATE),
+    Key("ui.paste_default", "fold", "str",
+        "粘贴默认动作（fold=折叠粘贴，raw=原样粘贴，file=存为文件）", choices=_paste_actions,
+        apply=APPLY_IMMEDIATE),
+    Key("ui.paste_trigger_lines", 10, "int", "粘贴触发行数阈值（达到即处理）",
+        minimum=2, maximum=200, apply=APPLY_IMMEDIATE),
+    Key("ui.paste_trigger_chars", 1000, "int", "粘贴触发字符数阈值（达到即处理）",
+        minimum=100, maximum=100000, apply=APPLY_IMMEDIATE),
     Key("ui.banner_enabled", True, "bool", "启动横幅", apply=APPLY_RESTART),
     Key("ui.banner_animate", True, "bool", "播放启动横幅动画", apply=APPLY_RESTART),
     Key("ui.banner_duration", 2.0, "float", "启动动画总时长（秒）", minimum=0.3, maximum=20, apply=APPLY_RESTART),

@@ -9,6 +9,7 @@
 - **CLI 交互第一原则**：见名知意、极简单键、零复杂组合键。正式交互面只依赖 8 个习惯性单键（`↑` `↓` `←` `→` `Enter` `Space` `Tab` `Esc`）+ 直接打字筛选 + `Ctrl-C` 放弃；`Home`/`End`/`PgUp`/`PgDn` 仅作外接全尺寸键盘静默兼容、不上底栏提示、不作必需键；不为高频动作设计 `F2`/`Alt+X` 等难按组合键。
 - **四层模型治理控制面**：契约见 [docs/model-governance-design.md](../../../docs/model-governance-design.md)。顶层模型入口收口为 `/provide`（渠道、密钥、`llm`/`embedding` 种类与维度，先试构再写盘）与 `/model` 家族（`/model` 持久更新 `chat` 模型类型跨会话生效且选具体模型后两步选思考档、`/model list` 管第 2 层清单表、`/model types` 管第 3 层 7 类模型类型 `chat/judge/subagent/memory/tiny/knowledge_embed/memory_embed`、`/model info`/`refresh` 取代原 `/models` 且不留别名）；`--model` 保持单次不写盘并支持表名与冒号安全解析；所有保存前先试构受影响消费端，清空或删渠道致在用 `deep` 全失效时自动安全退回 `default`；清单表与模型类型绑定不进 `/config`。
 - **计划（择期讨论）**：呈现形态级升级（可选全屏模式、鼠标、组件库）是独立的大工程，不在当前范围；渲染耗时远低于一帧，限制是工作量而不是 Python。
+- **粘贴处理菜单**：整包粘贴达到 `ui.paste_trigger_lines`（默认 10）或 `ui.paste_trigger_chars`（默认 1000）时，`ask` 模式在编辑器下方弹三项选择（折叠粘贴 / 原样粘贴 / 存为文件），`silent` 模式直接执行 `ui.paste_default`（默认折叠）。折叠用 `cli/paste.py` 的轻量标签结构记录范围与原文，`PasteBufferGuard` 让光标不进入标签、左右跨过、退格/删除整块删、选区整块包含、多标签独立；发送时由 `dispatch` 在标签原位置还原全文（不新增消息格式）。命令/`>` 透传判定只看标签外用户输入，纯折叠内容即使以 `/` 或 `>` 开头也按普通消息发送；命令分支不随发粘贴内容并提示。`Esc`/`Ctrl-C` 放弃本次粘贴且不动已有草稿；`ask` 模式遇审批、计划审查面板或详情抽屉占用按键时直接取消并提示，窗口过矮时保留待决并提示、放大后恢复菜单。文件档写入进程级系统临时目录（`aaa-paste-*`），正常退出清理，`/new` 与 `/session` 切换不删。输入历史、`Ctrl-C` 清空召回与 `Ctrl-G` 都使用展开后的纯文本，重启不出现失效标签；`Alt+Enter` 排队、运行中插话与 `/fork` 均使用已展开消息。设计见 [paste-design.md](paste-design.md)。
 - **工作模式调度**：设计见 [工作模式](../../../docs/work-mode-design.md)，规格见 [实施规格](../../../docs/plans/work-mode-spec.md)。真实输入依次经过 `on_user_message`、`before_turn`，自动轮跳过用户消息钩子；轮末独立执行 `after_turn`。`require_contract` 在首轮调用模型前挂起，`/work` 展示具体草案，显式批准只绑定当前会话、模式定义与该份草案。`resume` 不替代批准。面板与命令都由同一控制器发起续跑；切走撤销授权，切回不自启。`goal` 按验收项引用工具结果，过期项须用新证据复验。累计耗时取实际工作和判定的单调时钟增量，扣除工具审批等待，轮间等待不补钟；持久化为 `elapsed_ms`，角标、面板、报告共用。
 - **工作模式与 `$` 显式技能调用**：内置 `default`、`plan`、`goal`，声明式 `~/.aaa/agent/agents/<标识>/modes/<id>.md` 与项目级 `.aaa/modes/<id>.md`（纳入 `/trust` 一次合并信任）与 `ExtensionContext.register_work_mode` 汇聚同一注册表；`/<id>` 切入/直发、`/default` 回默认、`Shift+Tab` 按 `modes.order` 循环，运行中拒绝切换。切换重建执行体同步 `<work_mode>` 提示词，不改会话 id。`plan` 在轮末解析 `<proposed_plan>` 渲染计划卡片并挂四选一审查面板（默认高亮「执行当前会话」，优先于排队消息，面板关闭即清除，不自动写用户仓库）；`$` 前缀仅扫描用户原始输入并展开已发现技能正文且支持补全（`/skills` 保持清单命令不变）。
 - **目标模式（`/goal`）**：`goal` 内置工作模式。`/goal <初始目标>` 进入只读澄清阶段，模型产出五项 `<goal_contract>` 契约草案，经 `/goal` 面板“批准并开始 / 继续修改 / 取消”显式批准后才开始无人值守；目标状态存于工作模式状态表（旧 `aaa_session_goal` 已弃用并删除），切换模式/会话/重启恢复为暂停且不自动续跑。每轮结束后由独立模型类型 `judge`（不带工具）基于契约、滚动证据和逐项验收状态给出 `met / continue / needs_user / blocked`；`needs_user` 用户回复后由 `judge` 判断阻塞是否解除。护栏：无 token 硬停，轮次默认 250 且上限暂停后显式继续清零当前额度、保留累计轮次，连续 8 轮无工具调用暂停，瞬时失败退避重试与 Agno 原生续接，验收项支持待验证/已验证/需复验并在变更后要求复验。`/work` 与 `/goal` 共用暂停/继续/停止/解除控制，结束后输出验收报告或阶段报告。
@@ -82,7 +83,7 @@
 | Esc | 关闭补全 | 详情抽屉展开时先收起抽屉，否则拒绝 | 收起详情抽屉；运行中立即打断，温和插话挂起时升级为立即打断 |
 | Ctrl-C | 清草稿并允许 Up 取回 | 草稿非空先清空，否则拒绝 | 首次清草稿并允许 Up 取回；窗口期内再次按下退出 |
 | Shift+Enter | 插入换行，绝不发送 | 插入换行 | 插入换行 |
-| 多行粘贴 | 一次进入草稿，内容中的回车不执行 | — | 同左 |
+| 整包粘贴 | 长文本关补全后弹粘贴菜单；审批/计划/详情占用时不弹并提示 | 审批待决或详情抽屉展开时取消本次粘贴并提示 | 长文本弹菜单或按静默默认处理；短文本原样插入；内容中的回车不执行 |
 | Ctrl-D | — | — | 仅空闲空草稿退出 |
 | Ctrl-G | — | — | 用 `$VISUAL`/`$EDITOR` 编辑草稿，失败保留原稿 |
 | Alt+Up | — | — | 从当前会话的暂停队列取回最近一条；草稿非空时不覆盖 |
@@ -214,6 +215,9 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 | `ui.exit_confirm_window` | 0.5 秒 | 立即 |
 | `ui.tool_detail_lines` | 10（3–40） | 立即 |
 | `ui.completion_rows` | 10（3–20） | 立即 |
+| `ui.paste_mode` | `ask`（另有 `silent`） | 立即 |
+| `ui.paste_default` | `fold`（另有 `raw`、`file`） | 立即 |
+| `ui.paste_trigger_lines` / `ui.paste_trigger_chars` | 10（2–200）/ 1000（100–100000） | 立即 |
 | `ui.banner_enabled` / `ui.banner_animate` | true / true | 下次启动 |
 | `ui.banner_duration` | 2.0 秒 | 下次启动 |
 | `ui.banner_animation` | `default` | 下次启动 |
