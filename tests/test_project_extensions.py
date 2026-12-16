@@ -159,7 +159,7 @@ class UserSkillPathsTest(unittest.TestCase):
         self.assertEqual(dirs, ())
         discovery = plugins.discover_extensions(None, skills_user_dirs=dirs)
         self.assertNotIn("custom-one", discovery.skill_sources)
-        self.assertEqual(discovery.skill_sources.get("grill-me"), "builtin")
+        self.assertEqual(discovery.skill_sources.get("grilling"), "builtin")
 
     def test_multiple_user_dirs_first_wins_and_overrides_builtin(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

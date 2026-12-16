@@ -632,22 +632,22 @@ class SkillMentionTest(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(contextlib.chdir(self.tmp))
         self.bundle = _SkillBundle({
-            "grill-me": SimpleNamespace(instructions="逐轮追问澄清"),
+            "grilling": SimpleNamespace(instructions="逐轮追问澄清"),
             "code-review": SimpleNamespace(instructions="双轴审查"),
         })
 
     def test_single_mention_appends_block(self) -> None:
-        text, images, notices = expand_user_message("$grill-me 帮我澄清这个需求", self.bundle)
-        self.assertIn("$grill-me 帮我澄清这个需求", text)  # 原文保留不删除
-        self.assertIn('<skill name="grill-me">', text)
+        text, images, notices = expand_user_message("$grilling 帮我澄清这个需求", self.bundle)
+        self.assertIn("$grilling 帮我澄清这个需求", text)  # 原文保留不删除
+        self.assertIn('<skill name="grilling">', text)
         self.assertIn("逐轮追问澄清", text)
         self.assertIsNone(images)
         self.assertEqual(notices, [])
 
     def test_multiple_mentions_dedupe_preserving_order(self) -> None:
-        text, _, _ = expand_user_message("$code-review 然后 $grill-me 再 $code-review", self.bundle)
+        text, _, _ = expand_user_message("$code-review 然后 $grilling 再 $code-review", self.bundle)
         self.assertEqual(text.count("<skill "), 2)
-        self.assertLess(text.index('name="code-review"'), text.index('name="grill-me"'))
+        self.assertLess(text.index('name="code-review"'), text.index('name="grilling"'))
 
     def test_unknown_tokens_silently_kept(self) -> None:
         raw = "路径是 $HOME，金额 $100，还有 $no-such_skill"
@@ -662,17 +662,17 @@ class SkillMentionTest(unittest.TestCase):
 
     def test_skill_blocks_landed_after_file_blocks(self) -> None:
         _write(self.tmp / "notes.md", "正文")
-        text, _, _ = expand_user_message("看 @notes.md 并 $grill-me", self.bundle)
-        self.assertLess(text.index("</file>"), text.index('<skill name="grill-me">'))
+        text, _, _ = expand_user_message("看 @notes.md 并 $grilling", self.bundle)
+        self.assertLess(text.index("</file>"), text.index('<skill name="grilling">'))
 
     def test_no_bundle_keeps_raw(self) -> None:
-        raw = "$grill-me"
+        raw = "$grilling"
         text, _, _ = expand_user_message(raw, None)
         self.assertEqual(text, raw)
 
     def test_collect_direct(self) -> None:
-        blocks = collect_skill_blocks("$grill-me 和 $grill-me", self.bundle)
-        self.assertEqual(blocks, ['<skill name="grill-me">\n逐轮追问澄清\n</skill>'])
+        blocks = collect_skill_blocks("$grilling 和 $grilling", self.bundle)
+        self.assertEqual(blocks, ['<skill name="grilling">\n逐轮追问澄清\n</skill>'])
 
 
 class CompleterSkillTest(unittest.TestCase):
@@ -686,18 +686,18 @@ class CompleterSkillTest(unittest.TestCase):
 
     def test_dollar_completion_lists_skills(self) -> None:
         bundle = _SkillBundle({
-            "grill-me": SimpleNamespace(name="grill-me", description="逐轮追问\n第二行"),
+            "grilling": SimpleNamespace(name="grilling", description="逐轮追问\n第二行"),
             "code-review": SimpleNamespace(name="code-review", description="双轴审查"),
         })
         completer = self._completer(bundle)
         values = self._completions(completer, "$gr")
-        self.assertEqual(values, ["grill-me"])
+        self.assertEqual(values, ["grilling"])
         values = self._completions(completer, "$")
-        self.assertEqual(sorted(values), ["code-review", "grill-me"])
+        self.assertEqual(sorted(values), ["code-review", "grilling"])
 
     def test_dollar_mid_word_not_completed(self) -> None:
         completer = self._completer(_SkillBundle({
-            "grill-me": SimpleNamespace(name="grill-me", description="d")}))
+            "grilling": SimpleNamespace(name="grilling", description="d")}))
         self.assertEqual(self._completions(completer, "成本$5x"), [])
 
     def test_mode_commands_offered_through_extra_commands(self) -> None:

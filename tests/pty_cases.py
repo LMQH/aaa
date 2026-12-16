@@ -544,7 +544,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
 
 
 def collaboration_case(record) -> None:
-    """P2.15：工作模式——Shift+Tab/`/plan` 切换、plan 闭环四选一、`$grill-me` 显式调用。
+    """P2.15：工作模式——Shift+Tab/`/plan` 切换、plan 闭环四选一、`$grilling` 显式调用。
 
     核验：切换不改权限档、普通文本自然收尾、`<proposed_plan>` 触发四选一面板、
     「继续规划 / 执行当前会话 / 清空上下文并执行 / 退出不执行」各分支、`$` 补全与展开。
@@ -583,7 +583,7 @@ class Model(FakeModel):
     def _reply(self, kwargs):
         msg = [m.content for m in kwargs["messages"] if m.role == "user"][-1]
         self.count += 1
-        if '<skill name="grill-me">' in msg:
+        if '<skill name="grilling">' in msg:
             return text("skill-ok")
         if "请按上述计划开始实施" in msg:
             return text("exec-current")
@@ -719,17 +719,17 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
         if not wait_idle(20):
             record(name, "FAIL", f"退出后未回到空闲；尾部：{repl.buffer[-600:]!r}")
             return
-        # `$grill-me`：先看补全菜单（描述片段连续可匹配），收起菜单后整句发送验证展开。
+        # `$grilling`：先看补全菜单（描述片段连续可匹配），收起菜单后整句发送验证展开。
         repl.buffer = ""
         repl.send("$gr")
         if not repl.wait_for("面向模糊需求", 5):
-            record(name, "FAIL", f"$ 补全未列出 grill-me；尾部：{repl.buffer[-600:]!r}")
+            record(name, "FAIL", f"$ 补全未列出 grilling；尾部：{repl.buffer[-600:]!r}")
             return
         repl.send("\x1b")
         time.sleep(0.3)
         repl.send("ill-me 这是什么\r")
         if not repl.wait_for("skill-ok", 15):
-            record(name, "FAIL", f"$grill-me 正文未展开；尾部：{repl.buffer[-800:]!r}")
+            record(name, "FAIL", f"$grilling 正文未展开；尾部：{repl.buffer[-800:]!r}")
             return
         record(name, "PASS", "Shift+Tab//plan 切换与角标；plan 普通收尾；四选一四条路径；$ 补全与展开")
     finally:

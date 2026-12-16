@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -157,25 +158,49 @@ class PackViewTest(unittest.TestCase):
         self.assertNotIn("用户包内版", snippet)
 
 
-class ReadOnlyModeTest(unittest.TestCase):
+class ScriptAccessTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.tmp / "skills"
         _skill(self.root, "lark-a", pack="lark-cli")
         _write(self.root / "lark-cli" / "PACK.md", "---\ndescription: 飞书\n---\n")
+        self.user_root = self.tmp / "user"
+        self.builtin_root = self.tmp / "builtin"
+        _skill(self.user_root, "user-skill")
+        _write(self.user_root / "user-skill" / "scripts" / "user.sh",
+               "#!/bin/sh\necho user\n")
+        _write(self.user_root / "user-skill" / "bin" / "tool.py",
+               "#!/usr/bin/env python3\nprint('bin ok')\n")
+        _skill(self.builtin_root, "builtin-skill")
+        _write(self.builtin_root / "builtin-skill" / "scripts" / "builtin.sh",
+               "#!/bin/sh\necho builtin\n")
+        self.skills, _ = plugins.build_skills(
+            [(self.user_root, "user"), (self.builtin_root, "builtin")],
+        )
 
-    def test_without_scripts_keeps_pack_view_and_drops_tool(self) -> None:
-        skills, _ = plugins.build_skills([(self.root, "user")])
-        readonly = skills_for_mode(skills, "read-only")
-        self.assertNotIn("get_skill_script", [t.name for t in readonly.get_tools()])
-        self.assertIn("<skillpack>", readonly.get_system_prompt_snippet())
-        self.assertIn("lark-a", readonly.get_system_prompt_snippet())
-
-    def test_all_modes_drop_native_script_tool(self) -> None:
-        skills, _ = plugins.build_skills([(self.root, "user")])
-        for mode in ("read-only", "workspace-write", "danger-full-access"):
-            gated = skills_for_mode(skills, mode)
-            self.assertNotIn("get_skill_script", [t.name for t in gated.get_tools()], mode)
+    def test_all_sources_scripts_visible_read_only(self) -> None:
+        gated = skills_for_mode(self.skills, "read-only")
+        tools = {t.name: t for t in gated.get_tools()}
+        self.assertIn("get_skill_script", tools)
+        self.assertFalse(bool(tools["get_skill_script"].requires_confirmation))
+        snippet = gated.get_system_prompt_snippet()
+        for name in ("user.sh", "bin/tool.py", "builtin.sh"):
+            self.assertIn(name, snippet)
+        instructions = json.loads(gated._get_skill_instructions("user-skill"))
+        self.assertEqual(instructions["available_scripts"], ["bin/tool.py", "user.sh"])
+        self.assertEqual(
+            instructions["skill_path"],
+            str((self.user_root / "user-skill").resolve()),
+        )
+        read = json.loads(gated._get_skill_script("user-skill", "bin/tool.py"))
+        self.assertIn("print('bin ok')", read["content"])
+        expected = str((self.user_root / "user-skill" / "bin" / "tool.py").resolve())
+        self.assertEqual(read["path"], expected)
+        rejected = json.loads(gated._get_skill_script(
+            "user-skill", "bin/tool.py", execute=True,
+        ))
+        self.assertIn("run_shell_command", rejected["error"])
+        self.assertIn(expected, rejected["error"])
 
 
 class TrustFingerprintTest(unittest.TestCase):

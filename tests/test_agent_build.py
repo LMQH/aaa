@@ -148,20 +148,20 @@ class BuildAgentTest(unittest.TestCase):
         tool_names_in_request = {item["function"]["name"] for item in requests[0]["tools"]}
         self.assertIn("get_skill_instructions", tool_names_in_request)
         self.assertIn("get_skill_reference", tool_names_in_request)
-        # read-only 不开放脚本执行（owner 2026-11-24 决定），索引也不宣传脚本。
-        self.assertNotIn("get_skill_script", tool_names_in_request)
-        self.assertNotIn("get_skill_script", system)
+        # 所有技能脚本可见（owner 2026-12-16），索引宣传脚本工具。
+        self.assertIn("get_skill_script", tool_names_in_request)
+        self.assertIn("get_skill_script", system)
         results = [message.content for message in requests[-1]["messages"] if message.role == "tool"]
         self.assertIn("animations.md", results[0])
         self.assertIn("ANIMATION = frames", results[1])
 
-    def test_skill_script_tool_disabled_in_all_modes(self) -> None:
+    def test_skill_script_tool_enabled_in_all_modes(self) -> None:
         skills, _sources = build_skills([(BUILTIN_SKILLS_DIR, "builtin")])
         for mode in ("read-only", "workspace-write", "danger-full-access"):
             agent = self._build(skills=skills, script=[text("好")], mode=mode)
             agent.run("你好")
             tools = {item["function"]["name"] for item in agent.model.invocations[0]["tools"]}
-            self.assertNotIn("get_skill_script", tools, mode)
+            self.assertIn("get_skill_script", tools, mode)
             self.assertIn("get_skill_instructions", tools, mode)
             self.assertIn("get_skill_reference", tools, mode)
 

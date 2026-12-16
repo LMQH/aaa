@@ -44,11 +44,11 @@ description: 发布前检查版本、锁文件与变更记录。用户说“发�
 
 ## 模型怎么用它
 
-- 系统提示词由 Agno 注入 `<skills_system>` 索引：技能名、描述与 `references/`、`scripts/` 清单；正文不预载。
-- 模型按需调用 `get_skill_instructions(skill_name)` 读取正文；调用 `get_skill_reference(skill_name, reference_path)` 读取 `references/` 下的文档；调用 `get_skill_script(skill_name, script_path, execute=...)` 读取或执行 `scripts/` 下的脚本。
-- 脚本执行是模型可用的能力（owner 已接受该信任面）：`execute=true` 由 Agno 直接以技能目录为工作目录运行脚本。不要在技能里放不希望被独立执行的代码。
-- 引用与脚本各自限定在技能目录的 `references/`、`scripts/` 子目录内；发现期列入的文件才可读取，引用/脚本路径解析到子目录外（含符号链接逃逸）会被 Agno 的路径安全检查拒绝。`SKILL.md` 本身若是指向目录外的符号链接，Agno 会照常读取链接目标内容，不做拦截。
-- 三个工具所有权限模式可用。包内 `create-extension` 的引用随 wheel 提供（源码布局是指向 `docs/extending/` 的 `references` 符号链接），使用时不需要检出 aaa 源码。
+- 系统提示词由 Agno 注入 `<skills_system>` 索引：技能名、描述与 `references/`、`scripts/`（另含 `bin/`）清单；正文不预载。
+- 模型按需调用 `get_skill_instructions(skill_name)` 读取正文（返回含技能目录绝对路径 `skill_path`）；调用 `get_skill_reference(skill_name, reference_path)` 读取 `references/` 下的文档；调用 `get_skill_script(skill_name, script_path)` 读取 `scripts/` 或 `bin/` 下的脚本正文（只读，返回脚本绝对路径）。
+- 脚本执行没有独立通道，统一用 `run_shell_command` 运行脚本绝对路径（如 `["node", "<skill_path>/bin/archify.mjs", …]`），从而共用同一套沙箱、审批、提权、超时与输出限制；`get_skill_script(execute=true)` 直接拒绝并提示改用命令工具。
+- 引用与脚本各自限定在技能目录的 `references/`、`scripts/` 与 `bin/` 子目录内；发现期列入的文件才可读取，路径解析到技能目录外（含符号链接逃逸）会被安全检查拒绝。`SKILL.md` 本身若是指向目录外的符号链接，Agno 会照常读取链接目标内容，不做拦截。
+- `get_skill_instructions`、`get_skill_reference` 与 `get_skill_script`（只读）所有技能在所有权限模式可用；脚本执行走 `run_shell_command`，按权限轴与交互偏好轴判定。包内 `create-extension` 的引用随 wheel 提供（源码布局是指向 `docs/extending/` 的 `references` 符号链接），使用时不需要检出 aaa 源码。
 
 ## 查看
 

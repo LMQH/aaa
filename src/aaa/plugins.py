@@ -11,7 +11,8 @@
   `.disabled` 标记文件时停用。
 - 技能：装配 `agno.skills.Skills`（loader 顺序 = 优先级倒序，后者覆盖）。
   发现、披露与读取（`get_skill_instructions`/`get_skill_reference`/
-  `get_skill_script`）全部由 Agno 原生承担，aaa 只提供目录与来源标签。
+  `get_skill_script`）由 Agno 原生承担；aaa 在装配点把脚本清单扩展到 `bin/`，
+  `get_skill_script` 只读，脚本执行统一走受沙箱与审批约束的 `run_shell_command`。
   技能包：根下的分组目录就是包（平铺是无包），`PACK.md` 给描述，`.disabled`
   整包停用；索引里包渲染成「名字 + 描述 + 成员名单」（names-only，描述省、
   名字不省），包不改技能身份，也不参与仓库信任门控。
@@ -24,6 +25,7 @@ MCP 桥接：agno 的 MCPTools 只支持异步上下文，而 aaa 的 agent 是�
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -38,6 +40,7 @@ from xml.sax.saxutils import escape as _xml_escape
 
 from agno.skills import Skills
 from agno.skills.loaders.local import LocalSkills
+from agno.skills.utils import read_file_safe
 from agno.tools.function import Function
 
 from .boundary.policy import set_tool_meta
@@ -383,37 +386,6 @@ def _frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     return meta, body.strip()
 
 
-class GatedSkills(Skills):
-    """按权限模式裁剪的技能束：不允许脚本时移除执行工具与索引里的脚本宣传。
-
-    仅在装配点使用（runtime 按 mode 选择变体），不改 Agno 的执行路径。
-    """
-
-    def __init__(self, loaders, *, allow_scripts: bool):
-        super().__init__(loaders)
-        self._allow_scripts = allow_scripts
-
-    def get_tools(self) -> List[Function]:
-        tools = super().get_tools()
-        if self._allow_scripts:
-            return tools
-        return [tool for tool in tools if getattr(tool, "name", "") != "get_skill_script"]
-
-    def get_system_prompt_snippet(self) -> str:
-        snippet = super().get_system_prompt_snippet()
-        if self._allow_scripts:
-            return snippet
-        lines = []
-        for line in snippet.splitlines():
-            stripped = line.strip()
-            if "get_skill_script" in stripped:
-                continue
-            if stripped.startswith("<scripts>") and stripped != "<scripts>none</scripts>":
-                line = line.replace(stripped, "<scripts>none</scripts>")
-            lines.append(line)
-        return "\n".join(lines)
-
-
 # ---------------------------------------------------------------- 技能包
 
 
@@ -482,28 +454,123 @@ def _pack_description(pack_dir: Path) -> str:
     return str(meta.get("description") or "").strip()
 
 
-class PackSkills(GatedSkills):
+class PackSkills(Skills):
     """带技能包视图的技能束：索引里每个包渲染成「名字 + 描述 + 成员名单」。
 
     names-only：包内技能的描述不进索引，但名字全部保留——
     模型不会主动二次发现索引里消失的东西，名字可见即可直接
-    `get_skill_instructions(成员名)`。仅在装配点使用，不改 Agno 执行路径。
+    `get_skill_instructions(成员名)`。技能脚本只读展示与读取；
+    执行统一走 `run_shell_command`（不提供独立执行通道）。
+    仅在装配点使用，不改 Agno 的执行路径。
     """
 
     def __init__(self, loaders, *, member_pack: Dict[str, str],
-                 packs: Sequence[SkillPack], allow_scripts: bool = True):
-        super().__init__(loaders, allow_scripts=allow_scripts)
+                 packs: Sequence[SkillPack]):
+        super().__init__(loaders)
         self._member_pack = member_pack
         self._packs = list(packs)
+        self._extend_bin_scripts()
 
-    def without_scripts(self) -> "PackSkills":
-        """read-only 变体：共享已装配的技能，只收起脚本工具与宣传。"""
-        clone = PackSkills(
-            self.loaders, member_pack=self._member_pack, packs=self._packs,
-            allow_scripts=False,
-        )
-        clone._skills = dict(self._skills)
-        return clone
+    def _extend_bin_scripts(self) -> None:
+        """脚本清单不止 scripts/：bin/ 下的文件同样递归列入（路径相对技能根）。"""
+        for skill in self._skills.values():
+            base = Path(skill.source_path).resolve()
+            bin_dir = base / "bin"
+            if not bin_dir.is_dir():
+                continue
+            existing = list(skill.scripts or [])
+            for path in sorted(bin_dir.rglob("*")):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(base)
+                if any(part.startswith(".") for part in rel.parts):
+                    continue
+                entry = rel.as_posix()
+                if entry not in existing:
+                    existing.append(entry)
+            skill.scripts = sorted(existing)
+
+    def get_tools(self) -> List[Function]:
+        tools = super().get_tools()
+        for fn in tools:
+            if getattr(fn, "name", "") == "get_skill_script":
+                fn.description = (
+                    "Read a script from a skill (read only). "
+                    "To execute a script, use run_shell_command with its absolute path."
+                )
+        return tools
+
+    def _get_skill_instructions(self, skill_name: str) -> str:
+        result = super()._get_skill_instructions(skill_name)
+        try:
+            data = json.loads(result)
+        except (TypeError, ValueError):
+            return result
+        skill = self.get_skill(skill_name)
+        if skill is not None and isinstance(data, dict) and "skill_path" not in data:
+            data["skill_path"] = str(Path(skill.source_path).resolve())
+            return json.dumps(data, ensure_ascii=False)
+        return result
+
+    def _resolve_skill_script(self, skill, script_path: str) -> Optional[Path]:
+        base = Path(skill.source_path).resolve()
+        for candidate in (base / "scripts" / script_path, base / script_path):
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved.is_file() and resolved.is_relative_to(base):
+                return resolved
+        return None
+
+    def _get_skill_script(self, skill_name: str, script_path: Optional[str] = None,
+                          execute: bool = False, **_: Any) -> str:
+        skill = self.get_skill(skill_name)
+        if skill is None:
+            return json.dumps({
+                "error": f"Skill '{skill_name}' not found",
+                "available_skills": ", ".join(self.get_skill_names()),
+            })
+        if not script_path:
+            return json.dumps({
+                "error": f"A script_path is required to read a script from skill '{skill_name}'",
+                "skill_name": skill_name,
+                "available_scripts": skill.scripts,
+            })
+        if script_path not in (skill.scripts or []):
+            return json.dumps({
+                "error": f"Script '{script_path}' not found in skill '{skill_name}'",
+                "available_scripts": skill.scripts,
+            })
+        script_file = self._resolve_skill_script(skill, script_path)
+        if script_file is None:
+            return json.dumps({
+                "error": f"Invalid script path: '{script_path}'",
+                "skill_name": skill_name,
+            })
+        if execute:
+            return json.dumps({
+                "error": (
+                    "get_skill_script 只读，不执行脚本；请用 run_shell_command "
+                    f"运行 {script_file}"
+                ),
+                "skill_name": skill_name,
+                "script_path": script_path,
+                "path": str(script_file),
+            }, ensure_ascii=False)
+        try:
+            return json.dumps({
+                "skill_name": skill_name,
+                "script_path": script_path,
+                "path": str(script_file),
+                "content": read_file_safe(script_file),
+            })
+        except Exception as exc:
+            return json.dumps({
+                "error": f"Error reading script file: {exc}",
+                "skill_name": skill_name,
+                "script_path": script_path,
+            })
 
     def get_system_prompt_snippet(self) -> str:
         snippet = super().get_system_prompt_snippet()

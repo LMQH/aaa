@@ -19,7 +19,7 @@
 - **严格正交的协作模式层**：内置 `default` 与 `plan`，通过声明式 Markdown（`~/.aaa/modes/<id>.md`、`.aaa/modes/<id>.md`）与编程式接口（`ExtensionContext.register_collaboration_mode`）开放第三方扩展；进入/切换协作模式不改动 `SandboxPolicy`、`ApprovalPolicy` 与工具面，只通过系统提示词块 `<collaboration_mode>` 引导行为。
 - **极简直达交互与 `Shift+Tab` 循环**：不增设统一管理命令，各非 `default` 模式直接注册为顶层 `/<id>`（支持无参 toggle、带正文切入直发与跨模式直切），`/default` 回默认；`Shift+Tab` 改绑为按 `order` 字段循环全部已注册协作模式（沙箱权限档保持走 `/mode`）；纯内存运行态，交互启动恒为 `default`。
 - **对话式 `plan` 闭环**：无回合结算守卫、不新增问卷工具、不自动往用户仓库写计划文件；回合末一次性解析 `<proposed_plan>` 块，渲染独立计划卡片并弹出四选一审查面板（默认高亮「执行当前会话」），支持保留上下文执行、新会话自包含执行、继续规划与退出不执行。
-- **内置工程技能与 `$<name>` 展开**：新增 `grill-me`、`code-review`、`diagnosing-bugs` 三个内置技能（`plan` 提示词软引导 `grill-me`），同步更新 `create-extension` 与 `create_plugin(kind="mode")`；通过与 `@文件` 共用的发送前展开管线实现 `$<name>` 显式正文注入（交互与非交互通用，保留 `/skills` 仅作技能清单管理）。
+- **内置工程技能与 `$<name>` 展开**：新增 `grilling`、`code-review`、`diagnosing-bugs` 三个内置技能（`plan` 提示词软引导 `grilling`），同步更新 `create-extension` 与 `create_plugin(kind="mode")`；通过与 `@文件` 共用的发送前展开管线实现 `$<name>` 显式正文注入（交互与非交互通用，保留 `/skills` 仅作技能清单管理）。
 
 ## User Stories
 
@@ -43,14 +43,14 @@
 ### 内置 `plan` 模式闭环
 
 12. 作为处于 `plan` 模式的开发者，我希望和模型自由进行多轮普通文本问答、调研代码与讨论取舍，模型可以自然用文本结束回合而不会被强行打回重试。
-13. 作为处于 `plan` 模式的开发者，我希望在需求模糊时模型能自主按 `grill-me` 的决策树逐轮追问澄清，收敛后再以 `<proposed_plan>…</proposed_plan>` 输出完整计划，且绝不擅自往我的代码仓库里建计划文件。
+13. 作为处于 `plan` 模式的开发者，我希望在需求模糊时模型能自主按 `grilling` 的决策树逐轮追问澄清，收敛后再以 `<proposed_plan>…</proposed_plan>` 输出完整计划，且绝不擅自往我的代码仓库里建计划文件。
 14. 作为收到完整 `<proposed_plan>` 的开发者，我希望终端将计划渲染为清晰的独立卡片，并弹出默认高亮第 1 项的四选一审查面板（优先于待发的 `Alt+Enter` 排队消息，避免排队消息冲掉确认）：回车即可退出 `plan` 在当前会话直接执行（不重复贴计划浪费 token），或选第 2 项开新会话仅带计划正文干净执行，或选第 3 项（/按 `Esc`/直接键入新消息）继续修改计划，或选第 4 项退出 `plan` 但不执行；面板关闭后该次待确认计划立即失效。
 15. 作为处于 `plan` 模式的开发者，如果模型输出了未闭合标签（含前面已出现完整块、后面又开始未闭合草稿的情况）、空块、或在工具参数里提到了同名标签，我希望程序平稳忽略（未闭合给一行轻微提示）而不误弹审查面板；同一回复含多个完整块且尾部无未闭合草稿时只采用最后一个。
 
 ### 内置工程技能与 `$<name>` 显式调用
 
-16. 作为开发者，我希望开箱即用 `grill-me`（需求与方案决策树澄清）、`code-review`（结构化代码审查）、`diagnosing-bugs`（复现→根因→验证排障闭环）三个内置工程技能，并可在用户级 `~/.agents/skills/` 用同名技能按需覆盖。
-17. 作为终端用户，我希望在交互消息或非交互 `-p` 消息中写 `$grill-me` 或同时写 `$grill-me $code-review`，发送前自动把命中技能的 `SKILL.md` 正文附在当轮消息尾部（仅扫描我的原始输入，绝不误触发 `@文件` 附件正文里的 `$xxx`），确保模型本轮即按技能执行且省去一次读取往返，不修改系统提示词也不在后续轮次重复注入。
+16. 作为开发者，我希望开箱即用 `grilling`（需求与方案决策树澄清）、`code-review`（结构化代码审查）、`diagnosing-bugs`（复现→根因→验证排障闭环）三个内置工程技能，并可在用户级 `~/.agents/skills/` 用同名技能按需覆盖。
+17. 作为终端用户，我希望在交互消息或非交互 `-p` 消息中写 `$grilling` 或同时写 `$grilling $code-review`，发送前自动把命中技能的 `SKILL.md` 正文附在当轮消息尾部（仅扫描我的原始输入，绝不误触发 `@文件` 附件正文里的 `$xxx`），确保模型本轮即按技能执行且省去一次读取往返，不修改系统提示词也不在后续轮次重复注入。
 18. 作为终端用户，我希望在消息里写 `$HOME`、`$PATH` 或 `$100` 等非技能名称时完全按原文保留、不报错不告警，输入 `$` 时弹出已发现技能补全菜单，且既有 `/skills` 命令保持查看技能清单语义不变。
 
 ## Implementation Decisions
@@ -114,10 +114,10 @@
 - **内置 `plan` 提示词（`runtime/prompts/plan-mode.md`）**：
   - 明确规划期只做非变更探索与方案设计（读文件、检索、只读命令分析，不改代码、不提交变更）；
   - 说明普通文本可直接结束回合用于讨论、分析与提问；
-  - 软引导：面对需求模糊、边界不清或关键架构分叉时，可按内置 `grill-me` 技能的设计树方式逐轮追问澄清，收敛后再给方案；
+  - 软引导：面对需求模糊、边界不清或关键架构分叉时，可按内置 `grilling` 技能的设计树方式逐轮追问澄清，收敛后再给方案；
   - 规定最终方案用 `<proposed_plan>` 与 `</proposed_plan>` 包裹完整、自包含的 Markdown 计划（含目标、关键变更与验证依据），不在工具参数中输出该标签，也不要求模型自己写计划文件到仓库。
 - **三个新内置技能（`src/aaa/builtin_skills/`）**：
-  - `grill-me/SKILL.md`：设计树式多轮追问澄清，按前沿分轮发问、每题附推荐答案，查事实自行调 `read_file`/`grep`/`find`/`run_shell_command`，纯对话运作不依赖专用问卷工具；
+  - `grilling/SKILL.md`：设计树式多轮追问澄清，按前沿分轮发问、每题附推荐答案，查事实自行调 `read_file`/`grep`/`find`/`run_shell_command`，纯对话运作不依赖专用问卷工具；
   - `code-review/SKILL.md`：规范与需求双轴代码审阅流程，结合只读检查与可选 `delegate_task` 并行复核，输出带文件路径与行号证据的分级问题清单，不擅自改代码；
   - `diagnosing-bugs/SKILL.md`：先复现与采集证据 → 提出可证伪假设 → 最小化定位根因 → 修复并跑最小充分回归验证，禁止未经验证的盲改；
   - 更新 `create-extension/SKILL.md` 及 `references/`，补充自定义协作模式（`collaboration-modes.md`）指引。
@@ -189,11 +189,11 @@
    - **内置技能与 `$<name>` 展开**：三个新内置技能可被 `plugins.build_skills` 发现且允许用户级覆盖；`$<name>` 仅扫描用户原始输入（`@文件` 附件正文中含 `$code-review` 绝不误触发）、单/多技能展开与去重、未命中 `$HOME`/`$100` 静默保留、交互与非交互（`-p`/`--mode json`）一致生效、`$` 补全候选正确、`/skills` 行为不变。
 
 2. **真实终端 PTY 接缝（复用 `tests/pty_cases.py`）**
-   - 新增一条聚焦主路径的 PTY 用例：`/plan` 与 `Shift+Tab` 切换（核验状态栏角标与权限档不变）→ 假模型普通文本收尾（无结算守卫）→ 假模型输出 `<proposed_plan>` 触发四选一面板 → 覆盖「继续规划」「执行当前会话」「清空上下文并执行」「退出不执行」关键路径 → `$grill-me` 补全与展开。
+   - 新增一条聚焦主路径的 PTY 用例：`/plan` 与 `Shift+Tab` 切换（核验状态栏角标与权限档不变）→ 假模型普通文本收尾（无结算守卫）→ 假模型输出 `<proposed_plan>` 触发四选一面板 → 覆盖「继续规划」「执行当前会话」「清空上下文并执行」「退出不执行」关键路径 → `$grilling` 补全与展开。
 
 ## Out of Scope
 
-- **结构化多选问卷工具（如 `request_user_input`）**：首版通过普通对话与 `grill-me` 技能澄清，不在本规格新增交互问卷工具。
+- **结构化多选问卷工具（如 `request_user_input`）**：首版通过普通对话与 `grilling` 技能澄清，不在本规格新增交互问卷工具。
 - **自动向用户仓库写入/清理计划文件**：不做 `docs/plans/<slug>-plan.md` 自动落盘与 `/plan done` 删除流程。
 - **统一管理命令 `/collab`、启动参数 `--plan`/`--collab` 与 `config.toml` 默认协作模式键**：交互启动恒为 `default`，不做冗余入口。
 - **新增 `/skill` 显式调用命令**：显式调用统一只用 `$<name>`，`/skills` 保持清单管理不变。
@@ -226,7 +226,7 @@
 
 ### P4 内置工程技能与 `$<name>` 显式调用
 
-- 新增 `src/aaa/builtin_skills/{grill-me,code-review,diagnosing-bugs}/SKILL.md`，更新 `create-extension`。
+- 新增 `src/aaa/builtin_skills/{grilling,code-review,diagnosing-bugs}/SKILL.md`，更新 `create-extension`。
 - `cli/app.py`、`cli/completer.py`（`expand_skill_mentions` 接入交互与非交互发送前管线、`$` 补全菜单）。
 - **验收**：三技能发现与用户级覆盖通过；`$<name>` 展开、多技能去重、`$HOME`/`$100` 防误伤、交互与非交互一致生效；`/skills` 契约无回归。
 

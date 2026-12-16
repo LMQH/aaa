@@ -37,7 +37,7 @@
 - **双层注册表**：内置 `default`/`plan`；声明式 `~/.aaa/modes/<id>.md`（免信任）与项目级 `.aaa/modes/`（`trust.KINDS` 新增 `modes`，与既有类别合并一次信任询问）；`ExtensionContext.register_collaboration_mode` 编程式注册，`Event.payload`/`ToolCall`/`RenderInfo` 透传 `collaboration_mode`；`create_plugin(kind="mode")` 每次确认后落盘。
 - **交互入口**：`/<id>` 无参 toggle、带正文切入直发、跨模式直切、`/default` 回默认；顶层优先级 内置命令 > 内置模式 > 自定义模式 > 命令模板；`Shift+Tab` 改绑为按 `(order, id)` 循环协作模式（`/mode` 仍切权限档）；运行/审批/停止期间拒绝切换；状态栏角标 `default` 隐藏、非 `default` 显示 `badge`。
 - **plan 闭环**：轮末一次性解析 `<proposed_plan>`（多块取最后、未闭合提示不弹面板、空块忽略、工具参数不解析），渲染计划卡片并挂四选一审查面板（默认高亮「执行当前会话」，500ms 防误触，优先于 FIFO 排队消息）；四项动作、输入打断关面板、面板关闭即清除 `active_plan_proposal`，不自动写用户仓库。
-- **内置技能与 `$` 调用**：新增 `grill-me`、`code-review`、`diagnosing-bugs` 三个内置技能并更新 `create-extension`；`$<技能名>` 经 `expand_user_message` 与 `@文件` 同层展开（只扫原始输入、去重保序、未命中静默保留），交互与非交互一致，`$` 触发技能补全；`/skills` 契约不变。
+- **内置技能与 `$` 调用**：新增 `grilling`、`code-review`、`diagnosing-bugs` 三个内置技能并更新 `create-extension`；`$<技能名>` 经 `expand_user_message` 与 `@文件` 同层展开（只扫原始输入、去重保序、未命中静默保留），交互与非交互一致，`$` 触发技能补全；`/skills` 契约不变。
 - **收尾**：实施规格 `docs/plans/collaboration-mode-spec.md` 与设计总纲留存用于审核与校对（宪法 2026-12-06 修订：spec/plan 不再强制删除）。
 
 ## 已收口主线：OS 沙箱与统一工具面（已实现，已提交 dc73c3d）
@@ -156,7 +156,7 @@
 
 1. 补齐算力模型渠道协议：渠道预置已交付官方三家（openai/anthropic/gemini）+ 国内六家（含 `zhipu-coding-plan`）+ OpenRouter，协议表改惰性加载（见「渠道预置第一批与 GLM 适配」节）；剩余国际站预置、云 IAM、分协议探测，待拆。
 2. 增强工具能力：`read_file` 已支持读图（见「模型能力字典与读图」）；其余按真实需求补，清单待定。
-3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grill-me、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
+3. 完善内置技能：`builtin_skills` 现有 create-agent、create-extension、create-team、create-workflow 四个创建向导，协作模式线已补 grilling、code-review、diagnosing-bugs 三个工程技能；其余按使用场景补齐，范围待拆。
 4. 设计对齐产品的语义：产品战略已定稿（纯工程语义），见 [`docs/product-design.md`](docs/product-design.md)（确立「三层叙事隔离」、三步演进路线与 `v0.1.0` 首发 6 条硬门禁：以「四层模型治理与思考强度」为 `v0.1.0` 末条功能线，收口后全面功能冻结，经 GitHub Release + 本机 `testPyPI` 彩排后直接发布正式 `PyPI`；`miniviking` 保留随包构建、默认关闭不纳入首版主推与必测）；可选前置 Router 技术层单列设计与进度记录 [`docs/router-design.md`](docs/router-design.md)（留待第二阶段）。待 `v0.1.0` 发版收口后，再逐条复核对齐架构与模块 `DESIGN.md`。
 5. Agent 路径架构与角色体系（owner 2026-12-16 定稿，**已实施**；实施规格见 [`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）：所有 Agent 统一放在 `~/.aaa/agent/agents/<英文标识>/`，共享角色库在 `~/.aaa/agent/roles/`，`~/.aaa/agent/agents.json` 保存注册表、编号计数与可切换的 Main Agent 指针；初始 Main Agent 为 `Amaterasu[amaterasu]`（身份角色 `default`），`main` 不再作为标识或目录名，`--agent main` 拒绝；列表显示 `Main Agent`/`Agent` 与“身份角色”；`/agents` 支持新建、改显示名、切换身份角色、设为 Main Agent、删除，当前 Main Agent 与当前运行 Agent 不可删除；角色共享库可作身份角色或同 Agent 子代理调用；技能默认只读当前 Agent 自己的 `skills/`；目录隔离仅为状态隔离，不是 OS 沙箱。安装后由新版检查数据，普通启动兜底。确认后只迁移旧根目录的 `secret.yaml`、`config.toml`（重写旧家目录路径）到 `agents/amaterasu/`，其余旧数据全部删除，成功不保留备份；非交互遇到旧布局报错退出。模型类型治理继续使用 `/model types` 与 `chat` 命名。
 6. `/team` 与 `/workflow` 命令（owner 2026-12-16 列入，后续单开讨论）：`/team` 管理智能体团队机制，可把当前 Agent 角色编排进团队；`/workflow` 将 Agent 资产、Team 资产与 Workflow 资产有机结合并联动适配。当前不展开讨论与实现。
@@ -457,7 +457,7 @@
 - 预期依据：`docs/plans/collaboration-mode-spec.md` 全部条款；`docs/collaboration-mode-design.md`。
 - 结果：
   - ruff 全过；`./tests/run.sh` 共 753 项 **OK（skip 1，Windows 平台跳过）**，其中新增 `tests/test_collaboration_modes.py` 62 项（发现与信任门控、排序、冲突隔离、`create_plugin(kind="mode")`、`/plugin` 停用后仍可管理、扩展注册与透传、提示词注入、工具面正交、AppState 生命周期与回滚、`parse_plan` 容错矩阵、`$` 展开与补全）。
-  - PTY `P2.15 协作模式与 plan 闭环` PASS：Shift+Tab 与 `/plan` 切换、`▸ PLAN` 角标、权限档不变、普通文本自然收尾、四选一面板四条路径（Esc 留在 plan、执行当前会话、清空上下文并执行、退出不执行）、`$` 补全与 `$grill-me` 展开。
+  - PTY `P2.15 协作模式与 plan 闭环` PASS：Shift+Tab 与 `/plan` 切换、`▸ PLAN` 角标、权限档不变、普通文本自然收尾、四选一面板四条路径（Esc 留在 plan、执行当前会话、清空上下文并执行、退出不执行）、`$` 补全与 `$grilling` 展开。
   - 既有 `P2.11 HITL` 与 `P2.14 视觉与运行态` PASS（空闲提示改为「⇧Tab 切换协作模式」后同步更新两处等待断言）。
 - 证据位置：`tests/test_collaboration_modes.py`、`tests/pty_cases.py`（`collaboration_case`）、`tests/e2e.py`（P2.15 注册）；受影响模块机制见各 `DESIGN.md`。
 - 独立 QA：[CollabModeQa](agent://CollabModeQa)，受验修订 HEAD `66f4eece0ca7a0d3be5cbfb732e65a4891beb153` + 工作树。首轮 Fail（阻断：`/plugin` 停用协作模式后重启即无法重新启用——管理列表只从已加载注册表取）；已修复（新增 `plugins.iter_mode_files`，`/plugin` 改为直接扫文件系统含停用项）并补两条回归，复验 Pass（用户级与始终信任项目级各一次完整往返：停用 → 重启不加载、不进补全与循环 → 重新启用 → 恢复可用）。

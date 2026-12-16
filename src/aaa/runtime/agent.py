@@ -89,15 +89,15 @@ def _extension_tools(extra_tools: Optional[List], mode: str) -> list:
 
 
 def skills_for_mode(skills: Optional[Skills], mode: str) -> Optional[Skills]:
-    """全模式统一禁用 Agno 原生绕过沙箱的技能脚本执行器；脚本改经受沙箱保护的命令工具运行。
+    """技能脚本只读展示；执行统一经受沙箱与审批约束的 `run_shell_command`。
 
     非 Skills 输入原样返回，兼容测试替身。
     """
     if not isinstance(skills, Skills):
         return skills
     if isinstance(skills, PackSkills):
-        return skills.without_scripts()
-    return PackSkills(skills.loaders, member_pack={}, packs=[], allow_scripts=False)
+        return skills
+    return PackSkills(skills.loaders, member_pack={}, packs=[])
 
 
 def extension_prompt_blocks(

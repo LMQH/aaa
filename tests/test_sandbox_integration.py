@@ -456,26 +456,6 @@ class CommandEscalationFlowTest(unittest.TestCase):
 
 
 class ExternalToolsAndSkillScriptsTest(unittest.TestCase):
-    def test_native_skill_scripts_disabled_in_all_three_modes(self):
-        from agno.skills import LocalSkills
-
-        from aaa.plugins import PackSkills
-        from aaa.runtime.agent import skills_for_mode
-
-        with tempfile.TemporaryDirectory() as tmp:
-            skill_dir = Path(tmp) / "demo"
-            (skill_dir / "scripts").mkdir(parents=True)
-            (skill_dir / "SKILL.md").write_text(
-                "---\nname: demo\ndescription: demo skill\n---\nbody\n", encoding="utf-8",
-            )
-            (skill_dir / "scripts" / "run.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
-            bundle = PackSkills([LocalSkills(tmp)], member_pack={}, packs=[], allow_scripts=True)
-            for mode in (MODE_READ, MODE_WRITE, MODE_FULL):
-                gated = skills_for_mode(bundle, mode)
-                tool_names_set = {fn.name for fn in gated.get_tools()}
-                self.assertNotIn("get_skill_script", tool_names_set, f"{mode} 不应暴露原生技能脚本工具")
-                self.assertIn("get_skill_instructions", tool_names_set)
-
     def test_mcp_and_extension_readonly_governance_in_read_only_and_workspace_write(self):
         from agno.agent import Agent
         from agno.db.sqlite import SqliteDb
