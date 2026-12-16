@@ -31,7 +31,6 @@
 ## 当前待定与后续
 
 - **共享记忆引擎服务（已实施）**：owner 2026-12-16 确认设计并授权开工；第一批已实现共享 miniviking 服务与本地 IPC/锁、新存储布局与 URI 契约、用户认知 `policy.toml`/权限/删除边界、旧数据迁移与卸载清理；第二批已实现 `/memory cognition / access / block`、用户认知冲突确认/显式提升/来源脱敏/导出导入、敏感信息前置拦截、禁记指令/词表与事件类召回时间衰减；第三批按 [`docs/memory-service-protocol-design.md`](docs/memory-service-protocol-design.md) 实现第三方服务记录、通用 HTTP/IPC 客户端、`aaa.memory_services` 插件与 `/memory service` 命令。设计总览见 [`docs/memory-engine-design.md`](docs/memory-engine-design.md)。
-- **共享记忆引擎服务（设计已确认，待实施）**：owner 2026-12-16 确认设计；共享 miniviking 引擎服务、通用外置记忆引擎协议、第三方服务化引擎与迁移/卸载设计见 [`docs/memory-engine-design.md`](docs/memory-engine-design.md)。当前仅落盘设计，尚未实现。
 - **ChatGPT Plan 技术验证（2026-12-16，暂停）**：C1 完成——本地 mock 确认 Agno `OpenAIResponses` 默认发送 `stream:true`、`store:false`、`developer` 消息、顶层函数工具及 `reasoning`/`include` 字段。真实 SIWC 登录停在 C2：token exchange 返回 `400 invalid_grant`，未保存 token、未调用 `/v1/models` 或 `/v1/responses`；当前账号没有合格 ChatGPT 订阅，等 owner 准备好后继续 C2-C7。
 - **订阅限额与 API 余额查看（2026-12-15，后续独立计划）**：单独设计查看 ChatGPT 订阅限额与各渠道 API 余额的命令；不纳入 `chatgpt-plan`，不改现有 `/usage`，当前不实施。
 - **Windows OS 沙箱（后置专项）**：macOS Seatbelt 与 Linux `bwrap` 已落地；Windows OS 沙箱（Restricted Token + 目录 ACL + MIC）列为独立后置专项，当前显式上报不可用并由外层降级为逐条审批（非交互/子代理硬拒）。
