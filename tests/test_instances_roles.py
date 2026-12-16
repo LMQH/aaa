@@ -254,6 +254,84 @@ class RolesLibraryTest(unittest.TestCase):
             self.assertIsNone(goal_roles.load("s1", db))
 
 
+class AgentsPanelTest(unittest.TestCase):
+    def _state(self):
+        return SimpleNamespace(
+            instance_id="amaterasu",
+            settings=config_settings.Settings(),
+        )
+
+    def _run(self, state, keys: str) -> None:
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        from aaa.cli import agents_view
+
+        with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
+            source.send_text(keys)
+            agents_view.run(state)
+
+    def test_panel_render_has_two_tabs_and_exact_width(self) -> None:
+        from aaa.cli import agents_view
+        from aaa.cli.ui import display_width
+
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+            panel = agents_view._Panel(self._state())
+            rows = panel.render(100, 30)
+            plain = ["".join(text for _style, text in row) for row in rows]
+            self.assertEqual(len(plain), 30)
+            for line in plain:
+                self.assertEqual(display_width(line), 100)
+            self.assertIn("Agent 实例", plain[1])
+            self.assertIn("角色库", plain[1])
+            self.assertTrue(any("Amaterasu[amaterasu]" in line for line in plain))
+            self.assertIn("↑↓ 选择", plain[-2])
+
+    def test_panel_creates_agent_inline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+            self._run(self._state(), "nbot\rBot\r\r\x1b")
+            ids = [item.id for item in instances.list_instances()]
+            self.assertEqual(ids, ["amaterasu", "bot"])
+            self.assertEqual(instances.get_instance("bot").display_name, "Bot")
+            self.assertEqual(instances.get_instance("bot").role, "default")
+
+    def test_panel_roles_tab_creates_role_with_minimal_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+            self._run(self._state(), "\x1b[Cnqa\rQA\ronly-qa\r\x1b")
+            role = role_lib.get_role("qa")
+            self.assertIsNotNone(role)
+            self.assertEqual(role.name, "QA")
+            self.assertEqual(role.instructions, "only-qa")
+            self.assertEqual(role.description, "")
+            self.assertEqual(role.model, "auto")
+            self.assertIsNone(role.tools)
+            self.assertEqual(role.skills, ())
+
+    def test_panel_edits_only_chosen_role_field_then_confirms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+            role_lib.save_role(role_lib.AgentRole(
+                id="qa", name="QA", description="验收", instructions="旧指令", model="auto",
+            ), creating=True)
+            # 右切角色页 → 下选 qa → Enter 操作 → Enter 编辑 → 下两次到角色指令 → Enter
+            # → Ctrl-U 清空 → 新指令 Enter → 上两次到保存 → Enter → 上到“是” → Enter → Esc
+            keys = "\x1b[C\x1b[B\r\r\x1b[B\x1b[B\r\x15new-role\r\x1b[A\x1b[A\r\x1b[A\r\x1b"
+            self._run(self._state(), keys)
+            role = role_lib.get_role("qa")
+            self.assertEqual(role.instructions, "new-role")
+            self.assertEqual(role.description, "验收")
+            self.assertEqual(role.model, "auto")
+
+    def test_panel_role_save_without_changes_skips_confirm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
+            role_lib.save_role(role_lib.AgentRole(id="qa", name="QA"), creating=True)
+            with patch.object(role_lib, "save_role") as save:
+                # 角色页 → 选 qa → Enter 操作 → Enter 编辑 → 上两次到保存 → Enter → Esc
+                keys = "\x1b[C\x1b[B\r\r\x1b[A\x1b[A\r\x1b"
+                self._run(self._state(), keys)
+            save.assert_not_called()
+
+
 class ModelTypesRenameTest(unittest.TestCase):
     def test_chat_replaces_main_and_legacy_config_migrates(self) -> None:
         self.assertEqual(ROLE_CHAT, "chat")
@@ -388,32 +466,13 @@ class RoleRuntimeTest(unittest.TestCase):
     def test_cli_panels_list_roles_and_instances(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
             from aaa.cli.commands import agents as agents_cmd
-            from aaa.cli.commands import roles as roles_cmd
 
             role_lib.save_role(role_lib.AgentRole(id="qa", name="QA", description="验收"), creating=True)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                roles_cmd._roles_command(None, "list")
-            self.assertIn("qa", out.getvalue())
-            self.assertIn("default", out.getvalue())
-
             state = SimpleNamespace(instance_id="amaterasu", settings=config_settings.Settings())
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                agents_cmd._agents_command(state, "list")
-            line = out.getvalue()
-            self.assertIn("Amaterasu[amaterasu]", line)
-            self.assertIn("Main Agent", line)
-            self.assertIn("身份角色：default", line)
-            self.assertIn("运行中", line)
-
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out), \
-                    patch.object(agents_cmd, "_ask", side_effect=["", "助手"]), \
-                    patch.object(agents_cmd, "_pick_role", return_value="default"):
-                agents_cmd._new_instance(state)
-            self.assertIn("标识 [1]", out.getvalue())
-            self.assertEqual([i.id for i in instances.list_instances()], ["amaterasu", "1"])
+            with patch.object(agents_cmd.agents_view, "run") as run:
+                agents_cmd._agents_command(state)
+            run.assert_called_once_with(state)
+            self.assertEqual([r.id for r in role_lib.list_roles()], ["default", "qa"])
 
     def test_paused_goal_role_mismatch_blocks_resume(self) -> None:
         from aaa.cli import state as state_mod

@@ -7,8 +7,8 @@
 
 本计划服从并行工作线已定术语表与边界，不改其他线的文档：
 
-- 五层概念：Agent 实例（`/agents`，初始 Main Agent `Amaterasu[amaterasu]`，可切换）、角色身份（`/roles`，内置 `default`）、模型类型（`/model types`：`chat`、`judge`、`subagent`、`memory`、`tiny`、`knowledge_embed`、`memory_embed`）、模型档位（大写 `DEFAULT` / `FAST` / `DEEP`）、工作模式（`/work`、`/[id]`、`Shift+Tab`）。
-- `chat` 取代原 `main` 作为对话模型类型；`main` 不再作为 Agent 标识或目录名，只作为 Main Agent 的定位名称。`/model roles` 整体更名 `/model types`，不留别名。`judge` 是新增通用判定模型类型，`/roles` 中不放 `judge`。
+- 五层概念：Agent 实例（`/agents`，初始 Main Agent `Amaterasu[amaterasu]`，可切换）、角色身份（`/agents` 角色库页签，内置 `default`）、模型类型（`/model types`：`chat`、`judge`、`subagent`、`memory`、`tiny`、`knowledge_embed`、`memory_embed`）、模型档位（大写 `DEFAULT` / `FAST` / `DEEP`）、工作模式（`/work`、`/[id]`、`Shift+Tab`）。
+- `chat` 取代原 `main` 作为对话模型类型；`main` 不再作为 Agent 标识或目录名，只作为 Main Agent 的定位名称。`/model roles` 整体更名 `/model types`，不留别名。`judge` 是新增通用判定模型类型，`/agents` 角色库中不放 `judge`。
 - 已与 owner 最新决议对齐：一个 Agent 实例对应一个独立进程，进程只服务该实例，不搞进程内多实例或前台/后台实例切换。实例运行线需保证实例作用域的配置/会话/状态隔离和同一实例单窗口；不同实例只能通过不同进程并行。工作模式侧不自行创建后台执行机制或跨进程任务接管；实例进程关闭时本实例运行任务暂停，重启恢复暂停不自动运行。跨进程通知、跨实例任务概况、全局用量汇总和共享写入冲突检测不在本层假设或实现，若需要由实例/工具/用量线另行设计。
 - 现行 `docs/plans/agent-instance-spec.md` 已采用 `~/.aaa/agent/agents/<标识>/` 布局与可切换 Main Agent 指针，工作模式按此边界对齐。
 
@@ -86,7 +86,7 @@
 
 ### 4. 模型类型 `judge`、角色身份与资源切换
 
-- 在统一模型治理中新增模型类型 `judge`（展示“判定模型”或等义文案），默认 `FAST` 档位，独立绑定，不占用 `tiny`，不改 `/roles` 角色身份库；`/model types` 与配置段（随模型线更名）独立管理，用量按模型类型分别归因。若模型治理线仍以“角色”实现绑定，本切片同步完成术语和入口更名，不留 `/model roles` 别名。既有 `boundary.judge` 是权限三态判定函数，与新模型类型 `judge` 无关，不合并入口或命名。
+- 在统一模型治理中新增模型类型 `judge`（展示“判定模型”或等义文案），默认 `FAST` 档位，独立绑定，不占用 `tiny`，不改 `/agents` 角色库；`/model types` 与配置段（随模型线更名）独立管理，用量按模型类型分别归因。若模型治理线仍以“角色”实现绑定，本切片同步完成术语和入口更名，不留 `/model roles` 别名。既有 `boundary.judge` 是权限三态判定函数，与新模型类型 `judge` 无关，不合并入口或命名。
 - `judge` 是通用判定模型类型，其他工作模式可通过公开协议声明判定任务并使用统一绑定；`goal` 只是消费者。`judge` 与 `chat` 可绑同一底层模型，但独立调用与上下文，不继承主执行模型提示词/推理，不带工具。
 - 判定证据分三类持久化：①已批准契约、用户关键决策、阻塞解除原始答复完整保留；②各验收项的交付物与可追溯证据记录/来源；③普通过程、助手输出、工具输出滚动窗口按 `goal.judge_evidence_chars`（默认 32_000）截断并标注。验收项状态 `pending | verified | needs_reverify`；相关修改后由执行模型标记需复验，`judge` 结束复核有效性，无法确认要求复验。不基于被截断内容判 `met`。
 - 判定结果：`met`、`continue`、`needs_user`、`blocked`（附尝试路径、证据、解除条件）；`blocked` 暂停保留目标，不自行完成或解除，不因普通回复自动恢复，需显式继续或重新批准调整后的契约；判定失败或不可解析重试 `goal.judge_retries`（默认 1）次后暂停，不猜结果。

@@ -13,7 +13,6 @@ from .memory import _memory_command
 from .model import _model_command
 from .passthrough import run as run_passthrough
 from .permissions import _permissions_command
-from .roles import _roles_command
 from .session import _session_command, _session_menu
 from .settings import _config_command
 from .todos import _todos_command
@@ -132,10 +131,6 @@ def handle_command(state: AppState, text: str) -> bool:
 
     if text == "/agents" or text.startswith("/agents "):
         _agents_command(state, text[len("/agents"):].strip())
-        return True
-
-    if text == "/roles" or text.startswith("/roles "):
-        _roles_command(state, text[len("/roles"):].strip())
         return True
 
     if text.split(None, 1)[:1] == ["/knowledge"]:

@@ -89,7 +89,7 @@ def _skill_body(skills: Any, skill_name: str) -> str:
 
 
 def role_prompt_block(role: Optional[AgentRole], skills: Any = None) -> str:
-    """生成注入系统提示词的角色身份块；职责说明书与自动加载技能为空时返回空串。"""
+    """生成注入系统提示词的角色身份块；角色指令与自动加载技能为空时返回空串。"""
     if role is None:
         return ""
     parts: List[str] = []

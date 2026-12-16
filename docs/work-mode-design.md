@@ -11,7 +11,7 @@
 | 层 | 决定什么 | 管理入口 |
 |---|---|---|
 | Agent 实例 | 谁在独立运行、拥有独立配置/会话/记忆/用量/权限 | `/agents` |
-| 角色身份 | 以什么身份工作：职责、模型绑定、可用工具范围、自动技能 | `/roles` |
+| 角色身份 | 以什么身份工作：职责、模型绑定、可用工具范围、自动技能 | `/agents`（角色库页签） |
 | 模型类型 | 哪类模型服务承担任务：`chat`、`judge`、`subagent`、`memory`、`tiny`、`knowledge_embed`、`memory_embed` | `/model types` |
 | 模型档位 | 使用哪个能力层级：`DEFAULT`、`FAST`、`DEEP` | `/model types` 内 |
 | 工作模式 | 按什么流程工作、阶段限制、结束条件与运行状态 | `/work`、`/<id>`、`Shift+Tab` |

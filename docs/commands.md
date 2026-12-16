@@ -73,8 +73,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`llm`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
 | `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管七类模型类型绑定（含 `judge`）；`/model info` / `refresh` 查刷能力字典 |
-| `/agents` | Agent 面板：查看、新建、修改显示名与身份角色、设为 Main Agent、删除 Agent（当前 Main Agent 不可直接删除）；初始 Main Agent 为 `Amaterasu[amaterasu]`，启动时用 `aaa --agent <标识>` 选择其他 Agent |
-| `/roles` | 共享角色库面板：查看、新建、编辑、复制、删除角色定义；角色可作为 Agent 身份角色或由主智能体委派为子代理 |
+| `/agents` | Agent 管理面板：两个页签分别管理 Agent 实例与共享角色库。Agent 实例可查看、新建、修改显示名与身份角色、设为 Main Agent、删除（当前 Main Agent 不可直接删除）；角色库可查看、新建、编辑角色指令/模型/工具/技能、复制、删除，角色可作 Agent 身份角色或委派为子代理。初始 Main Agent 为 `Amaterasu[amaterasu]`，启动时用 `aaa --agent <标识>` 选择其他 Agent |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
 | `/default` | 切回默认工作模式 |
 | `/plan` | 进入规划模式；再敲一次切回 `default` |
