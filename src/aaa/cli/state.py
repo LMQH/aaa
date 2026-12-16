@@ -20,6 +20,7 @@ from ..config.paths import (
     CONFIG_FILE,
     DB_FILE,
     DELEGATIONS_DIR,
+    LOG_FILE,
     MODEL_CATALOG_CACHE,
     SECRET_FILE,
     SKILLS_DIRS,
@@ -425,7 +426,12 @@ class AppState:
         # 加载/连接失败必须在终端可见：只进日志的话，作者只会看到「静默没生效」。
         failed = [*registry.disabled, *mcp_failed]
         if failed:
-            project_note += f"加载失败 {len(failed)} 个：{'、'.join(failed)}（详见 ~/.aaa/logs/aaa.log）。"
+            log_path = Path(LOG_FILE)
+            try:
+                log_hint = "~/" + log_path.relative_to(Path.home()).as_posix()
+            except ValueError:
+                log_hint = str(log_path)
+            project_note += f"加载失败 {len(failed)} 个：{'、'.join(failed)}（详见 {log_hint}）。"
         if mode_warnings:
             project_note += (
                 f"工作模式告警 {len(mode_warnings)} 条：{mode_warnings[0]}"

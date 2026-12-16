@@ -330,7 +330,7 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
         self.assertGreaterEqual(len(warnings), 6)
 
         gov, warnings = parse_governance({}, {"subagent": "fast"})
-        self.assertTrue(any("subagent" in warning and "已移除" in warning for warning in warnings))
+        self.assertEqual(warnings, [])
         self.assertEqual(gov.role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
 
 

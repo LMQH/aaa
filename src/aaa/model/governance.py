@@ -261,10 +261,7 @@ def parse_governance(
                 if role_id == "main":
                     role_id = ROLE_CHAT
                 if role_id == "subagent":
-                    warnings.append(
-                        "model_types.subagent 已移除：委派默认使用 chat 模型类型，"
-                        "请改用 Agent 角色或委派定义的 model 指定模型"
-                    )
+                    # 旧配置残留：委派已统一使用 chat 模型类型，读取时静默忽略。
                     continue
                 spec = ROLE_BY_ID.get(role_id)
                 if spec is None:
