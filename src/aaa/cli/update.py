@@ -3,8 +3,8 @@
 升级机制按 uv receipt 判定安装来源后分派：
 - 按包名安装：`uv tool install PACKAGE@latest`；uv tool install 会记录精确版本锁定，
   普通 `uv tool upgrade` 无法越过该锁定，显式安装 @latest 才会升级包本身；
-- Release wheel（install.sh / install.ps1）安装：重新运行安装脚本——uv 对 URL 安装源的
-  `tool upgrade` 是无更新的空操作，不能盲用；
+- Release wheel（install.sh / install.ps1）安装：重新运行安装脚本——uv 对 URL 或本地
+  wheel 路径安装源的 `tool upgrade` 是无更新的空操作，不能盲用；
 - 找不到 uv：走安装脚本自举。
 安装后由新版执行数据迁移检查；安装脚本自行交接，按包名升级由本模块交接。
 """
@@ -32,7 +32,7 @@ UV_FALLBACKS = (
     Path.home() / ".cargo" / "bin" / "uv",
 )
 
-# 来源判定：name=按包名安装、url=Release wheel 安装、None=未知。
+# 来源判定：name=按包名安装、url=Release wheel（url 或本地 path）安装、None=未知。
 SOURCE_NAME = "name"
 SOURCE_URL = "url"
 
@@ -56,7 +56,7 @@ def receipt_source(tool_dir: Path) -> Optional[str]:
         return None
     for req in data.get("tool", {}).get("requirements", []):
         if req.get("name") == PACKAGE:
-            return SOURCE_URL if req.get("url") else SOURCE_NAME
+            return SOURCE_URL if req.get("url") or req.get("path") else SOURCE_NAME
     return None
 
 

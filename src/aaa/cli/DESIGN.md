@@ -200,7 +200,7 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 - 错误标识：运行错误透传 Agno 的 `error_type` / `error_id`，配置与插件错误用异常类名；只进日志与 json，界面显示中文结论。Agno 3.1.12 的流式事件只带 `error_type`：鉴权有独立类型，限流与上下文超限退化为 `model_provider_error`（细分 `error_id` 不进事件），界面显示「上游渠道错误」加原话。不新建码表，不改退出码。
 - 退出码：成功 0、运行失败 1、用法/配置 2、被 Ctrl-C 取消 130。非交互 `--mode json` 下启动选项失败（含 `--model deep` 空表、未知/歧义模型或会话缺失）先向 stdout 输出结构化 `error` 事件，再写 stderr 并以退出码 2 退出。
 - 空输出终态：非交互模式收到完成终态但本轮没有可读输出（纯空白也不算）时，原样重发同一轮一次，向 stderr（print 模式）或事件流（json 模式 `warning` 事件）通报；重试后仍为空才按运行失败处理——先输出 `error_type=EmptyFinalResponse` 的 `error` 事件再给 `result`，退出码 1。上游瞬时故障可能返回空响应，非交互没有人工复核，不能当作成功；交互模式用户直接看得到空回复，不做此检查。
-- **升级交接**。`aaa update` 不装配会话、不加载渠道或插件。按包名安装时由更新器在 `uv tool install PACKAGE@latest` 成功后调用 uv 工具目录里的新版 `aaa --post-install`；uv tool install 会记录精确版本锁定，普通 `uv tool upgrade` 无法越过该锁定升级包本身。Release wheel 由安装脚本调用同一入口，更新器只接收脚本结果。重试同一版本也检查。新版负责迁移，启动仅兜底。先完整显示删除范围，再单行选择，默认否。无需迁移或明确同意并完成迁移才返回成功；取消、无终端、失败均不报升级完成，不回退已安装的程序。
+- **升级交接**。`aaa update` 不装配会话、不加载渠道或插件。按包名安装时由更新器在 `uv tool install PACKAGE@latest` 成功后调用 uv 工具目录里的新版 `aaa --post-install`；uv tool install 会记录精确版本锁定，普通 `uv tool upgrade` 无法越过该锁定升级包本身。Release wheel 由安装脚本调用同一入口（uv receipt 来源为 `url` 或本地 `path`），更新器只接收脚本结果。重试同一版本也检查。新版负责迁移，启动仅兜底。先完整显示删除范围，再单行选择，默认否。无需迁移或明确同意并完成迁移才返回成功；取消、无终端、失败均不报升级完成，不回退已安装的程序。
 - 配置落盘原子性：`/model` 与 `/model list`/`types` 单文件修改先试构候选执行体、再写盘，写盘成功后才更新内存状态，写盘失败不污染内存；`/provide` 删渠道触发 `deep` 自动回退涉及双文件（`secret.yaml` + `config.toml`）时，若第二步写 `config.toml` 失败自动用旧配置回写 `secret.yaml` 恢复，若回滚也失败则抛出 `PartialConfigSaveError` 明示部分落盘，不误报「配置未保存」。
 
 ## 五、设置

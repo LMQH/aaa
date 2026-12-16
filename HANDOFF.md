@@ -7,10 +7,10 @@
 
 ## 更新器修复与真实 uv 升级验收（待下次发版）
 
-- **问题**：按 README 的 `uv tool install amaterasu-agno-agent` 安装时，uv 记录精确版本锁定（如 `==0.1.3`）；旧 `aaa update` 的按包名路径调用 `uv tool upgrade`，只能同步依赖，无法越过锁定升级 AAA 本身，并因版本号未变误报「已是最新版本」。用安装脚本（URL wheel 来源）安装的副本走重新运行安装脚本路径，因此此前可以升级。
-- **修复**：按包名来源改为 `uv tool install PACKAGE@latest`；`src/aaa/cli/update.py`、`src/aaa/cli/DESIGN.md`、`docs/release.md` 已同步。
-- **验收测试**：`tests/test_cli_update.py` 新增 `RealUvUpgradeTest`，在隔离的 `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` 中使用本地最小 wheel 实际安装 `0.1.3` 精确锁定包，再执行真实 `upgrade_via_uv()` 并验证 `aaa` 输出变为 `0.2.0`；不走网络，随 `./tests/run.sh` 离线回归执行。
-- **验证（2026-12-16，macOS arm64，Python 3.13）**：命令 `PYTHONPATH=src .venv/bin/python -m unittest tests.test_cli_update -v`；预期依据：旧 `uv tool upgrade` 在精确锁定下应失败于升级断言，新命令应完成真实包替换；结果：22 项全部通过，其中 `test_upgrades_exact_version_pinned_install` 通过；另在隔离 uv 临时环境实测 `uv tool install amaterasu-agno-agent@latest` 将 `0.1.3` 升级到 `0.2.0` 并解除精确锁定；证据位置：`tests/test_cli_update.py` 与本次终端验证记录。
+- **问题**：按 README 的 `uv tool install amaterasu-agno-agent` 安装时，uv 记录精确版本锁定（如 `==0.1.3`）；旧 `aaa update` 的按包名路径调用 `uv tool upgrade`，只能同步依赖，无法越过锁定升级 AAA 本身，并因版本号未变误报「已是最新版本」。`aaa update` 自 v0.1.2 引入时即存在该缺陷；此前升级未经过此路径（0.1.0/0.1.1 没有该命令，靠重跑安装脚本）。安装脚本用本地 wheel 安装时 receipt 记录 `path`，旧 `receipt_source` 还把它误判为包名来源，导致 `aaa update` 同样走错分支。
+- **修复**：按包名来源改为 `uv tool install PACKAGE@latest`；Release wheel 来源识别同时接受 `url` 与安装脚本使用的本地 `path`；`src/aaa/cli/update.py`、`src/aaa/cli/DESIGN.md`、`docs/release.md` 已同步。
+- **验收测试**：`tests/test_cli_update.py` 的 `RealUvUpgradeTest` 在隔离 `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` 中分别验证：本地最小 wheel 的 `0.1.3` 精确锁定安装经真实 `upgrade_via_uv()` 升级到 `0.2.0`；安装脚本式本地 wheel 安装的 receipt 被识别为 Release wheel 来源；不走网络，随 `./tests/run.sh` 离线回归执行。
+- **验证（2026-12-16，macOS arm64，Python 3.13）**：命令 `PYTHONPATH=src .venv/bin/python -m unittest tests.test_cli_update -v`；预期依据：旧 `uv tool upgrade` 在精确锁定下应失败于升级断言，旧来源识别应误判 `path`；结果：24 项全部通过，其中 `test_upgrades_exact_version_pinned_install`、`test_detects_installer_local_wheel_source`、`test_local_wheel_path_is_release_source` 通过；另在隔离 uv 临时环境实测 `uv tool install amaterasu-agno-agent@latest` 将 `0.1.3` 升级到 `0.2.0` 并解除精确锁定；证据位置：`tests/test_cli_update.py` 与本次终端验证记录。
 - **未覆盖风险**：已安装 `0.1.3` 或 `0.2.0` 旧更新器的用户无法靠旧代码取得本次修复，仍需手动执行一次 `uv tool install amaterasu-agno-agent@latest`；修复随下一版本发布生效。
 
 ## 待下次发版携带：Windows 安装脚本（2026-12-15）

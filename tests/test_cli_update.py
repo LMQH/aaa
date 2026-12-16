@@ -110,6 +110,19 @@ class ReceiptSourceTest(unittest.TestCase):
                 "url",
             )
 
+    def test_local_wheel_path_is_release_source(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                upd.receipt_source(
+                    self._write(
+                        root,
+                        '{ name = "amaterasu-agno-agent", path = "/tmp/amaterasu_agno_agent-0.1.3-py3-none-any.whl" }',
+                    )
+                ),
+                "url",
+            )
+
     def test_missing_receipt_is_unknown(self):
         with TemporaryDirectory() as tmp:
             self.assertIsNone(upd.receipt_source(Path(tmp)))
@@ -261,6 +274,32 @@ class RealUvUpgradeTest(unittest.TestCase):
                     self.assertEqual(upd.upgrade_via_uv(uv, "0.1.3"), 0)
                 self.assertEqual(out.getvalue().count("已从 0.1.3 升级到 0.2.0"), 1)
                 self.assertEqual(installed_version(), "0.2.0")
+
+    def test_detects_installer_local_wheel_source(self):
+        uv = shutil.which("uv")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wheels = root / "wheels"
+            wheels.mkdir()
+            wheel = write_wheel(wheels, "0.1.3")
+            tools = root / "tools"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            env = {
+                "UV_NO_INDEX": "1",
+                "UV_TOOL_DIR": str(tools),
+                "UV_TOOL_BIN_DIR": str(bin_dir),
+                "UV_PYTHON": sys.executable,
+            }
+            with mock.patch.dict(os.environ, env):
+                install = subprocess.run(
+                    [uv, "tool", "install", "--force", str(wheel)],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(install.returncode, 0, install.stderr)
+                self.assertEqual(upd.install_source(uv), upd.SOURCE_URL)
 
 
 @unittest.skipUnless(os.name == "posix", "安装脚本仅支持 POSIX")
