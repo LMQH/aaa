@@ -446,7 +446,7 @@ class AppState:
             [ref.display for ref in scope], settings,
             extra_commands=[
                 (f"/{m.id}", f"[工作模式] {m.description or m.name}")
-                for m in modes if m.id != "default"
+                for m in modes if m.id not in ("default", "goal")
             ] + [
                 (f"/{c.name}", f"[{source_labels[c.source]}] 自定义命令")
                 for c in commands.values()
@@ -1160,7 +1160,7 @@ class AppState:
             [ref.display for ref in self.scope()], self.settings,
             extra_commands=[
                 (f"/{m.id}", f"[工作模式] {m.description or m.name}")
-                for m in self.work_modes if m.id != "default" and m.enabled
+                for m in self.work_modes if m.id not in ("default", "goal") and m.enabled
             ] + [
                 (f"/{c.name}", f"[{_SOURCE_LABELS[c.source]}] 自定义命令")
                 for c in self.plugin_commands.values()

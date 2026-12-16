@@ -163,7 +163,7 @@ def builtin_work_modes() -> List[WorkModeSpec]:
     """内置工作模式：default、plan 与 goal（后两者提示词随包文件）。"""
     return [
         WorkModeSpec(
-            id="default", name="default", description="默认工作模式", badge="",
+            id="default", name="default", description="默认模式：直接对话与执行，不附加模式指令", badge="",
             order=0, instructions="", source="builtin",
         ),
         WorkModeSpec(

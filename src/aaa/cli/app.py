@@ -27,6 +27,7 @@ from prompt_toolkit.filters import Condition, is_done
 from prompt_toolkit.formatted_text import ANSI, FormattedText
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding.bindings.named_commands import get_by_name
 from prompt_toolkit.layout import (
     ConditionalContainer,
     Dimension,
@@ -1381,6 +1382,19 @@ def _run_application(
                         print(f"{GLYPH['fail']} 暂停工作模式失败：{exc}")
                 controller.cancel()
 
+
+        @kb.add(
+            "backspace",
+            filter=~approval_filter & ~review_filter,
+            save_before=lambda e: not e.is_repeat,
+        )
+        def _(event) -> None:
+            # prompt_toolkit 只在插入文字时触发 complete_while_typing；删除后手动补一次补全。
+            buffer = event.current_buffer
+            before = buffer.text
+            get_by_name("backward-delete-char").call(event)
+            if buffer.text != before:
+                buffer.start_completion(select_first=False)
 
         @kb.add("tab", filter=~approval_filter)
         def _(event) -> None:
