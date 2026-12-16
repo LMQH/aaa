@@ -502,12 +502,17 @@ def _migrate_memory(flat: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def load_settings() -> Settings:
-    """读取 config.toml；文件缺失、不可解析或含非法值时回落默认并记警告。"""
+    """读取当前 Agent 的 config.toml；文件缺失、不可解析或含非法值时回落默认并记警告。"""
+    return load_settings_from(CONFIG_FILE)
+
+
+def load_settings_from(file: Path) -> Settings:
+    """读取指定 config.toml（用于旧 miniviking 配置迁移等跨 Agent 场景）。"""
     settings = Settings()
-    if not CONFIG_FILE.exists():
+    if not file.exists():
         return settings
     try:
-        data = tomllib.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        data = tomllib.loads(file.read_text(encoding="utf-8"))
     except Exception as exc:
         settings.warnings.append(f"config.toml 无法解析（{exc}），已全部使用默认值")
         return settings

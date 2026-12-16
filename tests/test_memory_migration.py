@@ -20,6 +20,21 @@ class MigrationTest(unittest.TestCase):
         self.agent.mkdir(parents=True)
         self.old_root = self.agent / "memory"
         self.old = self.old_root / "miniviking"
+        (self.agent / "secret.yaml").write_text(
+            "version: 2\n"
+            "default:\n  provider: test\n  model: test-chat\n"
+            "providers:\n"
+            "  test:\n"
+            "    name: Test\n"
+            "    api: openai\n"
+            "    base_url: https://api.example.test/v1\n"
+            "    api_key: test-key\n"
+            "    models:\n"
+            "      - id: test-chat\n        context_window: 128000\n"
+            "      - id: test-memory\n        context_window: 128000\n"
+            "      - id: test-embed\n        kind: embedding\n        dimensions: 512\n",
+            encoding="utf-8",
+        )
         self.vault = self.old / "vault" / "alice" / "aaa-main"
         self.vault.mkdir(parents=True)
         (self.vault / "memories").mkdir()
@@ -79,7 +94,10 @@ class MigrationTest(unittest.TestCase):
 
         self.engine_root.mkdir()
         (self.engine_root / "config.toml").write_text(
-            "[embedding]\nenable = false\n", encoding="utf-8",
+            "[embedding]\nenable = false\n"
+            "[llm]\ninherit = false\nprovider = \"test\"\nmodel = \"test-chat\"\n"
+            "base_url = \"https://api.example.test/v1\"\napi_key = \"test-key\"\n",
+            encoding="utf-8",
         )
         existing = Engine(self.engine_root)
         try:
@@ -113,6 +131,117 @@ class MigrationTest(unittest.TestCase):
             migrate_all(base_home=self.home, engine_root=self.engine_root)
         self.assertTrue(self.old.is_dir())
         self.assertTrue((self.vault / "memories" / "old.md").is_file())
+
+    def test_inherit_true_materializes_default_memory_role(self) -> None:
+        migrate_all(base_home=self.home, engine_root=self.engine_root)
+        from miniviking.config import LLMSettings, load
+        from miniviking.llm import resolve
+
+        config = load(self.engine_root)
+        self.assertFalse(config.llm.inherit)
+        self.assertEqual(config.llm.provider, "test")
+        self.assertEqual(config.llm.model, "test-chat")
+        self.assertEqual(config.llm.base_url, "https://api.example.test/v1")
+        self.assertEqual(config.llm.api_key, "test-key")
+        resolved = resolve(LLMSettings(**{
+            "inherit": config.llm.inherit, "provider": config.llm.provider,
+            "model": config.llm.model, "base_url": config.llm.base_url,
+            "api_key": config.llm.api_key,
+        }))
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved.model, "test-chat")
+
+    def test_inherit_true_prefers_agent_memory_role(self) -> None:
+        (self.agent / "config.toml").write_text(
+            "[model_types]\nmemory = { provider = \"test\", model = \"test-memory\" }\n",
+            encoding="utf-8",
+        )
+        migrate_all(base_home=self.home, engine_root=self.engine_root)
+        config = __import__("miniviking.config", fromlist=["load"]).load(self.engine_root)
+        self.assertEqual((config.llm.provider, config.llm.model), ("test", "test-memory"))
+
+    def test_host_embedding_materializes_agent_memory_embed_role(self) -> None:
+        (self.agent / "config.toml").write_text(
+            "[model_types]\n"
+            "memory_embed = { provider = \"test\", model = \"test-embed\" }\n",
+            encoding="utf-8",
+        )
+        old_config = self.old / "config.toml"
+        old_config.write_text(
+            "[llm]\ninherit = false\nprovider = \"x\"\nmodel = \"m\"\n"
+            "base_url = \"https://api.example.test/v1\"\napi_key = \"test-key\"\n"
+            "[embedding]\nprovider = \"host\"\nenable = true\n",
+            encoding="utf-8",
+        )
+        migrate_all(base_home=self.home, engine_root=self.engine_root)
+        config = __import__("miniviking.config", fromlist=["load"]).load(self.engine_root)
+        self.assertEqual(config.embedding.provider, "api")
+        self.assertEqual(config.embedding.model, "test-embed")
+        self.assertEqual(config.embedding.base_url, "https://api.example.test/v1")
+        self.assertEqual(config.embedding.api_key, "test-key")
+        self.assertEqual(config.embedding.dimensions, 512)
+
+    def test_host_embedding_without_role_reports_and_keeps_old_data(self) -> None:
+        (self.old / "config.toml").write_text(
+            "[llm]\ninherit = false\nprovider = \"x\"\nmodel = \"m\"\n"
+            "base_url = \"https://api.example.test/v1\"\napi_key = \"test-key\"\n"
+            "[embedding]\nprovider = \"host\"\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError) as ctx:
+            migrate_all(base_home=self.home, engine_root=self.engine_root)
+        self.assertIn("无法解析", str(ctx.exception))
+        self.assertTrue(self.old.is_dir())
+        self.assertFalse((self.engine_root / "vault").exists())
+
+    def test_inherit_true_non_openai_protocol_reports_and_keeps_old_data(self) -> None:
+        secret = self.agent / "secret.yaml"
+        secret.write_text(
+            "version: 2\n"
+            "default:\n  provider: test\n  model: test-chat\n"
+            "providers:\n  test:\n    api: anthropic\n"
+            "    base_url: https://api.example.test/v1\n    api_key: test-key\n"
+            "    models:\n      - id: test-chat\n        context_window: 128000\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError) as ctx:
+            migrate_all(base_home=self.home, engine_root=self.engine_root)
+        self.assertIn("非 OpenAI 兼容协议", str(ctx.exception))
+        self.assertTrue(self.old.is_dir())
+        self.assertFalse((self.engine_root / "vault").exists())
+
+    def test_explicit_llm_config_is_preserved_without_secret(self) -> None:
+        (self.agent / "secret.yaml").unlink()
+        old_text = (
+            "[llm]\ninherit = false\nprovider = \"x\"\nmodel = \"m\"\n"
+            "base_url = \"https://api.example.test/v1\"\napi_key = \"test-key\"\n"
+            "[embedding]\nenable = false\n"
+        )
+        (self.old / "config.toml").write_text(old_text, encoding="utf-8")
+        migrate_all(base_home=self.home, engine_root=self.engine_root)
+        self.assertEqual((self.engine_root / "config.toml").read_text(encoding="utf-8"), old_text)
+
+    def test_conflicting_agent_configs_stop_before_copy(self) -> None:
+        other = self.home / "agent" / "agents" / "worker"
+        other.mkdir(parents=True)
+        (other / "secret.yaml").write_text(
+            "version: 2\n"
+            "default:\n  provider: test\n  model: test-memory\n"
+            "providers:\n  test:\n    api: openai\n"
+            "    base_url: https://api.example.test/v1\n    api_key: test-key\n"
+            "    models:\n      - id: test-chat\n        context_window: 128000\n"
+            "      - id: test-memory\n        context_window: 128000\n",
+            encoding="utf-8",
+        )
+        other_old = other / "memory" / "miniviking"
+        (other_old / "vault" / "alice" / "aaa-main" / "memories").mkdir(parents=True)
+        (other_old / "config.toml").write_text("[embedding]\nenable = false\n", encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            migrate_all(base_home=self.home, engine_root=self.engine_root)
+        self.assertIn("不一致", str(ctx.exception))
+        self.assertTrue(self.old.is_dir())
+        self.assertTrue(other_old.is_dir())
+        self.assertFalse((self.engine_root / "vault").exists())
 
     def test_shared_old_data_root_between_agents_is_rejected(self) -> None:
         other = self.home / "agent" / "agents" / "worker"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -20,6 +21,11 @@ from typing import Optional
 
 from ..config import paths
 from .engine_config import load_engine_root
+
+_OPENAI_COMPAT_APIS = frozenset({
+    "openai", "openai-completions", "deepseek", "moonshot",
+    "dashscope", "minimax", "openrouter", "siliconflow", "glm",
+})
 
 
 @dataclass(frozen=True)
@@ -155,7 +161,219 @@ def _copy_tasks(old_db: Path, new_db: Path, target_agent_slug: str, old_agent_sl
         dst.close()
 
 
-def migrate_entry(entry: LegacyMiniViking, engine_root: Path) -> None:
+def _read_legacy_config(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"旧 miniviking 配置无法解析：{path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"旧 miniviking 配置顶层必须是表：{path}")
+    return data
+
+
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key, ensure_ascii=False)
+
+
+def _dump_toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_dump_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(
+            f"{_toml_key(str(k))} = {_dump_toml_value(v)}"
+            for k, v in value.items()
+        ) + " }"
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _dump_config(data: dict) -> str:
+    lines: list[str] = []
+    scalars = [(k, v) for k, v in data.items() if not isinstance(v, dict)]
+    tables = [(k, v) for k, v in data.items() if isinstance(v, dict)]
+    for key, value in scalars:
+        lines.append(f"{_toml_key(str(key))} = {_dump_toml_value(value)}")
+    for key, table in tables:
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.append(f"[{_toml_key(str(key))}]")
+        for subkey, value in table.items():
+            lines.append(f"{_toml_key(str(subkey))} = {_dump_toml_value(value)}")
+    return "\n".join(lines).strip() + "\n"
+
+
+def _agent_model_context(entry: LegacyMiniViking):
+    """按该 Agent 自己的 config.toml/secret.yaml 解析旧版宿主模型角色。"""
+    import yaml
+
+    from ..config.loader import normalize_config
+    from ..config.settings import load_settings_from
+    from ..model.binding import ModelBinder
+    from ..model.catalog import ModelRef, from_config
+
+    agent_dir = entry.config.parent
+    secret_path = agent_dir / "secret.yaml"
+    if not secret_path.is_file():
+        raise ValueError(f"Agent {entry.agent_id} 缺少 secret.yaml，无法解析旧 miniviking 模型配置")
+    settings = load_settings_from(entry.config)
+    try:
+        raw = yaml.safe_load(secret_path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raise ValueError("secret.yaml 顶层必须是映射")
+        config = normalize_config(raw, settings)
+        if not config:
+            raise ValueError("secret.yaml 没有可用渠道")
+        catalog = from_config(config, settings)
+        default = config.get("default") or {}
+        secret_default = ModelRef(
+            str(default.get("provider") or ""), str(default.get("model") or ""),
+        )
+        return settings, catalog, ModelBinder(catalog, settings.governance(), secret_default)
+    except Exception as exc:
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError(f"Agent {entry.agent_id} 的 secret.yaml 无法解析") from exc
+
+
+def _resolve_role_model(entry: LegacyMiniViking, role_id: str, purpose: str) -> dict:
+    try:
+        _settings, catalog, binder = _agent_model_context(entry)
+        target = binder.role(role_id)
+        channel, model = catalog.require(target.primary.provider, target.primary.model_id)
+    except ValueError as exc:
+        raise ValueError(
+            f"Agent {entry.agent_id} 的旧 miniviking {purpose}配置无法解析：{exc}"
+        ) from exc
+    except Exception as exc:
+        raise ValueError(
+            f"Agent {entry.agent_id} 的旧 miniviking {purpose}配置无法解析：{type(exc).__name__}"
+        ) from exc
+    api = channel.api_for(model)
+    base_url = str(channel.base_url or "").strip()
+    api_key = str(channel.api_key or "").strip()
+    model_id = str(model.id or "").strip()
+    if api and api not in _OPENAI_COMPAT_APIS:
+        raise ValueError(
+            f"Agent {entry.agent_id} 的旧 miniviking {purpose}模型 {channel.id}/{model_id} "
+            f"使用非 OpenAI 兼容协议 {api}，无法迁移为共享引擎配置；请先改绑兼容模型或为 miniviking 配置独立模型"
+        )
+    if not (base_url and api_key and model_id):
+        raise ValueError(
+            f"Agent {entry.agent_id} 的旧 miniviking {purpose}模型配置不完整（缺少 base_url、model 或 api_key）"
+        )
+    dimensions = getattr(model, "dimensions", None)
+    return {
+        "provider": channel.id,
+        "model_id": model_id,
+        "api": api,
+        "base_url": base_url,
+        "api_key": api_key,
+        "dimensions": int(dimensions) if isinstance(dimensions, int) and dimensions > 0 else 0,
+    }
+
+
+def _flatten_config(value, prefix: str = "") -> dict[str, object]:
+    result: dict[str, object] = {}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if isinstance(item, dict):
+                result.update(_flatten_config(item, path))
+            else:
+                result[path] = item
+    return result
+
+
+def _config_diff_message(configs: dict[str, dict]) -> str:
+    flattened = {agent: _flatten_config(config) for agent, config in configs.items()}
+    paths = sorted({path for values in flattened.values() for path in values})
+    differences: list[str] = []
+    for path in paths:
+        values = [flattened[agent].get(path) for agent in sorted(configs)]
+        if len({json.dumps(value, sort_keys=True, ensure_ascii=False) for value in values}) <= 1:
+            continue
+        if any(token in path.lower() for token in ("api_key", "token", "secret", "password")):
+            shown = ["***" if value else "（空）" for value in values]
+        else:
+            shown = [json.dumps(value, ensure_ascii=False) for value in values]
+        detail = "；".join(f"{agent}={shown[i]}" for i, agent in enumerate(sorted(configs)))
+        differences.append(f"{path}（{detail}）")
+    if not differences:
+        return "各 Agent 的旧 miniviking 配置不一致，需用户确认后再迁移"
+    return "各 Agent 的旧 miniviking 配置不一致：" + "，".join(differences) + "；请先统一配置后再迁移"
+
+
+def _prepare_config(entry: LegacyMiniViking) -> tuple[str, dict]:
+    """把旧 miniviking config.toml 转为共享引擎可独立运行的配置。"""
+    old_config = entry.data_dir / "config.toml"
+    raw = _read_legacy_config(old_config)
+    changed = False
+
+    llm = dict(raw.get("llm") or {}) if isinstance(raw.get("llm"), dict) else {}
+    inherit = llm.get("inherit", True)
+    if not isinstance(inherit, bool):
+        inherit = True
+    if inherit:
+        api_key = str(llm.get("api_key") or "")
+        env_name = str(llm.get("api_key_env") or "MINIVIKING_API_KEY")
+        if not api_key:
+            api_key = os.environ.get(env_name, "")
+        base_url = str(llm.get("base_url") or "").strip()
+        model_id = str(llm.get("model") or "").strip()
+        if base_url and model_id and api_key:
+            if llm.get("inherit") is not False:
+                llm["inherit"] = False
+                changed = True
+            if not llm.get("api_key"):
+                llm["api_key"] = api_key
+                changed = True
+        else:
+            resolved = _resolve_role_model(entry, "memory", "蒸馏")
+            llm.update({
+                "inherit": False,
+                "provider": resolved["provider"],
+                "model": resolved["model_id"],
+                "base_url": resolved["base_url"],
+                "api_key": resolved["api_key"],
+            })
+            changed = True
+    if llm or "llm" in raw:
+        raw["llm"] = llm
+
+    embedding = dict(raw.get("embedding") or {}) if isinstance(raw.get("embedding"), dict) else {}
+    if embedding.get("provider") == "host":
+        resolved = _resolve_role_model(entry, "memory_embed", "嵌入")
+        embedding.update({
+            "provider": "api",
+            "model": resolved["model_id"],
+            "base_url": resolved["base_url"],
+            "api_key": resolved["api_key"],
+        })
+        if resolved["dimensions"]:
+            embedding["dimensions"] = resolved["dimensions"]
+        raw["embedding"] = embedding
+        changed = True
+    elif embedding:
+        raw["embedding"] = embedding
+
+    if not changed:
+        if old_config.is_file():
+            return old_config.read_text(encoding="utf-8"), raw
+        return "", raw
+    return _dump_config(raw), raw
+
+
+def migrate_entry(
+    entry: LegacyMiniViking, engine_root: Path, *,
+    prepared_config: Optional[tuple[str, dict]] = None,
+) -> None:
     target_agent_slug = _slug(entry.agent_id, "agent")
     old_vault = entry.data_dir / "vault"
     old_agent_slug = _slug("aaa-main", "agent")
@@ -184,15 +402,19 @@ def migrate_entry(entry: LegacyMiniViking, engine_root: Path) -> None:
                     shutil.copytree(model, dest)
                 else:
                     shutil.copy2(model, dest)
-    old_config = entry.data_dir / "config.toml"
+    config_text, _config_data = prepared_config or _prepare_config(entry)
     target_config = engine_root / "config.toml"
-    if old_config.is_file():
+    if config_text:
         if target_config.exists():
-            if target_config.read_bytes() != old_config.read_bytes():
-                raise ValueError("各 Agent 的 miniviking 配置不一致，需用户确认后再迁移")
+            try:
+                existing = tomllib.loads(target_config.read_text(encoding="utf-8"))
+            except Exception:
+                existing = None
+            if existing != _config_data:
+                raise ValueError("目标共享引擎配置与待迁移配置不一致，需用户确认后再迁移")
         else:
             target_config.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(old_config, target_config)
+            target_config.write_text(config_text, encoding="utf-8")
         try:
             target_config.chmod(0o600)
         except OSError:
@@ -213,6 +435,11 @@ def migrate_all(
     if any(count > 1 for count in counts.values()):
         raise ValueError("多个 Agent 共用同一旧 miniviking 数据根，无法区分身份；已停止迁移")
     root = Path(engine_root) if engine_root is not None else load_engine_root()
+    # 先解析旧模型配置并检查配置差异，再停止引擎或复制数据。
+    prepared = {entry.agent_id: _prepare_config(entry) for entry in entries}
+    configs = {entry.agent_id: prepared[entry.agent_id][1] for entry in entries}
+    if len({json.dumps(value, sort_keys=True, ensure_ascii=False) for value in configs.values()}) > 1:
+        raise ValueError(_config_diff_message(configs))
     if not shutdown_engine(root):
         raise RuntimeError("共享 miniviking 引擎仍在运行，无法安全迁移")
     # 先做冲突检查，再复制，避免部分写入。
@@ -226,7 +453,7 @@ def migrate_all(
     migrated: list[str] = []
     for entry in entries:
         try:
-            migrate_entry(entry, root)
+            migrate_entry(entry, root, prepared_config=prepared[entry.agent_id])
         except Exception:
             raise
         migrated.append(entry.agent_id)
