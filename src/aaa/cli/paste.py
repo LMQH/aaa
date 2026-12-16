@@ -63,6 +63,14 @@ class PlainMessage(str):
 
 
 @dataclass
+class TextSpan:
+    """编辑框里作为整体编辑的普通文本范围，例如粘贴生成的 `@路径`。"""
+
+    start: int
+    end: int
+
+
+@dataclass
 class PasteTag:
     """编辑框里一个折叠标签及其绑定内容的位置。"""
 

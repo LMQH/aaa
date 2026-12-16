@@ -23,7 +23,7 @@
 
 包含：输入与运行状态协调、命令统一分派、错误反馈、主屏渲染、状态条、TODO 呈现、工具详情、终端兼容、非交互隔离、会话分叉与打断并发出。保持既有命令名、权限模式、插件目录与重启生效约定。
 
-**终端内图片（已定）**：环境变量探测协议（`TERM_PROGRAM` iTerm.app/WezTerm → OSC 1337；`KITTY_WINDOW_ID`/`-kitty`/ghostty → kitty graphics），不做阻塞查询；tmux 内与未知终端一律文本降级（`[图片] 名称 WxH NKB`）。工具结果中「整行即存在的图片路径」与工具返回的图片事件自动渲染（整行路径只认整行，避免 JSON 误伤）；用户发送文件与图片统一走 `@路径`，粘贴或拖入单个本地图片或文本文件路径会自动转换为该写法。体积上限 `ui.image_max_kb`，开关 `ui.images`；编码/探测在 `cli/images.py`，带转义序列的写入必须走 `app.output.write_raw`（`write` 会把 `ESC` 换成 `?`），随后 `invalidate`。
+**终端内图片（已定）**：环境变量探测协议（`TERM_PROGRAM` iTerm.app/WezTerm → OSC 1337；`KITTY_WINDOW_ID`/`-kitty`/ghostty → kitty graphics），不做阻塞查询；tmux 内与未知终端一律文本降级（`[图片] 名称 WxH NKB`）。工具结果中「整行即存在的图片路径」与工具返回的图片事件自动渲染（整行路径只认整行，避免 JSON 误伤）；用户发送文件与图片统一走 `@路径`，粘贴或拖入单个本地图片或文本文件路径会自动转换为该写法；粘贴生成的 `@路径` 在输入框内作为整体编辑单元，手打 `@` 不参与。体积上限 `ui.image_max_kb`，开关 `ui.images`；编码/探测在 `cli/images.py`，带转义序列的写入必须走 `app.output.write_raw`（`write` 会把 `ESC` 换成 `?`），随后 `invalidate`。
 
 **图片预算（已定）**：发送前按 `images.max_per_request`（默认 5，渠道/模型可覆盖）裁剪消息附件，超出从最早的开始换成一行占位文本，只保留最新的；模型看不了图时整批不发送、同样以占位文本说明。裁剪只作用于本轮请求，不报错、不重试。
 

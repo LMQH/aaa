@@ -234,6 +234,82 @@ class PasteBufferGuardTests(unittest.TestCase):
         self.assertIn("4 行", submission.expanded_text)
         self.assertEqual(submission.clean_text.strip(), "x")
 
+    def test_pasted_reference_is_atomic_for_backspace_and_delete(self) -> None:
+        buffer, guard = self._guard()
+        buffer.text = "看 "
+        buffer.cursor_position = len(buffer.text)
+        guard.insert_ref("@notes.md")
+        self.assertEqual(buffer.text, "看 @notes.md")
+        self.assertEqual(guard.refs, [paste_mod.TextSpan(2, 11)])
+        submission = guard.submission()
+        self.assertFalse(submission.had_tags)
+        self.assertEqual(submission.clean_text, "看 @notes.md")
+        self.assertEqual(submission.expanded_text, "看 @notes.md")
+        self.assertEqual(buffer.delete_before_cursor(1), "@notes.md")
+        self.assertEqual(buffer.text, "看 ")
+        self.assertEqual(guard.refs, [])
+
+        buffer, guard = self._guard()
+        buffer.text = "看 "
+        buffer.cursor_position = len(buffer.text)
+        guard.insert_ref("@notes.md")
+        buffer.cursor_position = 2
+        self.assertEqual(buffer.delete(1), "@notes.md")
+        self.assertEqual(buffer.text, "看 ")
+        self.assertEqual(guard.refs, [])
+
+    def test_selection_includes_whole_pasted_reference(self) -> None:
+        buffer, guard = self._guard()
+        guard.insert_ref("@a.txt")
+        buffer.insert_text("x")
+        self.assertEqual(buffer.text, "@a.txtx")
+        buffer.cursor_position = 0
+        buffer.start_selection()
+        buffer.cursor_position = 2
+        data = buffer.cut_selection()
+        self.assertEqual(data.text, "@a.txt")
+        self.assertEqual(buffer.text, "x")
+        self.assertEqual(guard.refs, [])
+
+    def test_pasted_reference_undo_redo_and_history(self) -> None:
+        buffer, guard = self._guard()
+        guard.insert_ref("@a.txt")
+        buffer.save_to_undo_stack()
+        buffer.cursor_position = len(buffer.text)
+        buffer.delete_before_cursor(1)
+        self.assertEqual(buffer.text, "")
+        buffer.undo()
+        self.assertEqual(buffer.text, "@a.txt")
+        self.assertEqual(len(guard.refs), 1)
+        buffer.cursor_position = len(buffer.text)
+        self.assertEqual(buffer.delete_before_cursor(1), "@a.txt")
+        self.assertEqual(guard.refs, [])
+
+        buffer, guard = self._guard()
+        buffer._working_lines.appendleft("older")
+        buffer.working_index = 1
+        guard.insert_ref("@a.txt")
+        buffer.history_backward()
+        self.assertEqual(buffer.text, "older")
+        self.assertEqual(guard.refs, [])
+        buffer.history_forward()
+        self.assertEqual(buffer.text, "@a.txt")
+        self.assertEqual(len(guard.refs), 1)
+        buffer.cursor_position = len(buffer.text)
+        self.assertEqual(buffer.delete_before_cursor(1), "@a.txt")
+
+    def test_editing_inside_pasted_reference_drops_atomicity(self) -> None:
+        buffer, guard = self._guard()
+        buffer.text = "ab"
+        buffer.cursor_position = 1
+        guard.insert_ref("@path")
+        self.assertEqual(buffer.text, "a@pathb")
+        self.assertEqual(len(guard.refs), 1)
+        buffer.text = "a@paXthb"
+        self.assertEqual(guard.refs, [])
+        buffer.cursor_position = len(buffer.text)
+        self.assertEqual(buffer.delete_before_cursor(1), "b")
+
     def test_history_stores_expanded_text(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history"

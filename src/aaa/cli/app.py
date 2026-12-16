@@ -698,11 +698,14 @@ class PasteBufferGuard:
     def __init__(self, buffer: Buffer) -> None:
         self.buffer = buffer
         self.tags: List[paste_mod.PasteTag] = []
+        self.refs: List[paste_mod.TextSpan] = []
         self._last_text = buffer.text
         self._last_cursor = buffer.cursor_position
         self._guarding = False
         self._undo_tags: List[List[paste_mod.PasteTag]] = []
+        self._undo_refs: List[List[paste_mod.TextSpan]] = []
         self._redo_tags: List[List[paste_mod.PasteTag]] = []
+        self._redo_refs: List[List[paste_mod.TextSpan]] = []
         self._active_index = buffer.working_index
         self._working_lines_count = len(buffer._working_lines)
         self._tags_by_index: Dict[int, tuple] = {}
@@ -738,14 +741,19 @@ class PasteBufferGuard:
         self._last_text = self.buffer.text
         self._last_cursor = self.buffer.cursor_position
 
+    def _spans(self):
+        return [*self.tags, *self.refs]
+
     def _replace_range(self, start: int, end: int, insert: str, cursor: int) -> None:
         old = self.buffer.text
         new = old[:start] + insert + old[end:]
         self.tags = paste_mod.sync_tags(old, new, self.tags)
+        self.refs = paste_mod.sync_tags(old, new, self.refs)
         self._set_text(new, cursor)
 
     def clear(self) -> None:
         self.tags.clear()
+        self.refs.clear()
         self._last_text = self.buffer.text
         self._last_cursor = self.buffer.cursor_position
 
@@ -767,13 +775,17 @@ class PasteBufferGuard:
                 self._last_cursor = buffer.cursor_position
                 return
             self._tags_by_index[self._active_index] = (
-                self._last_text, [replace(tag) for tag in self.tags],
+                self._last_text,
+                [replace(tag) for tag in self.tags],
+                [replace(span) for span in self.refs],
             )
             saved = self._tags_by_index.get(buffer.working_index)
             if saved is not None and saved[0] == buffer.text:
                 self.tags = [replace(tag) for tag in saved[1]]
+                self.refs = [replace(span) for span in saved[2]]
             else:
                 self.tags = []
+                self.refs = []
             self._active_index = buffer.working_index
             self._working_lines_count = count
             self._last_text = buffer.text
@@ -783,9 +795,10 @@ class PasteBufferGuard:
         if old == new:
             return
         self.tags = paste_mod.sync_tags(old, new, self.tags)
+        self.refs = paste_mod.sync_tags(old, new, self.refs)
         self._last_text = new
         pos = buffer.cursor_position
-        fixed = paste_mod.clamp_cursor(pos, self._last_cursor, self.tags)
+        fixed = paste_mod.clamp_cursor(pos, self._last_cursor, self._spans())
         if fixed != pos:
             self._guarding = True
             try:
@@ -807,7 +820,7 @@ class PasteBufferGuard:
                     self._guarding = False
             return
         pos = buffer.cursor_position
-        fixed = paste_mod.clamp_cursor(pos, self._last_cursor, self.tags)
+        fixed = paste_mod.clamp_cursor(pos, self._last_cursor, self._spans())
         if fixed != pos:
             self._guarding = True
             try:
@@ -830,13 +843,14 @@ class PasteBufferGuard:
             self.on_edit()
         self._sync_loaded_index()
         buffer = self.buffer
-        pos = paste_mod.clamp_cursor(buffer.cursor_position, self._last_cursor, self.tags)
+        pos = paste_mod.clamp_cursor(buffer.cursor_position, self._last_cursor, self._spans())
         old = buffer.text
         if overwrite:
             self._orig_insert_text(
                 data, overwrite=overwrite, move_cursor=move_cursor, fire_event=fire_event,
             )
             self.tags = paste_mod.sync_tags(old, buffer.text, self.tags)
+            self.refs = paste_mod.sync_tags(old, buffer.text, self.refs)
             self._last_text, self._last_cursor = buffer.text, buffer.cursor_position
             return
         self._guarding = True
@@ -848,8 +862,9 @@ class PasteBufferGuard:
         finally:
             self._guarding = False
         self.tags = paste_mod.shift_tags_on_insert(self.tags, pos, len(data))
+        self.refs = paste_mod.shift_tags_on_insert(self.refs, pos, len(data))
         self._last_text = buffer.text
-        self._last_cursor = paste_mod.clamp_cursor(buffer.cursor_position, pos, self.tags)
+        self._last_cursor = paste_mod.clamp_cursor(buffer.cursor_position, pos, self._spans())
 
     def _delete_range(self, start: int, end: int, cursor: int) -> str:
         self._sync_loaded_index()
@@ -857,6 +872,7 @@ class PasteBufferGuard:
         deleted = old[start:end]
         new = old[:start] + old[end:]
         self.tags = paste_mod.drop_tags_in_range(self.tags, start, end)
+        self.refs = paste_mod.drop_tags_in_range(self.refs, start, end)
         self._set_text(new, cursor)
         return deleted
 
@@ -865,7 +881,7 @@ class PasteBufferGuard:
             return ""
         start = max(0, self.buffer.cursor_position - count)
         end = self.buffer.cursor_position
-        start, end = paste_mod.snap_range(start, end, self.tags)
+        start, end = paste_mod.snap_range(start, end, self._spans())
         return self._delete_range(start, end, start)
 
     def _delete(self, count: int = 1) -> str:
@@ -873,7 +889,7 @@ class PasteBufferGuard:
             return ""
         start = self.buffer.cursor_position
         end = min(len(self.buffer.text), start + count)
-        start, end = paste_mod.snap_range(start, end, self.tags)
+        start, end = paste_mod.snap_range(start, end, self._spans())
         return self._delete_range(start, end, start)
 
     def _snap_selection(self) -> None:
@@ -883,7 +899,7 @@ class PasteBufferGuard:
         anchor, cursor = sel.original_cursor_position, self.buffer.cursor_position
         forward = cursor >= anchor
         start, end = sorted((anchor, cursor))
-        start, end = paste_mod.snap_range(start, end, self.tags)
+        start, end = paste_mod.snap_range(start, end, self._spans())
         self._guarding = True
         try:
             if forward:
@@ -922,31 +938,44 @@ class PasteBufferGuard:
     def _save_to_undo_stack(self, clear_redo_stack: bool = True) -> None:
         buffer = self.buffer
         snapshot = [replace(tag) for tag in self.tags]
+        ref_snapshot = [replace(span) for span in self.refs]
         before = len(buffer._undo_stack)
         self._orig_save_undo(clear_redo_stack)
         after = len(buffer._undo_stack)
         while len(self._undo_tags) > after:
             self._undo_tags.pop()
+        while len(self._undo_refs) > after:
+            self._undo_refs.pop()
         if after > before:
             while len(self._undo_tags) < before:
                 self._undo_tags.append([])
+            while len(self._undo_refs) < before:
+                self._undo_refs.append([])
             self._undo_tags.append(snapshot)
+            self._undo_refs.append(ref_snapshot)
         elif after == before and after > 0:
             while len(self._undo_tags) < after:
                 self._undo_tags.append([])
+            while len(self._undo_refs) < after:
+                self._undo_refs.append([])
             self._undo_tags[-1] = snapshot
+            self._undo_refs[-1] = ref_snapshot
         if clear_redo_stack:
             self._redo_tags.clear()
+            self._redo_refs.clear()
 
     def _undo(self) -> None:
         buffer = self.buffer
         while buffer._undo_stack:
             text, pos = buffer._undo_stack.pop()
             tags = self._undo_tags.pop() if self._undo_tags else []
+            refs = self._undo_refs.pop() if self._undo_refs else []
             if text != buffer.text:
                 buffer._redo_stack.append((buffer.text, buffer.cursor_position))
                 self._redo_tags.append([replace(tag) for tag in self.tags])
+                self._redo_refs.append([replace(span) for span in self.refs])
                 self.tags = [replace(tag) for tag in tags]
+                self.refs = [replace(span) for span in refs]
                 self._guarding = True
                 try:
                     buffer.document = Document(text, cursor_position=pos)
@@ -962,7 +991,9 @@ class PasteBufferGuard:
         self._save_to_undo_stack(clear_redo_stack=False)
         text, pos = buffer._redo_stack.pop()
         tags = self._redo_tags.pop() if self._redo_tags else []
+        refs = self._redo_refs.pop() if self._redo_refs else []
         self.tags = [replace(tag) for tag in tags]
+        self.refs = [replace(span) for span in refs]
         self._guarding = True
         try:
             buffer.document = Document(text, cursor_position=pos)
@@ -973,8 +1004,11 @@ class PasteBufferGuard:
     def _reset(self, document: Optional[Document] = None, append_to_history: bool = False) -> None:
         self._orig_reset(document, append_to_history)
         self.tags.clear()
+        self.refs.clear()
         self._undo_tags.clear()
+        self._undo_refs.clear()
         self._redo_tags.clear()
+        self._redo_refs.clear()
         self._tags_by_index.clear()
         self._active_index = self.buffer.working_index
         self._working_lines_count = len(self.buffer._working_lines)
@@ -989,12 +1023,29 @@ class PasteBufferGuard:
         label = paste_mod.file_label(lines)
         self._insert_tag(path, lines, chars, label, "file")
 
+    def insert_ref(self, reference: str) -> None:
+        """插入粘贴生成的 `@路径` 并把它记录成不可分割的编辑单元。"""
+        self._sync_loaded_index()
+        old = self.buffer.text
+        pos = paste_mod.clamp_cursor(
+            self.buffer.cursor_position, self._last_cursor, self._spans(),
+        )
+        new = old[:pos] + reference + old[pos:]
+        self.tags = paste_mod.shift_tags_on_insert(self.tags, pos, len(reference))
+        self.refs = paste_mod.shift_tags_on_insert(self.refs, pos, len(reference))
+        self.refs.append(paste_mod.TextSpan(pos, pos + len(reference)))
+        self.refs.sort(key=lambda span: span.start)
+        self._active_index = self.buffer.working_index
+        self._working_lines_count = len(self.buffer._working_lines)
+        self._set_text(new, pos + len(reference))
+
     def _insert_tag(self, payload: str, lines: int, chars: int, label: str, kind: str) -> None:
         old = self.buffer.text
         pos = paste_mod.clamp_cursor(
-            self.buffer.cursor_position, self._last_cursor, self.tags,
+            self.buffer.cursor_position, self._last_cursor, self._spans(),
         )
         new = old[:pos] + label + old[pos:]
+        self.refs = paste_mod.shift_tags_on_insert(self.refs, pos, len(label))
         shifted = []
         for tag in self.tags:
             if tag.start >= pos:
@@ -1699,7 +1750,7 @@ def _run_application(
                 return
             file_reference = pasted_file_reference(text)
             if file_reference is not None:
-                paste_guard.buffer.insert_text(file_reference)
+                paste_guard.insert_ref(file_reference)
                 return
             lines_threshold = int(settings.get("ui.paste_trigger_lines"))
             chars_threshold = int(settings.get("ui.paste_trigger_chars"))
