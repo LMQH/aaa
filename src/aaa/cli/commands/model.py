@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from ...model.binding import ModelBinder
 from ...model.catalog import Ambiguous, NotFound, Resolved
 from ...model.governance import (
     CHAT_TABLES,
@@ -20,8 +21,6 @@ from ...model.governance import (
     RoleBinding,
     TableEntry,
     audit_target,
-    resolve_role,
-    resolve_table,
     roles_by_group,
     table_names_for_kind,
 )
@@ -148,7 +147,7 @@ def _show_tables(state: AppState) -> None:
                 think = f"  thinking={entry.thinking}" if TABLE_KINDS[name] == MODEL_KIND_LLM and entry.thinking != THINKING_DEFAULT else ""
                 print(f"      [{tag}] {entry.display}{think}")
             try:
-                resolved = resolve_table(name, gov, state.catalog, secret_default)
+                resolved = ModelBinder(state.catalog, gov, secret_default).table(name)
                 for msg in (*resolved.warnings, *audit_target(resolved, state.catalog)):
                     print(f"      ! {sanitize(msg)}")
             except ModelTargetUnavailableError:
@@ -292,7 +291,7 @@ def _format_role_binding(state: AppState, role_id: str, gov: ModelGovernance) ->
         think = f"[{binding.direct.thinking}]" if binding.direct.thinking != THINKING_DEFAULT else ""
         raw_desc = f"直绑:{binding.direct.display}{think}"
     try:
-        resolved = resolve_role(role_id, gov, state.catalog, state.secret_default_ref())
+        resolved = ModelBinder(state.catalog, gov, state.secret_default_ref()).role(role_id)
         target_desc = f"→ {resolved.primary.display}"
         if resolved.fallbacks:
             target_desc += f" (+{len(resolved.fallbacks)} 备选)"
@@ -339,7 +338,7 @@ def _edit_single_type(state: AppState, role_id: str) -> None:
         tname = str(payload)
         if tname == "deep":
             try:
-                resolve_table("deep", gov, state.catalog, state.secret_default_ref())
+                ModelBinder(state.catalog, gov, state.secret_default_ref()).table("deep")
             except ModelTargetUnavailableError as exc:
                 print(f"{GLYPH['fail']} {exc}")
                 return

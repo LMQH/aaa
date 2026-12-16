@@ -6,6 +6,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from agno.tools.function import Function
 
+from ..model.binding import ModelBinder
 from ..model.catalog import Ambiguous, Resolved, resolve_of
 from ..model.governance import (
     MODEL_KIND_LLM,
@@ -18,9 +19,6 @@ from ..model.governance import (
     ModelTargetUnavailableError,
     ResolvedTarget,
     TableEntry,
-    resolve_direct,
-    resolve_role,
-    resolve_table,
 )
 from ..roles import MODEL_AUTO, ROLE_TIERS, AgentRole
 
@@ -47,17 +45,16 @@ def resolve_role_target(
     secret_default_ref: Optional[Any] = None,
 ) -> ResolvedTarget:
     """按角色定义解析执行目标；主身份场景默认走 chat，子代理场景默认走 subagent。"""
+    binder = ModelBinder(catalog, gov, secret_default_ref)
     default_type = ROLE_CHAT if scenario == "main" else ROLE_SUBAGENT
     service_type = SERVICE_AGENT
     model = (getattr(role, "model", MODEL_AUTO) or MODEL_AUTO).strip()
     if not role or not model or model == MODEL_AUTO:
-        return resolve_role(default_type, gov, catalog, secret_default_ref)
+        return binder.role(default_type)
     upper = model.upper()
     if upper in ROLE_TIERS:
-        table = upper.lower()
-        return resolve_table(
-            table, gov, catalog, secret_default_ref,
-            service_type=service_type, role_id=default_type,
+        return binder.table(
+            upper.lower(), service_type=service_type, role_id=default_type,
         )
     resolved, thinking = _parse_direct_ref(catalog, model)
     if isinstance(resolved, Ambiguous):
@@ -67,11 +64,10 @@ def resolve_role_target(
         )
     if not isinstance(resolved, Resolved):
         raise ModelTargetUnavailableError(f"角色 {role.id} 绑定的模型不可用：{model}")
-    return resolve_direct(
+    return binder.direct(
         TableEntry(resolved.ref.provider, resolved.ref.model_id, thinking),
         MODEL_KIND_LLM,
-        service_type,
-        catalog,
+        service_type=service_type,
         role_id=default_type,
     )
 

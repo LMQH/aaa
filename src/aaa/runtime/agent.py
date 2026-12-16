@@ -24,6 +24,7 @@ from ..context.params import compact_threshold, compaction_budget, history_runs
 from ..extensions.loader import ExtensionRegistry, tool_guard
 from ..memory import MemoryEngineError
 from ..memory.host import ActiveMemory, MemoryHost
+from ..model.binding import build_entry_model
 from ..model.catalog import Catalog, ModelRef, vision_of, window_of
 from ..model.governance import THINKING_DEFAULT, ModelGovernance, TableEntry
 from ..plugins import PackSkills
@@ -272,13 +273,6 @@ def _memory_options(
     return options
 
 
-def _build_entry(catalog, entry: TableEntry) -> Model:
-    builder = getattr(catalog, "build_entry", None)
-    if callable(builder):
-        return builder(entry)
-    return catalog.build(entry.provider, entry.model_id)
-
-
 def build_agent(
     catalog: Catalog,
     provider: str,
@@ -315,7 +309,7 @@ def build_agent(
     model = catalog.require(provider, model_id)[1]
 
     main_entry = TableEntry(provider, model_id, thinking)
-    fallback_models = [_build_entry(catalog, entry) for entry in fallback_entries]
+    fallback_models = [build_entry_model(catalog, entry) for entry in fallback_entries]
     compaction = Compaction(
         compact_at_tokens=compact_threshold(window_of(catalog, provider, model_id, model), settings),
         uncompacted_runs=history_runs(settings),
@@ -354,9 +348,9 @@ def build_agent(
         if missing_tools:
             logger.warning("角色 %s 声明的工具不可用：%s", role.id, "、".join(missing_tools))
 
-    model_instance = _build_entry(catalog, main_entry)
+    model_instance = build_entry_model(catalog, main_entry)
     memory_model_instance = (
-        _build_entry(catalog, memory_entry)
+        build_entry_model(catalog, memory_entry)
         if memory == "builtin" and memory_entry is not None
         else model_instance
     )

@@ -44,6 +44,7 @@ from ..memory import (
 )
 from ..memory.host import ActiveMemory
 from ..model import capabilities
+from ..model.binding import ModelBinder
 from ..model.catalog import Catalog, ModelRef, from_config, scope_of
 from ..model.governance import (
     CHAT_TABLE_DEEP,
@@ -55,7 +56,6 @@ from ..model.governance import (
     ROLE_SPECS,
     ROLE_SUBAGENT,
     ROLE_TINY,
-    SERVICE_AGENT,
     THINKING_DEFAULT,
     ModelGovernance,
     ModelTargetUnavailableError,
@@ -64,9 +64,6 @@ from ..model.governance import (
     TableEntry,
     audit_target,
     build_channel_attribution,
-    resolve_direct,
-    resolve_role,
-    resolve_table,
 )
 from ..model.provider import MODEL_KIND_LLM, Channel, ChannelModel
 from ..runtime.agent import build_agent
@@ -105,11 +102,11 @@ def _resolve_host_models(
 ) -> Optional[HostModels]:
     if catalog is None:
         return None
-    gov = settings.governance()
+    binder = ModelBinder(catalog, settings.governance, secret_default)
     host_chat: Optional[HostChatModel] = None
     host_embed: Optional[HostEmbedModel] = None
     try:
-        mem_target = resolve_role(ROLE_MEMORY, gov, catalog, secret_default)
+        mem_target = binder.role(ROLE_MEMORY)
         ch, mod = catalog.require(mem_target.primary.provider, mem_target.primary.model_id)
         if ch is not None and mod is not None:
             host_chat = HostChatModel(
@@ -122,7 +119,7 @@ def _resolve_host_models(
     except (ModelTargetUnavailableError, ValueError, AttributeError):
         pass
     try:
-        emb_target = resolve_role(ROLE_MEMORY_EMBED, gov, catalog, secret_default)
+        emb_target = binder.role(ROLE_MEMORY_EMBED)
         ch, mod = catalog.require(emb_target.primary.provider, emb_target.primary.model_id)
         if ch is not None and mod is not None:
             host_embed = HostEmbedModel(
@@ -147,7 +144,7 @@ def _resolve_knowledge_embed(
     if catalog is None:
         return None
     try:
-        target = resolve_role(ROLE_KNOWLEDGE_EMBED, settings.governance(), catalog)
+        target = ModelBinder(catalog, settings.governance).role(ROLE_KNOWLEDGE_EMBED)
         ch, mod = catalog.require(target.primary.provider, target.primary.model_id)
     except (ModelTargetUnavailableError, ValueError):
         return None
@@ -457,7 +454,7 @@ class AppState:
         memory = _open_memory(settings, catalog, secret_default)
         knowledge = _open_knowledge(settings, catalog)
         memory_target = (
-            resolve_role(ROLE_MEMORY, gov, catalog, secret_default)
+            ModelBinder(catalog, gov, secret_default).role(ROLE_MEMORY)
             if memory == "builtin"
             else None
         )
@@ -1044,38 +1041,28 @@ class AppState:
             return ModelRef(default["provider"], default["model"])
         return ModelRef(self.provider, self.model_id)
 
+    def model_binding(self) -> ModelBinder:
+        """当前目录、治理与默认模型组成的绑定入口。"""
+        return ModelBinder(self.catalog, self.settings.governance, self.secret_default_ref())
+
     def resolved_main_target(self) -> ResolvedTarget:
         if self.active_main_target is not None:
             return self.active_main_target
         entry = TableEntry(self.provider, self.model_id, THINKING_DEFAULT)
         if not callable(getattr(self.catalog, "require", None)):
-            return ResolvedTarget(
-                role_id=ROLE_CHAT,
-                kind=MODEL_KIND_LLM,
-                service_type=SERVICE_AGENT,
-                requested_table=None,
-                effective_table=None,
-                primary=entry,
-                fallbacks=(),
-            )
-        return resolve_direct(
-            entry,
-            MODEL_KIND_LLM,
-            SERVICE_AGENT,
-            self.catalog,
-            role_id=ROLE_CHAT,
-        )
+            return self.model_binding().unpinned(entry, role_id=ROLE_CHAT)
+        return self.model_binding().direct(entry, MODEL_KIND_LLM, role_id=ROLE_CHAT)
 
     def resolved_memory_target(self) -> Optional[ResolvedTarget]:
         if self.memory != "builtin":
             return None
-        return resolve_role(ROLE_MEMORY, self.settings.governance(), self.catalog, self.secret_default_ref())
+        return self.model_binding().role(ROLE_MEMORY)
 
     def resolved_tiny_target(self) -> ResolvedTarget:
-        return resolve_role(ROLE_TINY, self.settings.governance(), self.catalog, self.secret_default_ref())
+        return self.model_binding().role(ROLE_TINY)
 
     def resolved_judge_target(self) -> ResolvedTarget:
-        return resolve_role(ROLE_JUDGE, self.settings.governance(), self.catalog, self.secret_default_ref())
+        return self.model_binding().role(ROLE_JUDGE)
 
     def run_attribution(self) -> Dict[str, Any]:
         return build_channel_attribution(self.resolved_main_target(), self.resolved_memory_target())
@@ -1102,7 +1089,7 @@ class AppState:
         scope: Tuple[ModelRef, ...],
     ) -> Agent:
         memory_target = (
-            resolve_role(ROLE_MEMORY, settings.governance(), catalog, secret_default)
+            ModelBinder(catalog, settings.governance, secret_default).role(ROLE_MEMORY)
             if self.memory == "builtin"
             else None
         )
@@ -1253,14 +1240,7 @@ class AppState:
     def set_model_table(self, table_name: str, *, persist: bool = True) -> ResolvedTarget:
         """将主对话切换到指定 LLM 档位表：先校验与试构，通过后再写盘。"""
         gov = self.settings.governance()
-        target = resolve_table(
-            table_name,
-            gov,
-            self.catalog,
-            self.secret_default_ref(),
-            service_type=SERVICE_AGENT,
-            role_id=ROLE_CHAT,
-        )
+        target = self.model_binding().table(table_name, role_id=ROLE_CHAT)
         candidate_gov = gov.with_role(ROLE_CHAT, RoleBinding.for_table(table_name)) if persist else gov
         candidate_settings = self.settings.with_governance(candidate_gov) if persist else self.settings
         candidate_runnable = self._build_runnable_for(
@@ -1285,12 +1265,8 @@ class AppState:
         thinking: str = THINKING_DEFAULT,
     ) -> ResolvedTarget:
         """将主对话切换到具体 LLM 模型：先校验与试构，通过后再持久化更新 chat 类型绑定。"""
-        target = resolve_direct(
-            TableEntry(provider, model_id, thinking),
-            MODEL_KIND_LLM,
-            SERVICE_AGENT,
-            self.catalog,
-            role_id=ROLE_CHAT,
+        target = self.model_binding().direct(
+            TableEntry(provider, model_id, thinking), MODEL_KIND_LLM, role_id=ROLE_CHAT,
         )
         gov = self.settings.governance()
         candidate_gov = gov.with_role(ROLE_CHAT, RoleBinding.for_entry(target.primary)) if persist else gov
@@ -1313,25 +1289,23 @@ class AppState:
         old_gov = self.settings.governance()
         secret_default = self.secret_default_ref()
 
+        binder = ModelBinder(self.catalog, new_gov, secret_default)
         reverted_deep: Tuple[str, ...] = ()
         try:
-            resolve_table(CHAT_TABLE_DEEP, new_gov, self.catalog, secret_default)
+            binder.table(CHAT_TABLE_DEEP)
             deep_ok = True
         except ModelTargetUnavailableError:
             deep_ok = False
         if not deep_ok:
             new_gov, reverted_deep = new_gov.revert_deep_bindings()
+            binder = ModelBinder(self.catalog, new_gov, secret_default)
 
         old_main = self.resolved_main_target()
         old_mem = self.resolved_memory_target()
 
         new_main = resolve_role_target(self.role_obj, "main", new_gov, self.catalog, secret_default)
-        resolve_role(ROLE_SUBAGENT, new_gov, self.catalog, secret_default)
-        new_mem = (
-            resolve_role(ROLE_MEMORY, new_gov, self.catalog, secret_default)
-            if self.memory == "builtin"
-            else None
-        )
+        binder.role(ROLE_SUBAGENT)
+        new_mem = binder.role(ROLE_MEMORY) if self.memory == "builtin" else None
 
         # 只要实际解析结果变化（含间接表依赖如空 fast 回落 default），即触发试构与重建
         need_rebuild = (
@@ -1403,7 +1377,7 @@ class AppState:
         gov = self.settings.governance()
         reverted_deep: Tuple[str, ...] = ()
         try:
-            resolve_table(CHAT_TABLE_DEEP, gov, new_catalog, new_secret_default)
+            ModelBinder(new_catalog, gov, new_secret_default).table(CHAT_TABLE_DEEP)
             deep_ok = True
         except ModelTargetUnavailableError:
             deep_ok = False

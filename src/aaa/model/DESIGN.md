@@ -19,6 +19,7 @@
 ## 对外接口
 
 - `from_config(config, settings, directory=None) -> Catalog`：配置在构造时绑定（窗口默认、fallback 上限、模型超时），换配置要重建 Catalog；`directory` 是刷新后的能力字典，省略时只用随包快照。
+- `binding.ModelBinder`：角色 / 清单表 / 直绑条目到解析目标与模型实例的统一入口，组合治理快照（或实时取值函数）、目录与 secret 默认模型；`build_entry_model` / `ModelBinder.build*` 是条目构造的唯一入口，内部兼容只实现 `build(provider, model_id)` 的替身目录。
 - `Catalog.require / channels / channel / refs / scope / resolve / entry / vision / max_images / window / max_tokens / cost / build / title_model / fallbacks`（`build` / `fallbacks` 用构造时绑定的 settings）。
 - 解析顺序：整串精确 → 已知渠道 id 最长前缀 → 裸 id 唯一匹配。前缀命中但模型不存在时直接 `NotFound`，不再回落到裸 id 匹配。
 - 失败语义：`require` 抛 `ValueError`，消息面向用户；`resolve` 不抛，返回 `Resolved / Ambiguous / NotFound`，多候选一并返回。

@@ -37,21 +37,18 @@ from ..boundary.policy import (
     signature,
 )
 from ..config.paths import LOG_DIR
+from ..model.binding import ModelBinder
 from ..model.catalog import ModelRef, Resolved, resolve_of, vision_of
 from ..model.governance import (
     CHAT_TABLES,
     ROLE_SUBAGENT,
-    SERVICE_AGENT,
     THINKING_DEFAULT,
     THINKING_LEVELS,
     ModelGovernance,
     ModelTargetUnavailableError,
     ResolvedTarget,
     TableEntry,
-    default_governance,
     merge_model_channels,
-    resolve_role,
-    resolve_table,
 )
 from ..model.provider import MODEL_KIND_LLM
 from ..sandbox import Sandbox, SandboxResult, default_sandbox
@@ -308,34 +305,20 @@ def make_delegation_tools(
     effective_parent = parent_policy or sandbox_policy(mode, effective_base)
     active_sandbox = sandbox if sandbox is not None else default_sandbox()
     effective_secret_default = secret_default_ref or default_model
-
-    def current_governance() -> Optional[ModelGovernance]:
-        if callable(governance):
-            return governance()
-        return governance
+    binder = ModelBinder(catalog, governance, effective_secret_default)
 
     def resolve_actor_target(spec) -> ResolvedTarget:
-        active_gov = current_governance()
         if "model" not in spec:
-            if active_gov is not None:
-                return resolve_role(ROLE_SUBAGENT, active_gov, catalog, effective_secret_default)
-            return ResolvedTarget(
+            if binder.current_governance() is not None:
+                return binder.role(ROLE_SUBAGENT)
+            return binder.unpinned(
+                TableEntry(default_model.provider, default_model.model_id),
                 role_id=ROLE_SUBAGENT,
-                kind=MODEL_KIND_LLM,
-                service_type=SERVICE_AGENT,
-                requested_table=None,
-                effective_table=None,
-                primary=TableEntry(default_model.provider, default_model.model_id),
-                fallbacks=(),
             )
         raw_model = str(spec["model"]).strip()
         lowered = raw_model.lower()
         if lowered in CHAT_TABLES:
-            gov = active_gov if active_gov is not None else default_governance()
-            return resolve_table(
-                lowered, gov, catalog, effective_secret_default,
-                service_type=SERVICE_AGENT, role_id=ROLE_SUBAGENT,
-            )
+            return binder.table(lowered, role_id=ROLE_SUBAGENT)
         thinking = THINKING_DEFAULT
         resolved = resolve_of(catalog, raw_model, models, kind=MODEL_KIND_LLM)
         if not isinstance(resolved, Resolved) and ":" in raw_model:
@@ -346,14 +329,9 @@ def make_delegation_tools(
                     resolved, thinking = candidate, suffix
         if not isinstance(resolved, Resolved):
             raise ValueError(f"委派模型不在可用 chat 范围或名称不唯一：{spec['model']}")
-        return ResolvedTarget(
+        return binder.unpinned(
+            TableEntry(resolved.ref.provider, resolved.ref.model_id, thinking),
             role_id=ROLE_SUBAGENT,
-            kind=MODEL_KIND_LLM,
-            service_type=SERVICE_AGENT,
-            requested_table=None,
-            effective_table=None,
-            primary=TableEntry(resolved.ref.provider, resolved.ref.model_id, thinking),
-            fallbacks=(),
         )
 
     names = _functions(build_tools()).keys()
@@ -590,17 +568,8 @@ def make_delegation_tools(
                     if fn.entrypoint is not None and not iscoroutinefunction(fn.entrypoint):
                         fn.entrypoint = _offload(fn.entrypoint)
                     tools.append(fn)
-            child_model = (
-                catalog.build_entry(selection)
-                if hasattr(catalog, "build_entry")
-                else catalog.build(selection.provider, selection.model_id)
-            )
-            child_fallbacks = [
-                catalog.build_entry(entry)
-                if hasattr(catalog, "build_entry")
-                else catalog.build(entry.provider, entry.model_id)
-                for entry in target.fallbacks
-            ]
+            child_model = binder.build(target)
+            child_fallbacks = binder.build_fallbacks(target)
             options = dict(name=name, model=child_model,
                            tools=tools, instructions=spec["instructions"], telemetry=False)
             if kind == "team":
@@ -632,15 +601,10 @@ def make_delegation_tools(
 
     def list_delegations(run_context: RunContext) -> str:
         """List visible delegation entries, available chat model tables (fast/default/deep), selectable child models and tools."""
-        active_gov = current_governance()
-        gov = active_gov if active_gov is not None else default_governance()
         tables_info = {}
         for table_name in CHAT_TABLES:
             try:
-                resolved = resolve_table(
-                    table_name, gov, catalog, effective_secret_default,
-                    service_type=SERVICE_AGENT, role_id=ROLE_SUBAGENT,
-                )
+                resolved = binder.table(table_name, role_id=ROLE_SUBAGENT)
                 tables_info[table_name] = {
                     "available": True,
                     "primary": resolved.primary.display,

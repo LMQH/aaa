@@ -6,10 +6,10 @@ from typing import Optional
 from ... import trust as trust_mod
 from ...config.settings import save as save_settings
 from ...knowledge import engine_ids
+from ...model.binding import ModelBinder
 from ...model.governance import (
     ROLE_KNOWLEDGE_EMBED,
     ModelTargetUnavailableError,
-    resolve_role,
 )
 from .. import picker
 from ..render import sanitize
@@ -75,7 +75,7 @@ def _knowledge_engine(state: AppState, source: str) -> bool:
     print(f"{GLYPH['ok']} 已保存：{choices[source]}。重启后生效。")
     if source == "builtin":
         try:
-            resolve_role(ROLE_KNOWLEDGE_EMBED, state.settings.governance(), state.catalog)
+            ModelBinder(state.catalog, state.settings.governance).role(ROLE_KNOWLEDGE_EMBED)
         except (ModelTargetUnavailableError, ValueError):
             print("内置知识库需要嵌入模型：请先用 /provide 接入嵌入模型，并在 /model list 中配置 embedding 表。")
     return True
