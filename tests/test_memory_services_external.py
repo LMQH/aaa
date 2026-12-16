@@ -456,7 +456,8 @@ class ServicePluginAndRegistryTest(unittest.TestCase):
         self.assertEqual(loaded["token"], "secret")
         self.assertEqual(loaded["account_id"], "acct")
         self.assertIn('root = "/custom/engine"', self.config_file.read_text(encoding="utf-8"))
-        self.assertEqual(oct(self.config_file.stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":
+            self.assertEqual(oct(self.config_file.stat().st_mode & 0o777), "0o600")
         self.assertTrue(service_config.remove_service("svc"))
         self.assertIsNone(service_config.get_service("svc"))
 

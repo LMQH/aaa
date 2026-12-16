@@ -330,7 +330,7 @@ class MigrationTest(unittest.TestCase):
         other = self.home / "agent" / "agents" / "worker"
         other.mkdir(parents=True)
         (other / "config.toml").write_text(
-            f'[memory]\ndata_root = "{self.old_root}"\n', encoding="utf-8",
+            f'[memory]\ndata_root = "{self.old_root.as_posix()}"\n', encoding="utf-8",
         )
         entries = legacy_entries(self.home)
         self.assertEqual(len(entries), 2)

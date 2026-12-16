@@ -94,7 +94,7 @@ class UninstallBehaviorTest(unittest.TestCase):
             knowledge.mkdir()
             (knowledge / "db").write_text("k")
             (home / "agent" / "agents" / "amaterasu" / "config.toml").write_text(
-                f'[memory]\ndata_root = "{memory}"\n\n[knowledge]\ndata_root = "{knowledge}"\n',
+                f'[memory]\ndata_root = "{memory.as_posix()}"\n\n[knowledge]\ndata_root = "{knowledge.as_posix()}"\n',
                 encoding="utf-8",
             )
             out = io.StringIO()
@@ -117,7 +117,7 @@ class UninstallBehaviorTest(unittest.TestCase):
             home = self._home(root)
             cache = self._cache(root)
             (home / "config.toml").write_text(
-                f'[memory]\ndata_root = "{root}"\n', encoding="utf-8"
+                f'[memory]\ndata_root = "{root.as_posix()}"\n', encoding="utf-8"
             )
             out, err = io.StringIO(), io.StringIO()
             with (
@@ -141,7 +141,7 @@ class UninstallBehaviorTest(unittest.TestCase):
             engine_root.mkdir()
             (engine_root / "state.sqlite3").write_text("db")
             (home / "engine-client.toml").write_text(
-                f'[engine]\nroot = "{engine_root}"\n', encoding="utf-8",
+                f'[engine]\nroot = "{engine_root.as_posix()}"\n', encoding="utf-8",
             )
             with (
                 mock.patch.object(uni, "find_uv", return_value="uv"),
@@ -279,6 +279,7 @@ class UninstallBehaviorTest(unittest.TestCase):
             with (
                 mock.patch.object(uni, "find_uv", return_value="uv"),
                 mock.patch.object(uni, "_tool_installed", return_value=True),
+                mock.patch.object(uni, "_running_from_tool", return_value=False),
                 mock.patch.object(uni, "render_cache_dir", return_value=cache),
                 mock.patch.object(uni.subprocess, "run", return_value=mock.Mock(returncode=3)) as run,
                 redirect_stdout(io.StringIO()),
@@ -297,6 +298,7 @@ class UninstallBehaviorTest(unittest.TestCase):
             with (
                 mock.patch.object(uni, "find_uv", return_value="uv"),
                 mock.patch.object(uni, "_tool_installed", return_value=True),
+                mock.patch.object(uni, "_running_from_tool", return_value=False),
                 mock.patch.object(uni, "render_cache_dir", return_value=cache),
                 mock.patch.object(uni.subprocess, "run", return_value=mock.Mock(returncode=0)) as run,
                 redirect_stdout(io.StringIO()),

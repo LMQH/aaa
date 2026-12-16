@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -76,32 +77,41 @@ class ServiceClient:
             raise MemoryEngineError(f"无法启动 miniviking 引擎：{type(exc).__name__}") from exc
 
     def _connect(self) -> None:
-        try:
-            stream = connect(self.engine_root, timeout=1.0)
-        except IpcError:
-            if not self.auto_start:
-                raise MemoryEngineError("miniviking 引擎未运行")
-            self._spawn()
-            try:
-                wait_for_engine(self.engine_root, timeout=15.0)
-            except IpcError as exc:
-                raise MemoryEngineError(str(exc)) from exc
+        deadline = time.monotonic() + 5.0
+        while True:
             try:
                 stream = connect(self.engine_root, timeout=1.0)
-            except IpcError as exc:
-                raise MemoryEngineError("无法连接 miniviking 引擎") from exc
-        try:
-            stream.write({"jsonrpc": "2.0", "id": 0, "method": "handshake", "params": {}})
-            response = stream.read()
-        except IpcError:
-            stream.close()
-            raise
-        result = response.get("result") if isinstance(response, dict) else None
-        if not isinstance(result, dict) or not result.get("protocol"):
+            except IpcError:
+                if not self.auto_start:
+                    raise MemoryEngineError("miniviking 引擎未运行")
+                self._spawn()
+                try:
+                    wait_for_engine(self.engine_root, timeout=15.0)
+                except IpcError as exc:
+                    raise MemoryEngineError(str(exc)) from exc
+                try:
+                    stream = connect(self.engine_root, timeout=1.0)
+                except IpcError as exc:
+                    raise MemoryEngineError("无法连接 miniviking 引擎") from exc
+            try:
+                stream.write({"jsonrpc": "2.0", "id": 0, "method": "handshake", "params": {}})
+                response = stream.read()
+            except IpcError:
+                stream.close()
+                if time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    continue
+                raise
+            result = response.get("result") if isinstance(response, dict) else None
+            if isinstance(result, dict) and result.get("protocol"):
+                self._stream = stream
+                return
             stream.close()
             error = response.get("error") if isinstance(response, dict) else None
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
             raise IpcError(f"miniviking 握手失败：{error or '无结果'}")
-        self._stream = stream
 
     def _call(self, method: str, params: Optional[dict] = None) -> Any:
         with self._lock:

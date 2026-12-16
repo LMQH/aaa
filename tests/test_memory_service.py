@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import threading
@@ -189,7 +190,8 @@ class UriContractTest(unittest.TestCase):
         self.assertEqual(self.engine.call_tool("viking_search", {"query": "可见"}, b), "没有命中。")
 
     def test_engine_root_and_files_are_private(self) -> None:
-        self.assertEqual(oct(self.root.stat().st_mode & 0o777), "0o700")
+        if os.name != "nt":
+            self.assertEqual(oct(self.root.stat().st_mode & 0o777), "0o700")
         ident = MemoryIdentity(user_id="alice", agent_id="amaterasu")
         result = self.engine.call_tool(
             "viking_remember", {"title": "权限", "content": "文件应为 0600"}, ident,
@@ -199,7 +201,8 @@ class UriContractTest(unittest.TestCase):
 
         parsed = parse_uri(uri)
         path = self.root / "vault" / parsed.account / parsed.user / "agents" / parsed.agent / parsed.kind / parsed.rel
-        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":
+            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
 
     def test_removed_task_is_not_executed_after_cancel(self) -> None:
         task = {
@@ -259,6 +262,7 @@ class PolicyUnitTest(unittest.TestCase):
         policy.set_access("default", "alice", "a", read=False, contribute=True)
         self.assertFalse(policy.can_read("default", "alice", "a"))
         self.assertTrue(policy.can_contribute("default", "alice", "a"))
-        self.assertEqual(oct(policy.path.stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":
+            self.assertEqual(oct(policy.path.stat().st_mode & 0o777), "0o600")
         policy.delete_agent("default", "alice", "a")
         self.assertTrue(policy.can_read("default", "alice", "a"))
