@@ -1,5 +1,6 @@
 """粘贴处理：纯逻辑、临时文件、标签整块编辑与历史展开。"""
 
+import os
 import stat
 import tempfile
 import unittest
@@ -69,7 +70,8 @@ class TempPasteFilesTests(unittest.TestCase):
         path = files.save("hello\nworld")
         self.assertTrue(path.is_file())
         self.assertEqual(path.read_text(encoding="utf-8"), "hello\nworld")
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         directory = files.directory
         files.cleanup()
         self.assertFalse(directory.exists())
