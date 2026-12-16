@@ -151,7 +151,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 ## 十、风险与取舍
 
 - **需要网络自举**：安装依赖 `astral.sh` 与 GitHub/PyPI 可达；离线环境不支持（首版不解决）。
-- **Windows 安装/卸载脚本待下次发版实跑**：`scripts/install.ps1` / `install.cmd` 与 `scripts/uninstall.ps1` / `uninstall.cmd` 已落地并接入 `release.yml` 的 Release 资产；`v0.1.3` 资产不包含这些脚本，待下次发版在 Windows CI 实跑验收。
+- **Windows 卸载脚本待下次发版实跑**：`scripts/install.ps1` / `install.cmd` 已随 `v0.2.0` 进入发布资产；`scripts/uninstall.ps1` / `uninstall.cmd` 已落地并接入 `release.yml`，待下次发版在 Windows CI 实跑验收。
 - **无版本文件**：非 git 环境（下载 sdist 手工安装）版本由构建时注入，不回落 `0.0.0`。
 - **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；正式发版前需完成 PyPI 账号与 2FA/Token 准备。
 - **tag 不可变**：版本一旦发布不复用；错误只能由下一版本修正。

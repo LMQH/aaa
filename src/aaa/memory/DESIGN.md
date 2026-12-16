@@ -1,5 +1,7 @@
 # memory — 记忆
 
+> 计划（未实现）：共享记忆引擎服务、通用服务化引擎协议与第三方服务引擎接入见 [docs/memory-engine-design.md](../../../docs/memory-engine-design.md)。
+
 ## 来源与所有权
 
 - 记忆默认关闭。内置、外置、关闭三态互斥；`/memory` 管理选择，重启才生效。已保存选择与本进程生效来源分开；重建 Agent 不重新选择。

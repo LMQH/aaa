@@ -1,5 +1,7 @@
 # MiniViking：随 aaa 分发的外置记忆引擎
 
+> 计划（未实现）：共享引擎服务化、多实例接入与迁移见 [docs/memory-engine-design.md](../../docs/memory-engine-design.md)。
+
 MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：aaa 提供插件协议、发现、身份与注入，MiniViking 自己管理配置、模型、存储与后台任务。`aaa` 核心不 import 本包；接入只经 `aaa.memory_engines` 入口点（`miniviking = miniviking.aaa_adapter:ENGINE`），与本地文件插件同一契约。开发态（`[tool.uv] package = false`）入口点不可发现，需在 `~/.aaa/memory_engines/miniviking.py` 放一行 shim 导入 `ENGINE`。
 
 ## 机制

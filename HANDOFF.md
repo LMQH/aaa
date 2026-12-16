@@ -2,7 +2,7 @@
 
 - 更新日期：2026-12-16
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0、v0.1.1、v0.1.2 与 v0.1.3，PyPI 渠道可用（`amaterasu-agno-agent`）。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.0，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 当前布局：Agent 家目录 `~/.aaa/agent/agents/<标识>/`（默认 Main Agent `amaterasu`），共享角色库 `~/.aaa/agent/roles/`，注册表 `~/.aaa/agent/agents.json`；用户技能默认只读当前 Agent 的 `skills/`（`skills.user_dirs = "self"`），项目级开发技能 `.aaa/skills/dev/SKILL.md` 需仓库 `skills` 信任。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
@@ -26,11 +26,10 @@
 - `scripts/install.ps1`（PowerShell 5.1+ / 7）与 `scripts/install.cmd`（CMD 入口）自举 `uv`，从 GitHub Release 下载 wheel 与 `SHA256SUMS` 并校验，支持 `-Version` / `-Wheel` / `-Mirror` / `-IndexUrl`，安装后由新版确认数据迁移；Windows 原生无 OS 沙箱，受限模式命令逐条确认。
 - `src/aaa/cli/update.py`：`aaa update` 在 Release wheel 来源下按平台重跑 `install.sh` / `install.ps1`；`tests/test_cli_update.py` 覆盖 Windows 下载与运行 PowerShell 安装脚本。
 - `.github/workflows/release.yml`：`smoke` 矩阵加入 `windows-latest`，通过 `install.cmd -Wheel` 走 `install.ps1` 安装并断言 `aaa --version`；`draft-release` 上传 `install.ps1` / `install.cmd`。`scripts/release.py verify` 按 tag 是否包含这两个脚本要求对应 Release 资产。
-- `README.md`、`docs/release.md` 已同步 Windows 安装说明。`v0.1.3` 已发布资产不包含本改动；本轮未推送、未触发 GitHub。
+- `README.md`、`docs/release.md` 已同步 Windows 安装说明。安装脚本已随 `v0.2.0` 发布；卸载脚本待下次发版。
 
 ## 当前待定与后续
 
-- **CLI 交互与视觉样式优化（已实现，待 owner 验收）**：实施规格 `docs/plans/cli-visual-ux-spec.md` 六切片已落地；规格文件与配套调研 `docs/research/cli-omp-tui-feasibility.md` 待 owner 确认后删除。状态条会话累计用量见 [`docs/handoff/status-token-counters.md`](docs/handoff/status-token-counters.md)。
 - **ChatGPT Plan 技术验证（2026-12-16，暂停）**：C1 完成——本地 mock 确认 Agno `OpenAIResponses` 默认发送 `stream:true`、`store:false`、`developer` 消息、顶层函数工具及 `reasoning`/`include` 字段。真实 SIWC 登录停在 C2：token exchange 返回 `400 invalid_grant`，未保存 token、未调用 `/v1/models` 或 `/v1/responses`；当前账号没有合格 ChatGPT 订阅，等 owner 准备好后继续 C2-C7。
 - **订阅限额与 API 余额查看（2026-12-15，后续独立计划）**：单独设计查看 ChatGPT 订阅限额与各渠道 API 余额的命令；不纳入 `chatgpt-plan`，不改现有 `/usage`，当前不实施。
 - **Windows OS 沙箱（后置专项）**：macOS Seatbelt 与 Linux `bwrap` 已落地；Windows OS 沙箱（Restricted Token + 目录 ACL + MIC）列为独立后置专项，当前显式上报不可用并由外层降级为逐条审批（非交互/子代理硬拒）。
@@ -38,7 +37,7 @@
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖；领队在确认前置任务成功后用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 真实渠道验收；压缩与归档检索 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：iTerm2 扩展键已实测；Terminal.app 不支持扩展键；本机 tmux 3.6a 需 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"`；其余终端（WezTerm、ghostty、VS Code、Warp、Windows Terminal）未真机验证。
-- **发布**：`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再正式 PyPI；已发 v0.1.0–v0.1.3；CI OIDC 自动发布（Trusted Publishing）留后续批次。
+- **发布**：`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再正式 PyPI；已发 v0.1.0–v0.2.0；CI OIDC 自动发布（Trusted Publishing）留后续批次。
 - **平台**：Windows 脚本与 CI 冒烟已补；此前 Windows 实测启动、中文输出、文件/命令工具、后台任务、假模型对话与打包正常。剩余真实终端按键、Windows Terminal/conhost 呈现、按程序指定输出编码。
 - **下一步**：终端键位 iTerm2+tmux 真机合测（SSH 远端 Shift+Enter 不修，已在 `docs/commands.md` 说明）；PyPI Trusted Publishing（机制见 `docs/release.md`）；外部引擎（miniviking）真实召回与 `cached_tokens` 核实。
 - **待办方向（owner 2026-11-25 列入，动工前先出方案）**：1. 补齐算力模型渠道协议（剩余国际站预置、云 IAM、分协议探测待拆）；2. 按真实需求增强工具能力；3. 内置技能当前 16 个（5 个 `create-*` 创建向导与工程/pstack 技能已补齐），后续按使用场景补充；4. 产品语义对齐 [`docs/product-design.md`](docs/product-design.md)，可选 Router 技术层见 [`docs/router-design.md`](docs/router-design.md)；5. Agent 路径架构与角色体系已实施（[`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）；6. `/team` 与 `/workflow` 命令后续单开讨论，当前不实现。
