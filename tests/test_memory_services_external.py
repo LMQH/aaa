@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
+import importlib
 import io
+import ipaddress
 import json
 import os
 import shutil
 import socket
+import ssl
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -23,14 +28,20 @@ from aaa.config import paths
 from aaa.config.settings import Settings
 from aaa.memory import (
     MemoryEngineError,
+    MemoryHost,
     MemoryIdentity,
     engine_ids,
     get_engine,
     service_config,
+    service_plugins,
 )
 from aaa.memory import registry as registry_mod
 from aaa.memory.protocol import RecallQuery
-from aaa.memory.service_external import ServiceProtocolError, ThirdPartyServiceClient
+from aaa.memory.service_external import (
+    ServiceProtocolError,
+    ServiceTransportError,
+    ThirdPartyServiceClient,
+)
 
 
 class _RpcHandler(BaseHTTPRequestHandler):
@@ -96,7 +107,8 @@ class _RpcHandler(BaseHTTPRequestHandler):
                                    "updated_at": None, "score": None}], "total": 1}
         elif method == "tools":
             result = [{"name": "note", "description": "note", "parameters": {"type": "object"},
-                       "read_only": True, "requires_confirmation": False}]
+                       "read_only": True,
+                       "requires_confirmation": bool(getattr(server, "tool_requires_confirmation", False))}]
         elif method == "call_tool":
             if params.get("name") == "fail":
                 self._send(200, {"jsonrpc": "2.0", "id": request.get("id"),
@@ -125,6 +137,46 @@ class _RpcHandler(BaseHTTPRequestHandler):
 
     def _finish(self, request, result):
         self._send(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": result})
+
+
+def _tls_cert(directory: Path):
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+    except ImportError:
+        return None
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName([
+                x509.DNSName("localhost"),
+                x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+            ]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_file = directory / "cert.pem"
+    key_file = directory / "key.pem"
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    ))
+    return cert_file, key_file
 
 
 class ExternalClientTest(unittest.TestCase):
@@ -191,6 +243,60 @@ class ExternalClientTest(unittest.TestCase):
         with self.assertRaises(ServiceProtocolError) as ctx:
             self.client.call_tool("fail", {}, ident)
         self.assertEqual(ctx.exception.code, -32013)
+
+    def test_host_receives_confirmation_requirement_for_remote_tool(self):
+        self.server.tool_requires_confirmation = True
+        host = MemoryHost(self.client, "mock", Settings())
+        self.addCleanup(host.close)
+        self.assertEqual(host.confirm_tool_names(), frozenset({"note"}))
+        self.assertIn("note", host.registered_confirm_names())
+        self.assertEqual(
+            host.call_tool("note", {"x": 7}, MemoryIdentity("alice", "worker")),
+            "tool:note:7",
+        )
+
+    def test_https_verified_and_certificate_failure(self):
+        tmp = Path(tempfile.mkdtemp(prefix="aaa-mem-tls-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        cert = _tls_cert(tmp)
+        if cert is None:
+            self.skipTest("cryptography 不可用，跳过本地 HTTPS 证书测试")
+        cert_file, key_file = cert
+        https_server = ThreadingHTTPServer(("127.0.0.1", 0), _RpcHandler)
+        https_server.token = None
+        https_server.capabilities = ["recall"]
+        https_server.calls = []
+        https_server.observed = []
+        https_server.observe_keys = set()
+        https_server.applied = []
+        https_server.tool_requires_confirmation = False
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+        https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+        thread = threading.Thread(target=https_server.serve_forever, daemon=True)
+        thread.start()
+        endpoint = f"https://127.0.0.1:{https_server.server_address[1]}"
+        try:
+            with self.assertRaises(ServiceTransportError):
+                ThirdPartyServiceClient("tls-bad", {"endpoint": endpoint})
+            original = ssl.create_default_context
+
+            def trusted(*_args, **_kwargs):
+                context = original(*_args, **_kwargs)
+                context.load_verify_locations(cafile=str(cert_file))
+                return context
+
+            with mock.patch("aaa.memory.service_external.ssl.create_default_context", side_effect=trusted):
+                client = ThirdPartyServiceClient("tls", {"endpoint": endpoint})
+                try:
+                    hits = client.recall(RecallQuery("tls", MemoryIdentity("alice", "worker"), 1))
+                    self.assertEqual([h.memory for h in hits], ["hit:tls"])
+                finally:
+                    client.close()
+        finally:
+            https_server.shutdown()
+            https_server.server_close()
+            thread.join(timeout=2.0)
 
     def test_validate_rejects_insecure_remote_http_and_reserved_id(self):
         with self.assertRaises(service_config.ServiceConfigError):
@@ -394,6 +500,43 @@ class ServicePluginAndRegistryTest(unittest.TestCase):
         with mock.patch.object(registry_mod, "ThirdPartyServiceClient", return_value=fake) as cls:
             self.assertIs(get_engine("svc", self.tmp / "data"), fake)
         cls.assert_called_once_with("svc", {"endpoint": "https://memory.example.test"})
+
+    def test_entry_point_plugin_discovery_and_load(self):
+        sentinel = self.tmp / "ep_executed"
+        site = self.tmp / "site"
+        site.mkdir()
+        (site / "ep_plugin.py").write_text(
+            "from pathlib import Path\n"
+            f"Path({str(sentinel)!r}).write_text('ran')\n"
+            "class E:\n"
+            "    def __init__(self, config): self.config = config\n"
+            "    def recall(self, query): return []\n"
+            "def SERVICE(config): return E(config)\n",
+            encoding="utf-8",
+        )
+        dist = site / "demo_service-1.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: demo-service\nVersion: 1.0\n"
+            "Summary: Demo service plugin\n",
+            encoding="utf-8",
+        )
+        (dist / "entry_points.txt").write_text(
+            "[aaa.memory_services]\nepdemo = ep_plugin:SERVICE\n", encoding="utf-8",
+        )
+        old_path = list(sys.path)
+        sys.path.insert(0, str(site))
+        importlib.invalidate_caches()
+        self.addCleanup(sys.path.__setitem__, slice(None), old_path)
+        self.addCleanup(lambda: sys.modules.pop("ep_plugin", None))
+        self.assertIn("epdemo", engine_ids())
+        discovered = {item["id"]: item for item in service_plugins.discover()}
+        self.assertEqual(discovered["epdemo"]["source"], "entry_point")
+        self.assertEqual(discovered["epdemo"].get("version"), "1.0")
+        self.assertFalse(sentinel.exists())
+        engine = get_engine("epdemo", self.tmp / "data")
+        self.assertTrue(sentinel.exists())
+        self.assertEqual(engine.config["id"], "epdemo")
 
     def test_service_record_and_memory_services_plugin_can_combine(self):
         (self.services_dir / "combo.py").write_text(

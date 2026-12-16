@@ -90,6 +90,15 @@
 - 证据位置：`.github/workflows/ci.yml`、`tests/test_memory_service.py`、`tests/test_memory_services_external.py`、`src/aaa/memory/local_ipc.py`。
 - 未覆盖风险：Windows 命名管道测试尚未在本机 macOS 执行，实际结果待 `windows-latest` CI 或 Windows 实机跑出；Windows 上 `msvcrt` 锁与 named pipe 的服务停止/重连行为仍以 CI 结果为准。
 
+### 第三方服务端到端本地验收（2026-12-17）
+
+- 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13），本机回环 mock HTTP/HTTPS 服务、临时证书与临时 entry point 发行元数据，无外网请求。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_memory_services_external test_cli_uninstall`；`uvx ruff==0.17.6 check tests/test_memory_services_external.py tests/test_cli_uninstall.py`。
+- 预期依据：`docs/memory-service-protocol-design.md` v1 的 HTTP(S)/认证/TLS、工具确认、entry point 插件与卸载边界验收项。
+- 结果：38 项 OK（skipped=1，Windows 专用命名管道测试在本机跳过）；ruff 通过。新增覆盖本地 HTTPS 证书校验成功、自签证书校验失败降级、远程工具 `requires_confirmation` 进入 `MemoryHost` 确认集合、临时 dist-info entry point 发现不执行代码与选中加载、卸载删除 `engine-client.toml` 服务记录和 `~/.aaa/memory_services` 插件但不触碰外部服务数据目录。
+- 证据位置：`tests/test_memory_services_external.py`、`tests/test_cli_uninstall.py`。
+- 未覆盖风险：未连接真实第三方 HTTP(S) 服务或真实渠道；HTTPS 测试依赖本机可用的 `cryptography` 生成临时证书，缺失时该用例跳过。
+
 ### Agent 实例与角色体系（2026-12-16）
 
 - 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13）；离线假模型与临时目录隔离 HOME/实例根。

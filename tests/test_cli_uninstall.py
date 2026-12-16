@@ -155,6 +155,33 @@ class UninstallBehaviorTest(unittest.TestCase):
             stop.assert_any_call(engine_root)
             self.assertFalse(home.exists())
 
+    def test_removes_service_records_and_plugins_but_not_external_data(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = self._home(root)
+            cache = self._cache(root)
+            external = root / "external-service-data"
+            external.mkdir()
+            (external / "db").write_text("keep", encoding="utf-8")
+            (home / "engine-client.toml").write_text(
+                '[services.example]\nendpoint = "https://memory.example.test"\n'
+                'auth = "bearer"\ntoken = "placeholder-token"\n',
+                encoding="utf-8",
+            )
+            services = home / "memory_services"
+            services.mkdir()
+            (services / "local.py").write_text("def SERVICE(config): pass\n", encoding="utf-8")
+            with (
+                mock.patch.object(uni, "find_uv", return_value="uv"),
+                mock.patch.object(uni, "_tool_installed", return_value=False),
+                mock.patch.object(uni, "render_cache_dir", return_value=cache),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(uni.run_uninstall(yes=True, home=home), 0)
+            self.assertFalse(home.exists())
+            self.assertTrue((external / "db").is_file())
+            self.assertEqual((external / "db").read_text(encoding="utf-8"), "keep")
+
     def test_removes_symlinked_home(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
