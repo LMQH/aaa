@@ -53,20 +53,21 @@ uv tool install amaterasu-agno-agent
 
 ## 从源码运行（面向开发者与贡献者）
 
-需要 Python 3.11–3.13 与 [uv](https://docs.astral.sh/uv/)：
+需要 Python 3.11–3.13 与 [uv](https://docs.astral.sh/uv/)；开发与完整离线回归用 `uv sync --frozen --extra embedding`（`embedding` 增强组供语义检索测试使用，仅启动核心 CLI 可只用 `uv sync --frozen`）：
 
 ```bash
 git clone https://github.com/LMQH/aaa.git
 cd aaa
-uv sync --frozen
+uv sync --frozen --extra embedding
 scripts/aaa-dev.sh
 ```
 
-`scripts/aaa-dev.sh` 直接以源码运行、不构建 wheel，修改代码后退出重开即可验证；运行 `./tests/run.sh` 可执行全量离线回归测试。
+Windows 原生（PowerShell / CMD）前置步骤相同，最后一步换成 `scripts\aaa-dev.cmd`。入口直接以源码运行、不构建 wheel，以当前目录为工作区；可在任意目录调用脚本的绝对路径，或把调用脚本的 wrapper 放进 `PATH`。离线回归在 macOS / Linux / WSL / Git Bash 用 `./tests/run.sh`，Windows 原生用 `scripts\aaa-test.cmd`。完整环境、测试与提交约定见 [贡献指南](CONTRIBUTING.md)。
 
 ## 更多文档
 
 - [快速开始](docs/quickstart.md)：安装、首次配置与最常用操作。
+- [贡献指南](CONTRIBUTING.md)：开发环境、源码启动、测试与提交约定。
 - [命令手册](docs/commands.md)：完整启动参数、交互键位、非交互 JSON 协议与斜杠命令说明。
 - [扩展与自定义](docs/extending/README.md)：编写技能、工作模式、命令模板、MCP、记忆/知识库引擎与渠道配置。
 - [项目级扩展](docs/extending/project-extensions.md)：仓库内 `.aaa/` 扩展目录与信任门控规则。

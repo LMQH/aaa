@@ -2,7 +2,7 @@
 
 - 更新日期：2026-12-15
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh`；已发 v0.1.0、v0.1.1、v0.1.2 与 v0.1.3，PyPI 渠道可用（`amaterasu-agno-agent`）。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`，项目级开发技能为 `.aaa/skills/dev/SKILL.md`；已发 v0.1.0、v0.1.1、v0.1.2 与 v0.1.3，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
 ## 待下次发版携带：Windows 安装脚本（2026-12-15）
