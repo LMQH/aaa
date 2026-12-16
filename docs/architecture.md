@@ -19,7 +19,7 @@
 
 Agno 拥有全部**执行点**：消息拼装、工具循环、压缩触发、会话写入。本项目只在**装配点**（构造参数、工具、run 级钩子、事件）与**数据**（数据库、文件系统）上扩展。具体禁止：不覆写 `Model.response` / `response_stream`，不修改 `Agent` 内部实现，不自建循环；装配点表达不了的能力宁可不做，不侵入执行点。
 
-**扩展协议（计划，边界已定）**：扩展只挂两类位置——Agno 的公开装配点（工具、运行前后钩子、工具中间件、事件流、提示词与会话数据接口）和 aaa 自有层（CLI、配置、`boundary.PolicySource`、`model.API_CLASSES`、插件发现）。不开放改写 Agno 执行路径的扩展：两次模型请求之间没有注入点，运行中改上下文、换压缩算法、同一会话内切换路径都不做。协议归 aaa：扩展只看到 aaa 的接口，由 aaa 翻译到装配点，Agno 升级只改这一层。扩展注册的工具必须声明能力名与确认规则，才进入 `boundary` 的权限模型。最小稳定面与实施顺序见 `HANDOFF.md`。
+**扩展协议（已实现）**：扩展只挂两类位置——Agno 的公开装配点（工具、运行前后钩子、工具中间件、事件流、提示词与会话数据接口）和 aaa 自有层（CLI、配置、`boundary.PolicySource`、`model.API_CLASSES`、插件发现）。不开放改写 Agno 执行路径的扩展：两次模型请求之间没有注入点，运行中改上下文、换压缩算法、同一会话内切换路径都不做。协议归 aaa：扩展只看到 aaa 的接口，由 aaa 翻译到装配点，Agno 升级只改这一层。扩展注册的工具必须声明能力名与确认规则，才进入 `boundary` 的权限模型。现行协议与不变量见 [`src/aaa/extensions/DESIGN.md`](../src/aaa/extensions/DESIGN.md) 与 [`docs/extending/extensions.md`](extending/extensions.md)。
 
 **成本治理只在运行之外**：`usage` 只做 run 结束后的用量归因；金额入账时冻结，改价不改历史。不做在线预算、阶梯降级与条目流。
 

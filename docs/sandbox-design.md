@@ -44,7 +44,7 @@
 ## 五、统一工具面与沙箱外工具
 
 - **内置工具常驻**：文件与检索、受管进程、任务清单三档统一装配，不再按权限模式裁剪（`run_powershell` 仍按平台可执行文件有无装配，`web_search`、记忆与知识库仍按各自功能开关启停）。
-- **技能脚本**：禁用 Agno 原生直接起子进程、绕过沙箱的技能脚本执行器；统一引导模型经受沙箱保护的 `run_shell_command` 执行技能脚本，天然继承三档写边界。
+- **技能脚本**：所有技能脚本清单可见且 `get_skill_script` 只读；不提供原生直接执行通道，脚本统一经 `run_shell_command` 执行，继承三档写边界与审批规则。
 - **MCP 与 Python 扩展工具**：OS 沙箱无法覆盖外部服务或进程内扩展。仅当工具显式声明只读（如 MCP `readOnlyHint: true` 或扩展声明只读元数据）时，在受限模式下按只读放行；其余未声明只读的工具在 `read-only` 与 `workspace-write` 下统一视为沙箱外有副作用动作，按交互偏好轴走审批（彻底静默档直接拒绝），`danger-full-access` 下放行。
 - **既有契约保留**：外置记忆与知识库插件维持受信任进程内插件契约（自行声明确认规则，不承诺沙箱）；`create_plugin`、`create_skill` 保持任何模式下必问。
 
@@ -69,7 +69,7 @@
 |---|---|
 | `boundary` | 声明正交的 `SandboxPolicy`（写根与顶层只读目录）与 `ApprovalPolicy`（三档交互偏好），维护危险命令清单与调用前拦截判定；不再按模式裁剪能力名 |
 | `sandbox` | 独立子进程沙箱执行模块：可用性探针、平台适配、写策略落实、结构化违规返回；不装配工具、不读配置、不做审批、不认识 agent 与文件 RPC |
-| `runtime` | 装配统一工具面（禁用 Agno 原生绕沙箱技能脚本执行）；把 `SandboxPolicy` 与 `ApprovalPolicy` 接入工具与委派；移除 `tools_for_mode` 权限裁剪分支 |
+| `runtime` | 装配统一工具面（技能脚本只读，执行经受沙箱保护的 `run_shell_command`）；把 `SandboxPolicy` 与 `ApprovalPolicy` 接入工具与委派；移除 `tools_for_mode` 权限裁剪分支 |
 | `tools` | 内置文件与命令工具始终装配；命令经 `sandbox` 执行，文件工具在进程内消费同一 `SandboxPolicy` 校验写入并取消敏感读排除 |
 | `cli` | 三模式与交互偏好选择、审批交互、无沙箱降级状态提示；不参与工具裁剪 |
 

@@ -1,12 +1,12 @@
 # 技能
 
-技能是给模型的领域说明：一个含 `SKILL.md` 的目录，发现、索引披露与正文读取由 Agno 原生 `agno.skills` 承担，aaa 只在装配点提供目录、来源标签与技能包过滤。技能还可携带 `references/` 参考文档与 `scripts/` 可执行脚本。
+技能是给模型的领域说明：一个含 `SKILL.md` 的目录，发现、索引披露与正文读取由 Agno 原生 `agno.skills` 承担，aaa 只在装配点提供目录、来源标签与技能包过滤。技能还可携带 `references/` 参考文档与 `scripts/`、`bin/` 脚本。
 
 ## 位置与命名
 
-- 用户目录：默认读取 `~/.aaa/skills/` 与 `~/.agents/skills/`（同名前者优先，写入落首项）；可通过 `/config` 的 `skills.user_enabled`（默认 `true`，一键启停用户级技能发现）与 `skills.user_dirs`（支持逗号或分号分隔多路径及 `~`，先写者同名优先）调整，均在重启后生效
+- 用户目录：默认只读取当前 Agent 自己的 `skills/`（`skills.user_dirs` 默认 `self`，默认 Main Agent 为 `amaterasu`，路径 `~/.aaa/agent/agents/<当前 Agent>/skills/`）；写入落首项。可通过 `/config` 的 `skills.user_enabled`（默认 `true`，一键启停用户级技能发现）与 `skills.user_dirs`（支持逗号或分号分隔多路径及 `~`，先写者同名优先）调整，均在重启后生效；跨 Agent 共享目录（如 `~/.agents/skills`）需显式配置。
 - 随包目录：`aaa/builtin_skills/<技能名>/SKILL.md`（内置技能保持常开）
-- 项目目录：仓库 `.aaa/skills/<技能名>/SKILL.md`
+- 项目目录：仓库 `.aaa/skills/<技能名>/SKILL.md`，需仓库信任（`skills` 类别）
 - 技能名取 frontmatter 的 `name`，缺省用目录名；发现任意深度，含 `SKILL.md` 的目录即技能且不再下钻（点目录与 `references/` 等支持目录不进）。同名时后装配的覆盖先装配的：装配时每个技能目录一个 loader，按 builtin → user → project 传入，因此优先级为 project > user（按 `skills.user_dirs` 顺序先写优先）> builtin。
 
 启动时扫描一次，改完要重启 aaa。
@@ -41,6 +41,8 @@ description: 发布前检查版本、锁文件与变更记录。用户说“发�
 - frontmatter 由 Agno 按 `yaml.safe_load` 解析，标准 YAML 语法可用；解析失败回落为逐行 `key: value`。
 - `description` 必填：它是 `/skills` 展示与模型判断“要不要读”的唯一依据，写清触发场景。
 - `name` 与目录名保持一致的目的是避免误解，索引实际用的是发现时的技能名。
+- `disable-model-invocation: true`（可选，用户/项目自定义技能适用）：声明为仅限手动调用。该技能不进系统提示词索引，模型调用 `get_skill_instructions` 会被拒绝；用户输入 `$<技能名>` 或 `¥<技能名>` 仍会把正文注入当轮消息。内置技能不声明此字段，均允许模型自主调用。
+- 技能没有专属斜杠命令：显式调用统一为消息内的 `$<技能名>` 或 `¥<技能名>`（与 `@文件` 同管线展开），`/skills` 只用于查看清单。
 
 ## 模型怎么用它
 
@@ -48,7 +50,7 @@ description: 发布前检查版本、锁文件与变更记录。用户说“发�
 - 模型按需调用 `get_skill_instructions(skill_name)` 读取正文（返回含技能目录绝对路径 `skill_path`）；调用 `get_skill_reference(skill_name, reference_path)` 读取 `references/` 下的文档；调用 `get_skill_script(skill_name, script_path)` 读取 `scripts/` 或 `bin/` 下的脚本正文（只读，返回脚本绝对路径）。
 - 脚本执行没有独立通道，统一用 `run_shell_command` 运行脚本绝对路径（如 `["node", "<skill_path>/bin/archify.mjs", …]`），从而共用同一套沙箱、审批、提权、超时与输出限制；`get_skill_script(execute=true)` 直接拒绝并提示改用命令工具。
 - 引用与脚本各自限定在技能目录的 `references/`、`scripts/` 与 `bin/` 子目录内；发现期列入的文件才可读取，路径解析到技能目录外（含符号链接逃逸）会被安全检查拒绝。`SKILL.md` 本身若是指向目录外的符号链接，Agno 会照常读取链接目标内容，不做拦截。
-- `get_skill_instructions`、`get_skill_reference` 与 `get_skill_script`（只读）所有技能在所有权限模式可用；脚本执行走 `run_shell_command`，按权限轴与交互偏好轴判定。包内 `create-extension` 的引用随 wheel 提供（源码布局是指向 `docs/extending/` 的 `references` 符号链接），使用时不需要检出 aaa 源码。
+- `get_skill_instructions`、`get_skill_reference` 与 `get_skill_script`（只读）在所有权限模式可用；标记 `disable-model-invocation: true` 的手动技能不进索引且 `get_skill_instructions` 拒绝，只可通过 `$<技能名>` 或 `¥<技能名>` 由用户显式触发。脚本执行走 `run_shell_command`，按权限轴与交互偏好轴判定。包内 `create-extension` 的引用随 wheel 提供（源码布局是指向 `docs/extending/` 的 `references` 符号链接），使用时不需要检出 aaa 源码。
 
 ## 查看
 
@@ -58,7 +60,7 @@ description: 发布前检查版本、锁文件与变更记录。用户说“发�
 
 ## 创建方式
 
-- 让 agent 调用 `create_skill(name=..., content=...)`，写入当前生效的首个用户级技能目录（`skills.user_dirs` 首项，默认 `~/.aaa/skills`）；若 `skills.user_enabled=false` 则拒绝创建并提示先在 `/config` 开启。每次写入需要确认；同名已存在时默认拒绝，要覆盖须显式确认。
+- 使用内置 `create-skill` 技能：让 agent 创建或修改技能，它会按本指南生成 `SKILL.md` 并调用 `create_skill(name=..., content=...)`，写入当前生效的首个用户级技能目录（`skills.user_dirs` 首项）；若 `skills.user_enabled=false` 则拒绝创建并提示先在 `/config` 开启。每次写入需要确认；同名已存在时默认拒绝，要覆盖须显式确认。
 - 或直接建目录写文件。
 
 ## 生效

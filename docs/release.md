@@ -17,7 +17,7 @@
 
 | 渠道 | 内容 | 定位 |
 |---|---|---|
-| GitHub Release | wheel + sdist + `install.sh` + `install.ps1` + `install.cmd` + `SHA256SUMS` | **首版主渠道**：CI 三平台冒烟并生成草稿 Release，产出唯一构建物 |
+| GitHub Release | wheel + sdist + `install.sh` + `uninstall.sh` + `install.ps1` + `uninstall.ps1` + `install.cmd` + `uninstall.cmd` + `SHA256SUMS` | **首版主渠道**：CI 三平台冒烟并生成草稿 Release，产出唯一构建物 |
 | testPyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent` | **首版发前彩排**：本机 `uv publish` 验证元数据与上传流程，不向普通用户主推 |
 | PyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent`，命令名 `aaa` | **首版正式渠道**：包名已拍板不改；`testPyPI` 彩排通过后，由本机用同一份产物直接正式发布 |
 | Homebrew tap | 指向 PyPI 的 formula | 后续可选，首版不做 |
@@ -32,8 +32,11 @@
 scripts/
   release.py         # 唯一入口：preflight / tag / verify
   install.sh         # POSIX 安装：macOS / Ubuntu / Arch / WSL
+  uninstall.sh       # POSIX 卸载：移除 uv 工具安装并清理 ~/.aaa
   install.ps1        # Windows PowerShell 安装：PowerShell 5.1+ / 7
+  uninstall.ps1      # Windows PowerShell 卸载：移除 uv 工具安装并清理 ~/.aaa
   install.cmd        # Windows CMD 入口：调用或下载 install.ps1
+  uninstall.cmd      # Windows CMD 入口：调用或下载 uninstall.ps1
 .aaa/
   skills/release/    # Agent 操作规程（SKILL.md）
 .github/workflows/
@@ -49,11 +52,23 @@ docs/release.md      # 本文
 ```bash
 # macOS / Linux / WSL
 curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/install.sh | sh
+
+# 卸载（移除程序并清理 ~/.aaa；交互确认，非交互环境加 --yes）
+aaa uninstall
+
+# 命令不可用或安装损坏时也可运行卸载脚本
+curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/uninstall.sh | sh
 ```
 
 ```powershell
 # Windows（PowerShell / CMD；可选 -Version vX.Y.Z / -Wheel 路径 / -Mirror cn）
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/LMQH/aaa/releases/latest/download/install.ps1 | iex"
+
+# 卸载（移除程序并清理 ~/.aaa；交互确认，非交互环境加 -Yes）
+aaa uninstall
+
+# 命令不可用或安装损坏时也可运行卸载脚本
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/LMQH/aaa/releases/latest/download/uninstall.ps1 | iex"
 ```
 
 | 不变量 | 拦截的故障 |
@@ -136,7 +151,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 ## 十、风险与取舍
 
 - **需要网络自举**：安装依赖 `astral.sh` 与 GitHub/PyPI 可达；离线环境不支持（首版不解决）。
-- **Windows 安装脚本待下次发版实跑**：`scripts/install.ps1` 与 `scripts/install.cmd` 已落地并接入 `release.yml` 的 Windows 冒烟与 Release 资产；`v0.1.3` 资产不包含这两个脚本，待下次发版在 Windows CI 实跑验收。
+- **Windows 安装/卸载脚本待下次发版实跑**：`scripts/install.ps1` / `install.cmd` 与 `scripts/uninstall.ps1` / `uninstall.cmd` 已落地并接入 `release.yml` 的 Release 资产；`v0.1.3` 资产不包含这些脚本，待下次发版在 Windows CI 实跑验收。
 - **无版本文件**：非 git 环境（下载 sdist 手工安装）版本由构建时注入，不回落 `0.0.0`。
 - **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；正式发版前需完成 PyPI 账号与 2FA/Token 准备。
 - **tag 不可变**：版本一旦发布不复用；错误只能由下一版本修正。
