@@ -87,6 +87,18 @@ def iter_skill_dirs(root: Path) -> List[Path]:
     return found
 
 
+def _is_manual_only(skill) -> bool:
+    """frontmatter 的 `disable-model-invocation: true`：仅限用户手动 `$<技能名>` 调用。"""
+    try:
+        meta, _ = _frontmatter(
+            (Path(skill.source_path) / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+        )
+    except (OSError, UnicodeError):
+        return False
+    raw = meta.get("disable-model-invocation", meta.get("disable_model_invocation"))
+    return str(raw).strip().lower() in ("true", "yes", "1")
+
+
 def _pack_description(pack_dir: Path) -> str:
     """包目录里 `PACK.md` 的 `description`；缺失或读不了时为空串。"""
     try:
@@ -112,6 +124,9 @@ class PackSkills(Skills):
         self._member_pack = member_pack
         self._packs = list(packs)
         self._extend_bin_scripts()
+        self._manual_skills = frozenset(
+            name for name, skill in self._skills.items() if _is_manual_only(skill)
+        )
 
     def _extend_bin_scripts(self) -> None:
         """脚本清单不止 scripts/：bin/ 下的文件同样递归列入（路径相对技能根）。"""
@@ -143,6 +158,12 @@ class PackSkills(Skills):
         return tools
 
     def _get_skill_instructions(self, skill_name: str) -> str:
+        if skill_name in self._manual_skills:
+            return json.dumps({
+                "error": f"Skill '{skill_name}' 仅限手动调用（请用 $<技能名> 或 ¥<技能名> 显式触发），模型不能主动读取",
+                "skill_name": skill_name,
+                "manual_only": True,
+            }, ensure_ascii=False)
         result = super()._get_skill_instructions(skill_name)
         try:
             data = json.loads(result)
@@ -216,6 +237,14 @@ class PackSkills(Skills):
 
     def get_system_prompt_snippet(self) -> str:
         snippet = super().get_system_prompt_snippet()
+        if self._manual_skills:
+            def drop_manual(match: "re.Match[str]") -> str:
+                block = match.group(0)
+                found = re.search(r"<name>(.*?)</name>", block)
+                if found and found.group(1) in self._manual_skills:
+                    return ""
+                return block
+            snippet = _SKILL_BLOCK_RE.sub(drop_manual, snippet)
         if not self._packs:
             return snippet
         members: Dict[str, List[str]] = {pack.name: [] for pack in self._packs}

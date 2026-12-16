@@ -203,6 +203,44 @@ class ScriptAccessTest(unittest.TestCase):
         self.assertIn(expected, rejected["error"])
 
 
+class ManualOnlyTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "skills"
+        _write(
+            self.root / "auto-skill" / "SKILL.md",
+            "---\nname: auto-skill\ndescription: 自动说明\n---\n自动正文",
+        )
+        _write(
+            self.root / "manual-skill" / "SKILL.md",
+            "---\nname: manual-skill\ndescription: 手动说明\n"
+            "disable-model-invocation: true\n---\n手动正文",
+        )
+
+    def test_manual_skill_hidden_from_model_but_dollar_expands(self) -> None:
+        from aaa.cli.app import expand_user_message
+
+        skills, _ = plugins.build_skills([(self.root, "user")])
+        snippet = skills.get_system_prompt_snippet()
+        self.assertIn("auto-skill", snippet)
+        self.assertNotIn("manual-skill", snippet)
+        rejected = json.loads(skills._get_skill_instructions("manual-skill"))
+        self.assertTrue(rejected.get("manual_only"))
+        self.assertIn("手动调用", rejected["error"])
+        auto = json.loads(skills._get_skill_instructions("auto-skill"))
+        self.assertIn("自动正文", auto["instructions"])
+        text, _, _ = expand_user_message("$manual-skill 开始", skills)
+        self.assertIn('<skill name="manual-skill">', text)
+        self.assertIn("手动正文", text)
+
+    def test_builtin_skills_allow_model_invocation(self) -> None:
+        skills, _ = plugins.build_skills([(plugins.BUILTIN_SKILLS_DIR, "builtin")])
+        self.assertFalse(skills._manual_skills)
+        snippet = skills.get_system_prompt_snippet()
+        for skill in skills.get_all_skills():
+            self.assertIn(f"<name>{skill.name}</name>", snippet)
+
+
 class TrustFingerprintTest(unittest.TestCase):
     def test_nested_files_and_pack_doc_are_fingerprinted(self) -> None:
         root = self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())) / "skills"
