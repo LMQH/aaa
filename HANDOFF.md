@@ -90,6 +90,15 @@
 - 证据位置：`.github/workflows/ci.yml`、`tests/test_memory_service.py`、`tests/test_memory_services_external.py`、`src/aaa/memory/local_ipc.py`。
 - 未覆盖风险：Windows 命名管道测试尚未在本机 macOS 执行，实际结果待 `windows-latest` CI 或 Windows 实机跑出；Windows 上 `msvcrt` 锁与 named pipe 的服务停止/重连行为仍以 CI 结果为准。
 
+### 真实渠道记忆治理端到端（2026-12-17）
+
+- 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13）；`P3.1` 在隔离临时 HOME 中复制本机 Main Agent 配置与密钥，使用真实模型渠道，不写真实会话库；第三方服务为本地回环 mock HTTP/JSON-RPC 服务。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P3.1 --keep-temp`；真实对话要求模型调用 `viking_remember` 写入记忆，随后执行 `/memory cognition promote`、`list`、`export`、`/memory access contribute off/on` 与 `/memory block add/list/remove`。
+- 预期依据：`docs/memory-engine-design.md` 与 `docs/memory-service-protocol-design.md` 的用户认知治理、第三方服务配置与真实渠道联调要求。
+- 结果：PASS（1/1）。`/memory service add/list/test` 握手成功且列表不显示 token；`/memory engine external:miniviking` 重启后生效；真实渠道调用 `viking_remember` 落盘并成功提升为用户认知；认知列表、贡献权限开关、禁记词表与导出全通。测试额外修复 e2e 临时根目录过长导致 macOS Unix socket 超限的问题（e2e 临时目录改用短路径 `/tmp`）。
+- 证据位置：`tests/e2e.py`、`tests/pty_cases.py`、`tests/README.md`；运行临时目录因 `--keep-temp` 保留在 `/tmp/aaa-e2e-run-8tc0lk2m`。
+- 未覆盖风险：真实渠道只验证了单 Agent、单次写入与用户认知治理；第三方服务仍是本地 mock，未连接真实第三方供应商；真实渠道下的第三方服务回忆召回未单独断言。
+
 ### 第三方服务端到端本地验收（2026-12-17）
 
 - 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13），本机回环 mock HTTP/HTTPS 服务、临时证书与临时 entry point 发行元数据，无外网请求。

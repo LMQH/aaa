@@ -9,12 +9,15 @@ import atexit
 import json
 import os
 import pty
+import re
 import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1086,6 +1089,235 @@ _session_query.generate_title = lambda *args, **kwargs: "TRIAGE"
         record(name, "PASS", "未批准不发模型、面板批准、自动续跑、额度暂停、跨模式显式恢复、完成记录")
     finally:
         repl.close()
+
+
+def _set_config_section(path: Path, section: str, values: dict[str, object]) -> None:
+    """只在指定 TOML 段内写入键值，保留其余段与既有内容。"""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    header = f"[{section}]"
+    try:
+        start = lines.index(header)
+    except ValueError:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append(header)
+        start = len(lines) - 1
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("[")), len(lines))
+    for key, value in values.items():
+        rendered = f"{key} = {json.dumps(value)}"
+        for i in range(start + 1, end):
+            if re.match(rf"^\s*{re.escape(key)}\s*=", lines[i]):
+                lines[i] = rendered
+                break
+        else:
+            lines.insert(end, rendered)
+            end += 1
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class _E2EServiceHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def _send(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        server = self.server
+        if self.path != "/v1/rpc":
+            self._send(404, {"error": {"code": -32601, "message": "not found"}})
+            return
+        length = int(self.headers.get("Content-Length") or "0")
+        raw = self.rfile.read(length)
+        if server.token and self.headers.get("Authorization") != f"Bearer {server.token}":
+            self._send(401, {"jsonrpc": "2.0", "id": None,
+                              "error": {"code": -32012, "message": "unauthorized",
+                                        "data": {"category": "auth", "retryable": False}}})
+            return
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send(400, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32700, "message": "bad json"}})
+            return
+        method = request.get("method")
+        server.calls.append(method)
+        if method == "handshake":
+            result = {
+                "protocol": "aaa-memory-service", "protocol_version": 1,
+                "server": {"name": "e2e-memory", "version": "1.0.0"},
+                "capabilities": ["recall", "health", "status"],
+                "limits": {"max_request_bytes": 1024 * 1024},
+            }
+        elif method == "health":
+            result = {"status": "ok"}
+        elif method == "status":
+            result = {"state": "ready"}
+        elif method in ("recall", "observe"):
+            result = []
+        else:
+            self._send(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                             "error": {"code": -32601, "message": "method not found"}})
+            return
+        self._send(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": result})
+
+
+def memory_governance_case(record, make_home) -> None:
+    """P3.1 真实渠道记忆治理闭环：服务记录 -> 引擎切换 -> 对话写入召回 -> 用户认知治理。"""
+    name = "P3.1 真实渠道记忆治理（PTY）"
+    home = make_home()
+    work = _tempdir("aaa-ws-")
+    config = agent_dir(home) / "config.toml"
+    _set_config_section(config, "memory", {"source": "off", "user_id": "default"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _E2EServiceHandler)
+    server.token = "e2e-token-only"  # type: ignore[attr-defined]
+    server.calls = []  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}"
+    repl = None
+    try:
+        repl = PtyRepl(home, work, bootstrap=None)
+        if not repl.wait_for("❯", timeout=20):
+            record(name, "FAIL", f"REPL 未就绪；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send(f"/memory service add e2e {endpoint} --auth bearer --token e2e-token-only\r")
+        if not repl.wait_for("已保存第三方记忆服务", timeout=15):
+            record(name, "FAIL", f"/memory service add 未保存；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory service list\r")
+        if not repl.wait_for("token=已设置", timeout=10):
+            record(name, "FAIL", f"/memory service list 未显示服务记录；尾部：{repl.buffer[-500:]!r}")
+            return
+        if "e2e" not in repl.buffer or "e2e-token-only" in repl.buffer:
+            record(name, "FAIL", f"/memory service list 泄漏 token 或未列服务；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory service test e2e\r")
+        if not repl.wait_for("握手成功", timeout=15):
+            record(name, "FAIL", f"/memory service test 未握手；尾部：{repl.buffer[-500:]!r}")
+            return
+        if "handshake" not in server.calls or "health" not in server.calls:
+            record(name, "FAIL", f"mock 服务未收到握手/健康检查：{server.calls}")
+            return
+
+        repl.buffer = ""
+        repl.send("/memory engine external:miniviking\r")
+        if not repl.wait_for("已保存", timeout=10):
+            record(name, "FAIL", f"/memory engine 未保存；尾部：{repl.buffer[-500:]!r}")
+            return
+        if repl.wait_for("开启完整能力", timeout=2):
+            repl.send("\x1b[B\r")  # 否：跳过在线安装，保留离线可测路径
+            repl.wait_for("已跳过", timeout=10)
+        repl.close()
+        repl = None
+
+        repl = PtyRepl(home, work, bootstrap=None)
+        if not repl.wait_for("❯", timeout=20):
+            record(name, "FAIL", f"重启后 REPL 未就绪；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory cognition list\r")
+        if not repl.wait_for("用户认知", timeout=20):
+            record(name, "FAIL", f"重启后记忆引擎未生效；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        memories = home / ".aaa" / "engine" / "vault" / "default" / "default" / "agents" / "amaterasu" / "memories"
+        before = {p for p in memories.rglob("*.md")} if memories.exists() else set()
+        repl.buffer = ""
+        repl.send(
+            '请调用 viking_remember 工具写入记忆，title 为「用户偏好E2E」，'
+            'content 为「用户偏好简洁的架构设计。」。调用成功后只回复 DONE。\r'
+        )
+        if not repl.wait_for("DONE", timeout=180):
+            record(name, "FAIL", f"真实渠道未完成记忆写入；尾部：{repl.buffer[-600:]!r}")
+            return
+        repl.buffer = ""
+        if not repl.wait_for("Shift+Tab 切换工作模式", timeout=60):
+            record(name, "FAIL", f"真实渠道回答后未回到空闲；尾部：{repl.buffer[-600:]!r}")
+            return
+        new_files = []
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            new_files = [p for p in memories.rglob("*.md")] if memories.exists() else []
+            new_files = [p for p in new_files if p not in before]
+            if new_files:
+                break
+            time.sleep(0.2)
+        if not new_files:
+            record(name, "FAIL", f"真实渠道未调用 viking_remember 落盘；尾部：{repl.buffer[-600:]!r}")
+            return
+        path = new_files[0]
+        uri = f"viking://default/default/agents/amaterasu/memories/{path.relative_to(memories).as_posix()}"
+
+        repl.buffer = ""
+        repl.send(f"/memory cognition promote {uri}\r")
+        if not repl.wait_for("确认将", timeout=10):
+            record(name, "FAIL", f"/memory cognition promote 未请求确认；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.send("\x1b[A\r")  # 确认提升
+        if not repl.wait_for("已提升", timeout=15):
+            record(name, "FAIL", f"用户认知提升失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory cognition list\r")
+        if not repl.wait_for("用户认知（", timeout=10) or "用户偏好E2E" not in repl.buffer:
+            record(name, "FAIL", f"用户认知列表未显示提升项；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        repl.buffer = ""
+        repl.send("/memory access contribute off\r")
+        if not repl.wait_for("贡献=关", timeout=10):
+            record(name, "FAIL", f"/memory access 关闭贡献失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory access contribute on\r")
+        if not repl.wait_for("贡献=开", timeout=10):
+            record(name, "FAIL", f"/memory access 恢复贡献失败；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        repl.buffer = ""
+        repl.send("/memory block add E2E禁词\r")
+        if not repl.wait_for("已更新禁记词表", timeout=10):
+            record(name, "FAIL", f"/memory block add 失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory block list\r")
+        if not repl.wait_for("E2E禁词", timeout=10):
+            record(name, "FAIL", f"/memory block list 未显示禁词；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory block remove E2E禁词\r")
+        if not repl.wait_for("已更新禁记词表", timeout=10):
+            record(name, "FAIL", f"/memory block remove 失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("/memory block list\r")
+        if not repl.wait_for("禁记词表为空", timeout=10):
+            record(name, "FAIL", f"/memory block list 未清空；尾部：{repl.buffer[-500:]!r}")
+            return
+
+        target = work / "cognition-export.json"
+        repl.buffer = ""
+        repl.send(f"/memory cognition export {target}\r")
+        if not repl.wait_for("已导出", timeout=10) or not target.exists():
+            record(name, "FAIL", f"/memory cognition export 失败；尾部：{repl.buffer[-500:]!r}")
+            return
+        record(name, "PASS", "第三方服务登记测试、共享 miniviking 切换、真实对话写入、用户认知提升/列表/权限/禁记/导出全通")
+    finally:
+        if repl is not None:
+            repl.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def model_governance_case(record):

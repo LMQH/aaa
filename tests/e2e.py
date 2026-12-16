@@ -56,7 +56,9 @@ _TEMP_DIRS: list[Path] = []
 
 def _tempdir(prefix: str) -> Path:
     """本次运行创建的临时目录统一登记，退出时清理，避免堆积在系统临时目录。"""
-    path = Path(tempfile.mkdtemp(prefix=prefix))
+    # macOS 的系统临时目录路径很长；嵌套 HOME 后 Unix socket 可能超过 104 字节。
+    parent = "/tmp" if os.name != "nt" and Path("/tmp").is_dir() else None
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     _TEMP_DIRS.append(path)
     return path
 
@@ -574,13 +576,14 @@ def main() -> int:
             "P2.16 目标模式闭环（PTY）",
             "P2.17 `>` 透传（PTY）",
             "P2.18 自定义工作模式运行时与 /work（PTY）",
+            "P3.1 真实渠道记忆治理（PTY）",
             "P5.1 四层模型治理与 /provide + /model 交互（PTY）",
         ):
             print(f"{item[:2].lower()}\t{item}")
         return 0
 
     only = args.only or ""
-    offline_pty = args.pty and bool(only) and not only.upper().startswith(("P0", "P1")) and "P2.12" not in only
+    offline_pty = args.pty and bool(only) and not only.upper().startswith(("P0", "P1", "P3")) and "P2.12" not in only
     if not offline_pty and not (REAL_SECRET.exists() and REAL_CONFIG.exists()):
         print(f"缺少 {REAL_SECRET} 或 {REAL_CONFIG}，先配置 Main Agent", file=sys.stderr)
         return 2
@@ -642,6 +645,10 @@ def main() -> int:
                 print("--- P2.18 自定义工作模式运行时与 /work（PTY）")
                 from pty_cases import work_mode_case
                 work_mode_case(record)
+            if not selected or "P3.1" in selected:
+                print("--- P3.1 真实渠道记忆治理（PTY）")
+                from pty_cases import memory_governance_case
+                memory_governance_case(record, make_home)
             if not selected or "P5.1" in selected:
                 print("--- P5.1 四层模型治理与 /provide + /model 交互（PTY）")
                 from pty_cases import model_governance_case

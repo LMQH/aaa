@@ -111,13 +111,19 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -m unittest test
 | P2.17 | `>` 透传 | 将命令以 `>` 透传给子进程 | 流式输出、退出码回填且不展开；`cd` 迁移；运行中/审批待决拒绝；Ctrl-C 杀进程组 |
 | P2.18 | 自定义工作模式运行时与 `/work` | 契约拦截、面板批准、自动续跑、额度暂停、跨模式恢复 | 未批准不发模型；续跑与完成记录正确；面板退出回到输入框 |
 
+#### P3 记忆治理（`--pty`，默认不跑，需真实渠道）
+
+| # | 目标 | 步骤 | 断言 |
+|---|---|---|---|
+| P3.1 | 真实渠道记忆治理 | 临时 HOME 复制真实渠道；启动本地回环 mock 服务；`/memory service add/test` → `/memory engine external:miniviking` 重启 → 真实对话调用 `viking_remember` → `/memory cognition promote/list/export`、`/memory access`、`/memory block` | 第三方服务记录 token 不泄露且握手成功；重启后共享引擎生效；真实对话写入落盘；提升、权限开关、禁记词表与导出全通 |
+
 #### P5 模型治理（`--pty`，默认不跑）
 
 | # | 目标 | 步骤 | 断言 |
 |---|---|---|---|
 | P5.1 | 四层模型治理与 `/provide` + `/model` 交互 | `/provide` 标 embedding 与维度、`/model list` 交互编表、`/model deep` 跨重启、清空在用 deep | 状态条与表菜单正确更新；持久化跨重启保持；清空后在用表安全回退 default |
 
-P2/P5 实现在 `tests/pty_cases.py`，由 `e2e.py --pty` 导入。P2.12 需要真实渠道网络，其余交互用例使用本地假模型或本地端点。
+P2/P3/P5 实现在 `tests/pty_cases.py`，由 `e2e.py --pty` 导入。P2.12 与 P3.1 需要真实渠道网络和 token；其余交互用例使用本地假模型或本地端点。
 
 ### 运行与清理
 
@@ -127,7 +133,7 @@ P2/P5 实现在 `tests/pty_cases.py`，由 `e2e.py --pty` 导入。P2.12 需要�
 .venv/bin/python tests/e2e.py --list      # 只列用例，零请求
 .venv/bin/python tests/e2e.py             # P0 + P1
 .venv/bin/python tests/e2e.py --suite p0  # 只跑闭环
-.venv/bin/python tests/e2e.py --pty       # 追加交互面（P2 + P5）
+.venv/bin/python tests/e2e.py --pty       # 追加交互面（P2 + P3 + P5）
 .venv/bin/python tests/e2e.py --model zhipu-coding-plan/glm-5.4  # 只改临时配置的对话模型
 .venv/bin/python tests/e2e.py --keep-temp # 保留临时目录（默认跑完删除）
 ```
