@@ -495,10 +495,16 @@ class MigrateTest(unittest.TestCase):
             require=lambda *_: (None, SimpleNamespace(context_window=100_000)),
             scope=lambda _: [], build=lambda *_: FakeModel([text("ok")]), fallbacks=lambda *_: [],
         )
+        user_dir = self.root / "user_home"
         patches = [
             mock.patch.object(trust_mod, "TRUST_FILE", self.root / "repos.json"),
             mock.patch("aaa.cli.state.from_config", return_value=catalog),
             mock.patch("aaa.cli.state.plugins.discover_mcp", return_value=[]),
+            mock.patch("aaa.cli.state.SKILLS_DIRS", ()),
+            mock.patch.object(plugins._base, "COMMANDS_DIR_DEFAULT", user_dir / "commands"),
+            mock.patch.object(plugins._base, "MODES_DIR", user_dir / "modes"),
+            mock.patch.object(plugins._base, "EXTENSIONS_DIR_DEFAULT", user_dir / "extensions"),
+            mock.patch.object(plugins._base, "SKILLS_ROOT_DEFAULT", user_dir / "skills"),
             mock.patch("aaa.runtime.agent.DATA_DIR", self.root),
             mock.patch("aaa.runtime.agent.DB_FILE", self.root / "sessions.db"),
         ]

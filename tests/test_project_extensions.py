@@ -276,17 +276,20 @@ class UnifiedDiscoveryTest(unittest.TestCase):
         _write(root / ".aaa" / "extensions" / "coded" / "extension.py", "def activate(ctx): ...\n")
         _write(root / ".aaa" / "animations" / "glow.py", "ANIMATION = None\n")
 
-        untrusted = plugins.discover_extensions(plugins.project_dirs(root))
-        self.assertEqual(list(untrusted.commands), ["ship"])
-        # 项目技能受信任门控：未信任时 brief 不在来源映射（builtin/用户技能不受控）。
-        self.assertNotIn("brief", untrusted.skill_sources)
-        self.assertEqual(untrusted.mcp, [])
-        self.assertEqual(untrusted.python, [])
-        self.assertIsNone(untrusted.animations_dir)
+        empty_user = root / "empty_user"
+        with mock.patch.object(plugins._base, "COMMANDS_DIR_DEFAULT", empty_user / "commands"), \
+             mock.patch.object(plugins._base, "EXTENSIONS_DIR_DEFAULT", empty_user / "extensions"):
+            untrusted = plugins.discover_extensions(plugins.project_dirs(root))
+            self.assertEqual(list(untrusted.commands), ["ship"])
+            # 项目技能受信任门控：未信任时 brief 不在来源映射（builtin/用户技能不受控）。
+            self.assertNotIn("brief", untrusted.skill_sources)
+            self.assertEqual(untrusted.mcp, [])
+            self.assertEqual(untrusted.python, [])
+            self.assertIsNone(untrusted.animations_dir)
 
-        trusted = plugins.discover_extensions(plugins.project_dirs(root), trusted=frozenset({
-            "skills", "extensions", "animations",
-        }))
+            trusted = plugins.discover_extensions(plugins.project_dirs(root), trusted=frozenset({
+                "skills", "extensions", "animations",
+            }))
         self.assertEqual(trusted.skill_sources.get("brief"), "project")
         self.assertEqual([e.name for e in trusted.mcp], ["toy"])
         self.assertEqual([e.name for e in trusted.python], ["coded"])
