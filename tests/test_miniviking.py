@@ -20,7 +20,7 @@ from miniviking import ENGINE
 from miniviking import config as config_module
 from miniviking.config import Config, LLMSettings
 from miniviking.engine import Engine
-from miniviking.store import clean_rel, parse_uri, slug
+from miniviking.store import ParsedUri, clean_rel, parse_uri, slug
 
 TURN = {
     "memories": [{
@@ -81,8 +81,8 @@ class StoreTest(EngineCase):
         self.assertTrue(slug("a b").startswith("a_b-"))
         with self.assertRaises(ValueError):
             clean_rel("../etc/passwd")
-        self.assertEqual(parse_uri("viking://alice/aaa-main/memories/x.md"),
-                         ("alice", "aaa-main", "memories", "x.md"))
+        self.assertEqual(parse_uri("viking://default/alice/agents/aaa-main/memories/x.md"),
+                         ParsedUri("default", "alice", "aaa-main", "memories", "x.md"))
 
     def test_journal_is_idempotent_per_run(self) -> None:
         ns = self.engine.store.namespace("alice", "aaa-main")
@@ -99,7 +99,7 @@ class ToolTest(EngineCase):
             "viking_search", {"query": "离线回归的要求是什么"}, self.identity,
         )
         self.assertIn("项目约定", hit)
-        self.assertIn("viking://alice/aaa-main/memories/", hit)
+        self.assertIn("viking://default/alice/agents/aaa-main/memories/", hit)
         uri = hit.split("[", 1)[1].split("]", 1)[0]
         abstract = self.engine.call_tool(
             "viking_read", {"target": uri, "level": "abstract"}, self.identity,
@@ -160,9 +160,9 @@ class DistillTest(EngineCase):
             "viking_search", {"query": "深色主题"}, self.identity,
         )
         self.assertIn("用户偏好深色主题", hits)
-        memories = list((self.tmp / "data/vault/alice/aaa-main/memories").glob("*.md"))
+        memories = list((self.tmp / "data/vault/default/alice/agents/aaa-main/memories").glob("*.md"))
         self.assertEqual(len(memories), 1)
-        journal = list((self.tmp / "data/vault/alice/aaa-main/journal/s1").glob("*.json"))
+        journal = list((self.tmp / "data/vault/default/alice/agents/aaa-main/journal/s1").glob("*.json"))
         self.assertEqual(len(journal), 1)
 
     def test_observe_merges_same_title(self) -> None:
@@ -180,7 +180,7 @@ class DistillTest(EngineCase):
             "session": TURN["session"],
         }
         self.observe("r2")
-        memories = list((self.tmp / "data/vault/alice/aaa-main/memories").glob("*.md"))
+        memories = list((self.tmp / "data/vault/default/alice/agents/aaa-main/memories").glob("*.md"))
         self.assertEqual(len(memories), 1)
         body = memories[0].read_text(encoding="utf-8")
         self.assertIn("输出关闭颜色", body)
@@ -291,7 +291,7 @@ class HostContractTest(EngineCase):
         ))
         block = host.recall("记忆由宿主注入", identity=identity)
         self.assertIn("<recalled_memories>", block)
-        self.assertIn("viking://alice/aaa-main/memories/", block)
+        self.assertIn("viking://default/alice/agents/aaa-main/memories/", block)
         entries, total = host.read(session_id="s1", limit=10, page=1)
         self.assertEqual(total, 1)
         self.assertEqual(entries[0].topics, ())
@@ -333,7 +333,7 @@ class AgentIntegrationTest(EngineCase):
             if message.role == "system"
         )
         self.assertIn("<recalled_memories>", system)
-        self.assertIn("viking://alice/aaa-main/memories/", system)
+        self.assertIn("viking://default/alice/agents/aaa-main/memories/", system)
         tool_messages = [
             message.content for message in model.invocations[-1]["messages"]
             if message.role == "tool"

@@ -1,0 +1,287 @@
+"""旧 per-Agent miniviking 数据迁移到共享引擎根。
+
+只迁移各 Agent 的 `<memory.data_root>/miniviking`，不触碰同根其他引擎；
+迁移成功并确认后才删除旧 miniviking 子树。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import sqlite3
+import time
+import tomllib
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from ..config import paths
+from .engine_config import load_engine_root
+
+
+@dataclass(frozen=True)
+class LegacyMiniViking:
+    agent_id: str
+    data_dir: Path
+    data_root: Path
+    config: Path
+
+
+def _agent_config(agent_dir: Path) -> dict:
+    path = agent_dir / "config.toml"
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _agent_data_root(agent_dir: Path, config: dict) -> Path:
+    memory = config.get("memory") if isinstance(config, dict) else None
+    raw = memory.get("data_root") if isinstance(memory, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw).expanduser()
+    return agent_dir / "memory"
+
+
+def legacy_entries(base_home: Optional[Path] = None) -> list[LegacyMiniViking]:
+    base = Path(base_home) if base_home is not None else Path(paths.BASE_HOME_DIR)
+    agents = base / "agent" / "agents"
+    if not agents.is_dir():
+        return []
+    entries: list[LegacyMiniViking] = []
+    for agent_dir in sorted(path for path in agents.iterdir() if path.is_dir()):
+        config = _agent_config(agent_dir)
+        root = _agent_data_root(agent_dir, config)
+        data_dir = root / "miniviking"
+        if data_dir.is_dir():
+            entries.append(LegacyMiniViking(
+                agent_id=agent_dir.name,
+                data_dir=data_dir,
+                data_root=root,
+                config=agent_dir / "config.toml",
+            ))
+    return entries
+
+
+def _slug(text: str, fallback: str) -> str:
+    raw = str(text or "").strip()
+    cleaned = re.sub(r"[^\w.-]+", "_", raw, flags=re.UNICODE).strip("._-")
+    if not cleaned:
+        cleaned = fallback
+    if cleaned != raw or len(cleaned) > 64:
+        digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+        cleaned = f"{cleaned[:56]}-{digest}"
+    return cleaned
+
+
+def _rewrite_payload(payload: dict, target_agent_slug: str, old_agent_slug: str) -> dict:
+    payload = dict(payload)
+    payload.setdefault("account_id", "default")
+    if "agent" in payload:
+        payload["agent"] = target_agent_slug
+    uris = payload.get("uris")
+    if isinstance(uris, list):
+        rewritten = []
+        for uri in uris:
+            text = str(uri)
+            if text.startswith("viking://"):
+                parts = text[len("viking://"):].strip("/").split("/")
+                if (
+                    len(parts) >= 4
+                    and parts[1] == old_agent_slug
+                    and parts[2] in ("memories", "sessions", "resources", "skills")
+                ):
+                    user, _old_agent, kind, *rel = parts
+                    text = f"viking://default/{user}/agents/{target_agent_slug}/{kind}/{'/'.join(rel)}"
+            rewritten.append(text)
+        payload["uris"] = rewritten
+    return payload
+
+
+def _copy_tasks(old_db: Path, new_db: Path, target_agent_slug: str, old_agent_slug: str) -> None:
+    if not old_db.is_file():
+        return
+    if not new_db.exists():
+        new_db.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old_db, new_db)
+        conn = sqlite3.connect(str(new_db))
+        try:
+            conn.row_factory = sqlite3.Row
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone() is None:
+                return
+            rows = conn.execute("SELECT id, payload FROM tasks").fetchall()
+            with conn:
+                for row in rows:
+                    try:
+                        payload = json.loads(row["payload"])
+                    except Exception:
+                        continue
+                    conn.execute(
+                        "UPDATE tasks SET payload=? WHERE id=?",
+                        (json.dumps(_rewrite_payload(payload, target_agent_slug, old_agent_slug), ensure_ascii=False), row["id"]),
+                    )
+        finally:
+            conn.close()
+        return
+    src = sqlite3.connect(str(old_db))
+    dst = sqlite3.connect(str(new_db))
+    try:
+        src.row_factory = sqlite3.Row
+        if src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone() is None:
+            return
+        dst.execute(
+            "CREATE TABLE IF NOT EXISTS tasks("
+            "id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,"
+            "payload TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',"
+            "attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, updated INTEGER NOT NULL)"
+        )
+        with dst:
+            for row in src.execute("SELECT * FROM tasks"):
+                try:
+                    payload = _rewrite_payload(json.loads(row["payload"]), target_agent_slug, old_agent_slug)
+                except Exception:
+                    payload = {"account_id": "default"}
+                dst.execute(
+                    "INSERT OR IGNORE INTO tasks(id, kind, status, payload, message, attempts, created, updated)"
+                    " VALUES(?,?,?,?,?,?,?,?)",
+                    (row["id"], row["kind"], row["status"], json.dumps(payload, ensure_ascii=False),
+                     row["message"], row["attempts"], row["created"], row["updated"]),
+                )
+    finally:
+        src.close()
+        dst.close()
+
+
+def migrate_entry(entry: LegacyMiniViking, engine_root: Path) -> None:
+    target_agent_slug = _slug(entry.agent_id, "agent")
+    old_vault = entry.data_dir / "vault"
+    old_agent_slug = _slug("aaa-main", "agent")
+    if old_vault.is_dir():
+        for user_dir in sorted(path for path in old_vault.iterdir() if path.is_dir()):
+            old_agent_dirs = [path for path in user_dir.iterdir() if path.is_dir()]
+            if not old_agent_dirs:
+                continue
+            if len(old_agent_dirs) != 1:
+                raise ValueError(f"旧命名空间包含多个 Agent 目录，无法安全迁移：{user_dir}")
+            old_agent_dir = old_agent_dirs[0]
+            old_agent_slug = old_agent_dir.name
+            target = engine_root / "vault" / "default" / user_dir.name / "agents" / target_agent_slug
+            if target.exists():
+                raise ValueError(f"目标命名空间已存在数据：{target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(old_agent_dir, target)
+    old_models = entry.data_dir / "models"
+    if old_models.is_dir():
+        target_models = engine_root / "models"
+        target_models.mkdir(parents=True, exist_ok=True)
+        for model in old_models.iterdir():
+            dest = target_models / model.name
+            if not dest.exists():
+                if model.is_dir():
+                    shutil.copytree(model, dest)
+                else:
+                    shutil.copy2(model, dest)
+    old_config = entry.data_dir / "config.toml"
+    target_config = engine_root / "config.toml"
+    if old_config.is_file():
+        if target_config.exists():
+            if target_config.read_bytes() != old_config.read_bytes():
+                raise ValueError("各 Agent 的 miniviking 配置不一致，需用户确认后再迁移")
+        else:
+            target_config.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old_config, target_config)
+        try:
+            target_config.chmod(0o600)
+        except OSError:
+            pass
+    _copy_tasks(
+        entry.data_dir / "state.sqlite3", engine_root / "state.sqlite3",
+        target_agent_slug, old_agent_slug,
+    )
+
+
+def migrate_all(
+    base_home: Optional[Path] = None, engine_root: Optional[Path] = None,
+) -> list[str]:
+    entries = legacy_entries(base_home)
+    if not entries:
+        return []
+    counts = Counter(entry.data_dir.resolve() for entry in entries)
+    if any(count > 1 for count in counts.values()):
+        raise ValueError("多个 Agent 共用同一旧 miniviking 数据根，无法区分身份；已停止迁移")
+    root = Path(engine_root) if engine_root is not None else load_engine_root()
+    if not shutdown_engine(root):
+        raise RuntimeError("共享 miniviking 引擎仍在运行，无法安全迁移")
+    # 先做冲突检查，再复制，避免部分写入。
+    for entry in entries:
+        old_vault = entry.data_dir / "vault"
+        if old_vault.is_dir():
+            for user_dir in sorted(path for path in old_vault.iterdir() if path.is_dir()):
+                target = root / "vault" / "default" / user_dir.name / "agents" / _slug(entry.agent_id, "agent")
+                if target.exists():
+                    raise ValueError(f"目标命名空间已存在数据：{target}")
+    migrated: list[str] = []
+    for entry in entries:
+        try:
+            migrate_entry(entry, root)
+        except Exception:
+            raise
+        migrated.append(entry.agent_id)
+    for entry in entries:
+        old = entry.data_dir
+        if old.is_dir():
+            shutil.rmtree(old)
+    _reset_index(root / "state.sqlite3")
+    return migrated
+
+
+def shutdown_engine(root: Path, timeout: float = 3.0) -> bool:
+    """请求本地共享 miniviking 引擎优雅停止，并等待实例锁释放。"""
+    from .local_ipc import EngineLock, IpcError, connect
+
+    root = Path(root).expanduser().resolve()
+    if not root.exists():
+        return True
+    try:
+        stream = connect(root, timeout=0.5)
+    except IpcError:
+        stream = None
+    if stream is not None:
+        try:
+            stream.write({"jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {}})
+            stream.read()
+        except Exception:
+            pass
+        finally:
+            stream.close()
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    while True:
+        lock = EngineLock(root)
+        if lock.acquire():
+            lock.release()
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _reset_index(path: Path) -> None:
+    """迁移后清空派生索引，强制共享引擎下次启动时按新 vault 全量重建。"""
+    if not path.is_file():
+        return
+    conn = sqlite3.connect(str(path))
+    try:
+        with conn:
+            for name in ("fts", "nodes", "embeddings_meta", "vec_items"):
+                conn.execute(f"DROP TABLE IF EXISTS {name}")
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+            ).fetchone() is not None:
+                conn.execute("DELETE FROM meta WHERE key IN ('schema', 'vec_dim')")
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        conn.close()

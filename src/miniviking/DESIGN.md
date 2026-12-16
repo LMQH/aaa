@@ -1,27 +1,30 @@
 # MiniViking：随 aaa 分发的外置记忆引擎
 
-> 计划（未实现）：共享引擎服务化、多实例接入与迁移见 [docs/memory-engine-design.md](../../docs/memory-engine-design.md)。
+> 共享引擎服务、多实例接入、迁移与两批用户认知治理已实现；第三方服务协议见 [docs/memory-engine-design.md](../../docs/memory-engine-design.md)。
 
-MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：aaa 提供插件协议、发现、身份与注入，MiniViking 自己管理配置、模型、存储与后台任务。`aaa` 核心不 import 本包；接入只经 `aaa.memory_engines` 入口点（`miniviking = miniviking.aaa_adapter:ENGINE`），与本地文件插件同一契约。开发态（`[tool.uv] package = false`）入口点不可发现，需在 `~/.aaa/memory_engines/miniviking.py` 放一行 shim 导入 `ENGINE`。
+MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：`miniviking serve` 提供本地共享引擎服务（JSON-RPC 2.0 over Unix socket / named pipe），`aaa` 通过共享客户端连接并管理 engine root；`aaa` 核心不 import 本包内部实现。旧 `aaa.memory_engines` 进程内入口点已退役，`external:miniviking` 只路由共享服务客户端；`Engine` 仍作为引擎实现与测试 API 保留。
 
 ## 机制
 
 ### 数据形态
 
-- 文件树是唯一事实源，位于 `<data_dir>/vault/<user-slug>/<agent-slug>/`，分 `memories/`、`sessions/`、`resources/`、`skills/` 四类目录；`journal/` 存原始轮次。SQLite（`state.sqlite3`，WAL）只是派生索引（FTS5 trigram + 节点表）与任务表，可删可重建；启动时索引为空或 schema 版本不符即全量重建。
+- 文件树是唯一事实源，位于 `<engine_root>/vault/`：`<account>/<user>/memories/` 存用户认知，`<account>/<user>/agents/<agent>/` 分 `memories/`、`sessions/`、`resources/`、`skills/` 与 `journal/`。`<engine_root>/policy.toml` 保存按 Agent 的读取/贡献权限。SQLite（`state.sqlite3`，WAL）包含可重建派生索引（FTS5 trigram + 节点表 + 向量）与持久任务表；索引 schema 版本不符时只重建索引，任务表不由内容树推导、不得随索引整库丢弃。
 - 节点是带 YAML frontmatter 的 Markdown：`title/abstract/overview/tags/keywords/created/updated/source/importance`。摘要由 LLM 生成（见蒸馏），模型不可用时机械生成（首行/首段截断）。
-- URI 形如 `viking://<user-slug>/<agent-slug>/<kind>/<rel>`；任务 URI 用 `tasks/<id>`。slug 保留 Unicode 字母数字与 `._-`，改写时追加 sha1 前缀防碰撞；所有落盘路径校验在命名空间根之下，`..` 直接拒绝。
+- 规范 URI：用户认知 `viking://<account>/<user>/memories/<rel>`；Agent 交互内容 `viking://<account>/<user>/agents/<agent>/<kind>/<rel>`；任务 URI 用 `.../tasks/<id>`。旧 `viking://<user>/<agent>/<kind>/<rel>` 作为 default 账号兼容别名解析（含旧逻辑 agent 名 `aaa-main`）。slug 保留 Unicode 字母数字与 `._-`，改写时追加 sha1 前缀防碰撞；所有落盘路径校验在命名空间根之下，`..` 直接拒绝。
 
 ### 身份与隔离
 
-只消费宿主传入的 `MemoryIdentity`，不从工具参数推断身份；工具参数出现 `user_id` 等键直接报错。存取维度是 `user_id + agent_id`；`session_id`/`run_id` 只用于来源、幂等（同一 `run_id` 不重复蒸馏）与会话摘要归属，不做隔离。
+- 只消费宿主传入的 `MemoryIdentity`（`account_id`、`user_id`、`agent_id`、`session_id`、`run_id`），不从工具参数推断身份；工具参数出现 `user_id` 等键直接报错。索引 owner 为 `account/user`，Agent 交互内容按 `agent` 隔离，用户认知使用 `(account, user)` 作用域；`session_id`/`run_id` 只用于来源、幂等（同一 `run_id` 不重复蒸馏）与会话摘要归属，不做隔离。
+- 用户认知读取/贡献由 `policy.toml` 按 `(account/user, agent)` 控制：默认同一用户各 Agent 可读可贡献，可按 Agent 独立关闭；关闭读取时目录、摘要、检索、直读与工具均过滤用户认知，关闭贡献时 `remember_user` 拒绝写入；策略文件损坏时 fail-closed。`viking_remember` 等工具默认只写 Agent 交互记忆；用户认知经显式 `remember_user`、`/memory cognition promote`/import/编辑入口写入。
+- 用户认知节点带 `memory_type`、`source_type`（user_statement / behavior / inference）、`scope`、`status`（active / conflict / superseded）、`version` 与来源 Agent/session/run。同范围同标题：用户明确陈述不被推断覆盖；同类推断/行为冲突保留为 `conflict` 不入召回，用户确认后启用新条目并把同范围旧条目标 `superseded`；变更以 JSONL 持久记录到用户目录 `changes.jsonl`。删除 Agent 时把用户认知与变更日志中该实例来源字段脱敏，不删除用户认知内容。
+- 安全：写入/蒸馏/资源摘要前对凭据模式脱敏；用户“不要记住”指令与 `blocklist.txt` 在观察持久化和记忆写入前拦截；`viking_read`/检索遵守 active 状态过滤。`[retrieval]` 的 `enable` 默认关闭，启用后仅 `memory_type=event` 的召回权重按 `event_decay_days`/`event_decay_factor` 时间衰减，不自动删除事实或稳定偏好。
 
 ### 召回与注入
 
-`recall` 只查本地索引，不调 LLM；范围是 `memories + sessions`。检索是双路混合（RRF 倒数排名融合）：
+`recall` 只查本地索引，不调 LLM；范围是 Agent 交互的 `memories + sessions`，以及（策略允许读取时）用户认知 `(account, user)` 的 `memories`。检索是双路混合（RRF 倒数排名融合）：
 
 - **关键词路**：FTS5 trigram，拉丁词按短语、中文按 3-gram OR 再按 bm25 排序；单词不足 3 字符时逐词 LIKE 回退。
-- **语义路**（可选增强）：BGE 系列词嵌入，与 OpenViking 同款方案——`llama-cpp-python` 加载 GGUF 权重本地推理，不引入 torch。默认 `bge-small-zh-v1.5`（f16），权重经 hf-mirror.com 镜像直连从 CompendiumLabs/{model}-gguf 自动下载到 `<data_dir>/models/`（镜像模式剥离代理环境，下载结束恢复；`model_path/repo/file` 可覆盖来源）；也可 `provider = "api"` 走 OpenAI 兼容 embeddings 端点。向量存 SQLite 的 **vec0 虚表**（sqlite-vec 扩展，KNN 与元数据过滤在 C 层完成；距离为 L2，归一化向量下与余弦同序），随节点写入由后台任务补齐，换模型自动重建虚表并重嵌；查询向量带 LRU 缓存，推理全程加锁（llama.cpp 上下文不并发）。未安装 `aaa[embedding]`、扩展加载失败、下载或推理失败时自动降级为纯关键词检索并告警。
+- **语义路**（可选增强）：BGE 系列词嵌入，与 OpenViking 同款方案——`llama-cpp-python` 加载 GGUF 权重本地推理，不引入 torch。默认 `bge-small-zh-v1.5`（f16），权重经 hf-mirror.com 镜像直连从 CompendiumLabs/{model}-gguf 自动下载到 engine root 的 `<engine_root>/models/`（当前 OS 用户私有；镜像模式剥离代理环境，下载结束恢复；`model_path/repo/file` 可覆盖来源）；也可 `provider = "api"` 走 OpenAI 兼容 embeddings 端点。向量存 SQLite 的 **vec0 虚表**（sqlite-vec 扩展，KNN 与元数据过滤在 C 层完成；距离为 L2，归一化向量下与余弦同序），随节点写入由后台任务补齐，换模型自动重建虚表并重嵌；查询向量带 LRU 缓存，推理全程加锁（llama.cpp 上下文不并发）。未安装 `aaa[embedding]`、扩展加载失败、下载或推理失败时自动降级为纯关键词检索并告警。
 
 召回条目文本自带 URI（`[viking://…] 标题 — 摘要`），模型可 `viking_read` 回读；截断与预算由宿主控制。`[embedding]` 的 `query_instruction` 只加在查询前。
 
@@ -31,7 +34,7 @@ MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：a
 
 ### 模型
 
-默认继承 aaa 的默认渠道与模型（读 `secret.yaml` 的 `default`，OpenAI 兼容端点，`openai` 客户端）；`<data_dir>/config.toml` 的 `[llm]` 可显式覆盖（`provider/model/base_url/api_key/api_key_env`），或 `inherit = false` 关闭继承。环境只有 SOCKS 代理且缺 `socksio` 时，客户端改用 HTTP(S) 代理或直连并告警。抽取与摘要只在后台发生，不进入召回路径。
+共享服务引擎自持 `<engine_root>/config.toml` 的 `[llm]` 配置（`provider/model/base_url/api_key/api_key_env`）；缺省 `inherit=true` 时仍可回落读取 aaa 默认渠道（OpenAI 兼容端点，`openai` 客户端），`inherit=false` 关闭回落。服务化引擎不接收 `HostModels`。环境只有 SOCKS 代理且缺 `socksio` 时，客户端改用 HTTP(S) 代理或直连并告警。抽取与摘要只在后台发生，不进入召回路径。
 
 ### 资源导入与技能
 
@@ -48,7 +51,8 @@ MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：a
 
 ### 生命周期
 
-引擎由 aaa 的 `AppState` 持有并构造（只收一个数据目录 `Path`）；`close()` 先停任务 worker（等待 `limits.close_timeout`，未完成任务退回 `pending`），再关索引连接；重复关闭幂等。启动期失败（目录不可建、索引损坏等）由宿主按外置契约降级为关闭。
+- 引擎由共享服务进程持有：`EngineService` 按规范化 engine root 持独占锁，提供 `miniviking serve`，空闲宽限后可退出；`close()` 先停任务 worker（等待 `limits.close_timeout`，未完成任务退回 `pending`），再关索引连接；重复关闭幂等。启动期失败（目录不可建、索引损坏等）由 `aaa` 客户端按外置契约降级为关闭。
+- `aaa uninstall` 先请求 `shutdown` 停止对应 engine root 的共享引擎，再删除默认及配置的自定义 engine root；旧数据迁移只删除旧 `<memory.data_root>/miniviking` 子树。
 
 ### 嵌入增强的安装器（embed_install）
 
@@ -58,9 +62,9 @@ MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：a
 
 - 文件树是事实源；索引损坏或滞后不影响事实，可通过重建恢复。
 - 嵌入缓存目录必须用户私有：不得放在共享目录或多用户可写路径。`diskcache`（经 `llama-cpp-python` 传递，PYSEC-2026-2447）默认用 pickle 反序列化，能写缓存目录的攻击者可在读取时执行代码；用户私有目录把攻击前提限制在已拥有该用户写权限的范围。
-- 身份四字段全部来自宿主；`/memory` 的 `run_id` 为 `None`，`session_id` 为当前会话或 `None`。
+- 身份字段全部来自宿主；`/memory` 的 `run_id` 为 `None`，`session_id` 为当前会话或 `None`。
 - 蒸馏、导入全部异步且持久化队列；工具调用永不阻塞在 LLM 上。
-- 不做多进程并发写同一数据目录；语义检索是可选增强（BGE 本地推理或 API），缺依赖/失败自动降级为关键词。
+- 共享引擎是唯一写入者；多个客户端并发接入时由服务端串行化写操作，读看到已提交状态，不提供跨客户端事务。语义检索是可选增强（BGE 本地推理或 API），缺依赖/失败自动降级为关键词；模型权重缓存位于 engine root `/models/`，对当前 OS 用户私有（0700）。
 - 导入只处理文本类文件，大小/数量/深度上限在 `limits`；网络请求只有两处：所配 LLM 的蒸馏调用与 BGE 权重/API 的嵌入调用，均不在召回与工具的关键路径上强制依赖（失败降级）。
 
 ## 验收对应

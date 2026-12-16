@@ -10,9 +10,12 @@ import json
 import logging
 import os
 import re
+import shutil
+import threading
 import time
 import tomllib
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -30,6 +33,8 @@ from .distill import (
 from .embed import Embedder, build_embedder
 from .index import SCOPE_KINDS, Hit, Index
 from .llm import ChatClient, build_client
+from .policy import Policy
+from .safety import BlockList, has_forget_directive, redact_payload, redact_secrets
 from .store import KINDS, Namespace, Node, Store, parse_uri, slug
 from .tasks import Tasks
 from .tools import TOOLS, dispatch
@@ -42,9 +47,6 @@ TEXT_EXT = frozenset({
     ".html", ".htm", ".css", ".sh", ".java", ".go", ".rs", ".c", ".h",
     ".cpp", ".sql", ".log",
 })
-_TASK_URI = re.compile(r"^viking://([^/]+)/([^/]+)/tasks/([A-Za-z0-9]+)$")
-_NS_URI = re.compile(r"^viking://([^/]+)/([^/]+)/?$")
-
 PROMPT_BLOCK = """MiniViking 维护一棵按用户隔离的上下文树，节点使用 viking:// URI：
 - viking_search：按关键词检索记忆、资源与技能；结果带 URI。
 - viking_read：读节点。abstract 是一句话摘要，overview 是概述，full 是正文；正文过长时用 offset/limit 分段。
@@ -75,16 +77,28 @@ def _render_toml(raw: dict) -> str:
     return "\n".join(lines).lstrip("\n") + "\n"
 
 
+_AUTO_EMBEDDER = object()
+
+
 class Engine:
     def __init__(
         self, data_dir: Path, *, client: Optional[ChatClient] = None,
-        embedder: Optional[Embedder] = None, config: Optional[Config] = None,
+        embedder: Optional[Embedder] | object = _AUTO_EMBEDDER,
+        config: Optional[Config] = None,
         host_models: Optional[HostModels] = None,
     ) -> None:
-        self.data_dir = Path(data_dir)
+        self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt" and self.data_dir.stat().st_uid != os.getuid():
+            raise PermissionError(f"engine root 不属于当前用户：{self.data_dir}")
+        os.chmod(self.data_dir, 0o700)
+        config_file = self.data_dir / "config.toml"
+        if config_file.is_file():
+            os.chmod(config_file, 0o600)
         self.config = config or config_module.load(self.data_dir)
         self.store = Store(self.data_dir / "vault")
+        self.policy = Policy(self.data_dir)
+        self.blocklist = BlockList(self.data_dir / "blocklist.txt")
         self.index = Index(self.data_dir / "state.sqlite3")
         if self.index.is_empty():
             self.index.reindex(self._tagged_nodes())
@@ -93,30 +107,67 @@ class Engine:
         self.client = client if client is not None else build_client(self.config.llm, host_chat=host_chat)
         if self.client is None:
             logger.warning("miniviking 未配置可用模型，蒸馏退化为机械摘要")
-        self.embedder = embedder if embedder is not None else build_embedder(
-            self.config.embedding, self.data_dir, host_embed=host_embed,
+        self._host_embed = host_embed
+        self._embedder: Optional[Embedder] = None
+        self._embedder_loaded = False
+        self._embedder_lock = threading.Lock()
+        self._mutation_lock = threading.RLock()
+        explicit_embedder = None if embedder is _AUTO_EMBEDDER else embedder
+        auto_embedder = embedder is _AUTO_EMBEDDER
+        self._embedding_enabled = (
+            bool(self.config.embedding.enable) if auto_embedder else explicit_embedder is not None
         )
-        if self.embedder is not None:
-            try:
-                if not self.index.ensure_vector_table(self.embedder.dimension()):
-                    raise RuntimeError("sqlite-vec 扩展不可用")
-            except Exception as exc:
-                logger.warning(
-                    "miniviking 语义检索不可用（%s），已降级为关键词检索：%s",
-                    type(exc).__name__, exc,
-                )
-                self.embedder = None
-        if self.embedder is not None:
-            logger.info("miniviking 语义检索已启用（%s）", self.embedder.name())
+        if explicit_embedder is not None:
+            self._set_embedder(explicit_embedder)  # type: ignore[arg-type]
         self._dirty: set[str] = set()
         self._query_cache: dict[tuple[str, str], list[float]] = {}
         self.tasks = Tasks(
             self.data_dir / "state.sqlite3", self._run_task,
             close_timeout=self.config.limits.close_timeout,
         )
-        if self.embedder is not None:
+        if self._embedding_enabled:
             self.tasks.enqueue("embed", {"uris": []})
         self._closed = False
+
+    @property
+    def embedder(self) -> Optional[Embedder]:
+        """已加载的嵌入器；未加载或不可用时为 None（不阻塞请求线程）。"""
+        return self._embedder if self._embedder_loaded else None
+
+    def _set_embedder(self, candidate: Optional[Embedder]) -> None:
+        self._embedder = candidate
+        if candidate is not None:
+            try:
+                if not self.index.ensure_vector_table(candidate.dimension()):
+                    raise RuntimeError("sqlite-vec 扩展不可用")
+            except Exception as exc:
+                logger.warning(
+                    "miniviking 语义检索不可用（%s），已降级为关键词检索：%s",
+                    type(exc).__name__, exc,
+                )
+                self._embedder = None
+        self._embedder_loaded = True
+        if self._embedder is not None:
+            logger.info("miniviking 语义检索已启用（%s）", self._embedder.name())
+
+    def _load_embedder(self) -> Optional[Embedder]:
+        if self._embedder_loaded:
+            return self._embedder
+        with self._embedder_lock:
+            if self._embedder_loaded:
+                return self._embedder
+            if not self.config.embedding.enable and self._embedder is None:
+                self._embedder_loaded = True
+                return None
+            try:
+                candidate = build_embedder(
+                    self.config.embedding, self.data_dir, host_embed=self._host_embed,
+                )
+            except Exception as exc:
+                logger.warning("miniviking 词嵌入初始化失败（%s）", type(exc).__name__)
+                candidate = None
+            self._set_embedder(candidate)
+            return self._embedder
 
     def _tagged_nodes(self):
         max_chars = self.config.embedding.max_chars
@@ -129,20 +180,29 @@ class Engine:
         text = str(getattr(query, "text", "") or "").strip()
         if not text:
             return ()
-        ns = self._namespace(query.identity)
-        hits = self._hybrid(
-            ns.user, ns.agent, text, scope="memory", limit=max(int(query.limit), 1),
+        hits = self.search(
+            query.identity, text, scope="memory", limit=max(int(query.limit), 1),
         )
         return tuple(self._entry(hit) for hit in hits)
 
     def observe(self, observation) -> None:
         ns = self._namespace(observation.identity)
+        query_text = str(observation.query or "")
+        answer_text = str(observation.answer or "")
+        if (
+            has_forget_directive(query_text)
+            or has_forget_directive(answer_text)
+            or self.blocklist.matches(query_text, answer_text)
+        ):
+            logger.info("miniviking 跳过禁记轮次（user=%s run=%s）", ns.user, observation.identity.run_id or "-")
+            return
         session = str(observation.identity.session_id or "")
         run = str(observation.identity.run_id or "")
         rel = f"{slug(session or 'none', 'session')}/{slug(run or _fresh_run(), 'run')}.json"
         payload = {
-            "query": str(observation.query or ""),
-            "answer": str(observation.answer or ""),
+            "query": redact_secrets(query_text),
+            "answer": redact_secrets(answer_text),
+            "account_id": ns.account,
             "user_id": observation.identity.user_id,
             "agent_id": observation.identity.agent_id,
             "session_id": session,
@@ -152,6 +212,7 @@ class Engine:
         if not ns.write_journal(rel, payload):
             return
         self.tasks.enqueue("distill", {
+            "account_id": ns.account,
             "user": ns.user,
             "agent": ns.agent,
             "journal": rel,
@@ -161,7 +222,7 @@ class Engine:
     def read(self, identity: MemoryIdentity, *, limit: int, page: int):
         ns = self._namespace(identity)
         size = max(1, min(int(limit), self.config.limits.list_limit))
-        hits, total = self.index.page(ns.user, ns.agent, limit=size, page=max(int(page), 1))
+        hits, total = self.index.page(ns.owner, ns.agent_key, limit=size, page=max(int(page), 1))
         return tuple(self._entry(hit) for hit in hits), total
 
     def tools(self) -> Sequence[MemoryTool]:
@@ -222,6 +283,9 @@ class Engine:
         add("embedding", "query_instruction", "str", c.embedding.query_instruction, "只加在查询前的前缀指令")
         add("embedding", "max_chars", "int", c.embedding.max_chars, "单条节点参与嵌入的字符上限", minimum=100, maximum=8_000)
         add("embedding", "batch", "int", c.embedding.batch, "嵌入批量", minimum=1, maximum=128)
+        add("retrieval", "enable", "bool", c.retrieval.enable, "仅对事件类记忆启用召回时间衰减")
+        add("retrieval", "event_decay_days", "float", c.retrieval.event_decay_days, "事件类记忆半衰期/衰减尺度（天）", minimum=0.1, maximum=365.0)
+        add("retrieval", "event_decay_factor", "float", c.retrieval.event_decay_factor, "每个衰减周期后的召回权重比例", minimum=0.0, maximum=1.0)
         return specs
 
     def apply_config(self, values: dict) -> None:
@@ -240,7 +304,10 @@ class Engine:
             if not field:
                 raise ValueError(f"配置键须为 section.field：{key}")
             raw.setdefault(section, {})[field] = value
-        path.write_text(_render_toml(raw), encoding="utf-8")
+        temp = path.with_name(f".{path.name}.tmp")
+        temp.write_text(_render_toml(raw), encoding="utf-8")
+        os.chmod(temp, 0o600)
+        temp.replace(path)
 
     def close(self) -> None:
         if self._closed:
@@ -254,30 +321,62 @@ class Engine:
     def search(self, identity: MemoryIdentity, text: str, *, scope: str, limit: int) -> list[Hit]:
         ns = self._namespace(identity)
         cap = max(1, min(int(limit), self.config.limits.search_limit))
-        return self._hybrid(ns.user, ns.agent, text, scope=scope, limit=cap)
+        hits = self._hybrid_for(ns, text, scope=scope, limit=cap)
+        if scope in ("memory", "all") and self._can_read(identity):
+            user_ns = self._user_namespace(identity)
+            user_hits = self._hybrid_for(user_ns, text, scope="memory", limit=cap)
+            if user_hits and hits:
+                hits = _rrf_merge(hits, user_hits, cap)
+            elif user_hits:
+                hits = user_hits
+        return hits[:cap]
 
-    def _hybrid(self, user: str, agent: str, text: str, *, scope: str, limit: int) -> list[Hit]:
-        hits = self.index.search(user, agent, text, scope=scope, limit=limit)
-        if self.embedder is None or not text.strip():
-            return hits
-        query_vector = self._query_vector(text)
-        if query_vector is None:
-            return hits
-        kinds = SCOPE_KINDS.get(scope, SCOPE_KINDS["all"])
-        semantic = self.index.semantic_search(
-            user, agent, kinds, self.embedder.name(), self.embedder.dimension(),
-            query_vector, limit=limit,
-        )
-        return _rrf_merge(hits, semantic, limit)
+    def _hybrid_for(self, ns: Namespace, text: str, *, scope: str, limit: int) -> list[Hit]:
+        hits = self.index.search(ns.owner, ns.agent_key, text, scope=scope, limit=limit)
+        embedder = self.embedder
+        if embedder is not None and text.strip():
+            query_vector = self._query_vector(text)
+            if query_vector is not None:
+                kinds = SCOPE_KINDS.get(scope, SCOPE_KINDS["all"])
+                semantic = self.index.semantic_search(
+                    ns.owner, ns.agent_key, kinds, embedder.name(), embedder.dimension(),
+                    query_vector, limit=limit,
+                )
+                hits = _rrf_merge(hits, semantic, limit)
+        return self._active_hits(ns, hits)
+
+    def _active_hits(self, ns: Namespace, hits: list[Hit]) -> list[Hit]:
+        """过滤冲突/停用节点，并按配置对事件类记忆做召回时间衰减。"""
+        ranked = []
+        for index, hit in enumerate(hits):
+            node = ns.read(hit.uri)
+            if node is None or (node.status or "active") != "active":
+                continue
+            weight = 1.0
+            if (
+                self.config.retrieval.enable
+                and node.memory_type == "event"
+                and node.updated
+            ):
+                age_days = max(0.0, (time.time() - node.updated) / 86400.0)
+                days = self.config.retrieval.event_decay_days
+                if days > 0:
+                    weight = self.config.retrieval.event_decay_factor ** (age_days / days)
+            ranked.append((weight / (60 + index + 1), index, hit, weight))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        return [replace(hit, score=weight) for _rank, _index, hit, weight in ranked]
 
     def _query_vector(self, text: str) -> Optional[list[float]]:
-        key = (self.embedder.name(), text)
+        embedder = self.embedder
+        if embedder is None:
+            return None
+        key = (embedder.name(), text)
         cached = self._query_cache.get(key)
         if cached is not None:
             return cached
         try:
             prompt = f"{self.config.embedding.query_instruction}{text}"
-            vector = self.embedder.embed([prompt])[0]
+            vector = embedder.embed([prompt])[0]
         except Exception as exc:
             logger.warning("查询嵌入失败，本轮退化为关键词检索：%s", type(exc).__name__)
             return None
@@ -289,12 +388,15 @@ class Engine:
     def read_target(
         self, identity: MemoryIdentity, target: str, *, level: str, offset: int, limit: int,
     ) -> str:
-        ns = self._namespace(identity)
+        agent_ns = self._namespace(identity)
         task_id = _task_id(target)
         if task_id is not None:
-            return self._task_text(ns, task_id)
+            return self._task_text(agent_ns, task_id)
+        ns = self._namespace_for_uri(identity, target)
+        if ns is None:
+            return "Error: URI 不属于当前用户"
         try:
-            kind, _rel = ns.parse(target)
+            _kind, _rel = ns.parse(target)
         except ValueError as exc:
             return f"Error: {exc}"
         node = ns.read(target)
@@ -303,28 +405,30 @@ class Engine:
         return self._render_node(node, level, offset, limit)
 
     def browse(self, identity: MemoryIdentity, target: str, *, action: str, depth: int) -> str:
-        ns = self._namespace(identity)
+        agent_ns = self._namespace(identity)
         task_id = _task_id(target)
         if task_id is not None:
-            return self._task_text(ns, task_id)
-        if not str(target or "").strip():
-            return self._root_listing(ns)
-        if _NS_URI.fullmatch(str(target).strip()):
-            match = _NS_URI.fullmatch(str(target).strip())
-            if match is not None and (match.group(1), match.group(2)) != (ns.user, ns.agent):
-                return "Error: URI 不属于当前用户"
-            return self._root_listing(ns)
+            return self._task_text(agent_ns, task_id)
+        text = str(target or "").strip()
+        if not text:
+            return self._root_listing(agent_ns)
+        root_ns = self._root_namespace(identity, text)
+        if root_ns is not None:
+            return self._root_listing(root_ns)
+        ns = self._namespace_for_uri(identity, text)
+        if ns is None:
+            return "Error: URI 不属于当前用户"
         try:
-            kind, rel = ns.parse(target)
+            kind, rel = ns.parse(text)
         except ValueError as exc:
             return f"Error: {exc}"
         if action == "stat":
-            node = ns.read(target)
+            node = ns.read(text)
             if node is not None:
                 return self._stat(node)
             if ns.path(kind, rel).is_dir():
-                return f"{target}\n目录 · {len(ns.entries(kind, rel))} 项"
-            return f"Error: 未找到 {target}"
+                return f"{text}\n目录 · {len(ns.entries(kind, rel))} 项"
+            return f"Error: 未找到 {text}"
         if action == "tree":
             return self._tree(ns, kind, rel, max(1, min(depth, self.config.limits.browse_depth)))
         return self._listing(ns, kind, rel)
@@ -332,22 +436,448 @@ class Engine:
     def remember(
         self, identity: MemoryIdentity, *, title: str, content: str,
         tags: Sequence[str] = (), keywords: Sequence[str] = (), importance: float = 0.5,
+        memory_type: str = "fact",
     ) -> str:
         title = str(title or "").strip()
         content = str(content or "").strip()
         if not title or not content:
             return "Error: 标题和内容都不能为空"
+        if (
+            has_forget_directive(title)
+            or has_forget_directive(content)
+            or self.blocklist.matches(title, content)
+        ):
+            return "Error: 内容命中禁记规则，未写入"
+        safe_content = redact_secrets(content)
         node = self._write_memory_node(self._namespace(identity), {
-            "title": title,
-            "abstract": content[:240],
-            "overview": content[:1200],
-            "body": content,
+            "title": redact_secrets(title),
+            "abstract": safe_content[:240],
+            "overview": safe_content[:1200],
+            "body": safe_content,
             "tags": [str(item) for item in tags],
-            "keywords": [str(item) for item in keywords] or _keywords(content),
+            "keywords": [str(item) for item in keywords] or _keywords(safe_content),
             "importance": importance,
+            "memory_type": memory_type,
         })
         self._flush_embed()
         return f"已写入 {node.uri}"
+
+    def remember_user(
+        self, identity: MemoryIdentity, *, title: str, content: str,
+        tags: Sequence[str] = (), keywords: Sequence[str] = (), importance: float = 0.5,
+        source_type: str = "user_statement", scope: str = "global",
+        memory_type: str = "preference",
+    ) -> str:
+        if not self._can_contribute(identity):
+            return "Error: 当前 Agent 无权贡献用户认知"
+        title = str(title or "").strip()
+        content = str(content or "").strip()
+        if not title or not content:
+            return "Error: 标题和内容都不能为空"
+        if (
+            has_forget_directive(title)
+            or has_forget_directive(content)
+            or self.blocklist.matches(title, content)
+        ):
+            return "Error: 内容命中禁记规则，未写入"
+        node, action = self._store_user_cognition(
+            identity,
+            title=title, content=content, tags=tags, keywords=keywords,
+            importance=importance, source_type=source_type, scope=scope,
+            memory_type=memory_type,
+        )
+        self._flush_embed()
+        if action == "skipped":
+            return f"已跳过 {node.uri}（用户明确陈述不可被推断覆盖）"
+        if action == "conflict":
+            return f"已记录冲突 {node.uri}（需在 /memory cognition resolve 确认）"
+        if action == "updated":
+            return f"已更新 {node.uri}"
+        return f"已写入 {node.uri}"
+
+    def delete_agent(self, identity: MemoryIdentity) -> str:
+        """删除 Agent 实例私有内容与策略；不删除用户认知。"""
+        ns = self._namespace(identity)
+        with self._mutation_lock:
+            self.policy.delete_agent(self._account(identity), identity.user_id, identity.agent_id)
+            self._redact_user_sources(identity, identity.agent_id)
+            if ns.base.exists():
+                shutil.rmtree(ns.base)
+            self.index.remove_scope(ns.owner, ns.agent_key)
+            self.tasks.remove_scope(ns.account, ns.user, ns.agent)
+        self._flush_embed()
+        return f"已删除实例内容 {ns.agent}"
+
+    def set_user_cognition_access(
+        self, account: str, user: str, agent: str, *,
+        read: Optional[bool] = None, contribute: Optional[bool] = None,
+    ) -> dict:
+        return self.policy.set_access(account, user, agent, read=read, contribute=contribute)
+
+    def user_cognition_access(self, account: str, user: str, agent: str) -> dict:
+        return self.policy.access(account, user, agent)
+
+    def block_list(self) -> list[str]:
+        return self.blocklist.list()
+
+    def block_add(self, term: str) -> list[str]:
+        return self.blocklist.add(term)
+
+    def block_remove(self, term: str) -> list[str]:
+        return self.blocklist.remove(term)
+
+    def _user_memory_nodes(self, ns: Namespace) -> list[Node]:
+        directory = ns.base / "memories"
+        if not directory.is_dir():
+            return []
+        nodes: list[Node] = []
+        for path in sorted(directory.glob("*.md")):
+            node = ns.read_rel("memories", path.name)
+            if node is not None:
+                nodes.append(node)
+        return nodes
+
+    def _log_change(self, ns: Namespace, record: dict) -> None:
+        try:
+            path = ns.base / "changes.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {"time": int(time.time()), **record}
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(redact_payload(entry), ensure_ascii=False) + "\n")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except OSError as exc:
+            logger.warning("miniviking 写入变更日志失败：%s", type(exc).__name__)
+
+    def _unique_user_rel(
+        self, ns: Namespace, title_key: str, scope: str, title: str, content: str,
+        *, conflict: bool = False,
+    ) -> str:
+        scope_slug = slug(scope or "global", "scope")
+        marker = "-conflict" if conflict else ""
+        base = f"{time.strftime('%Y-%m-%d')}-{title_key}-{scope_slug}{marker}-{dedupe_key(title, content)}.md"
+        if not (ns.base / "memories" / base).exists():
+            return base
+        stem = base[:-3]
+        suffix = 2
+        while (ns.base / "memories" / f"{stem}-{suffix}.md").exists():
+            suffix += 1
+        return f"{stem}-{suffix}.md"
+
+    def _store_user_cognition(
+        self, identity: MemoryIdentity, *, title: str, content: str,
+        tags: Sequence[str] = (), keywords: Sequence[str] = (),
+        importance: float = 0.5, source_type: str = "user_statement",
+        scope: str = "global", memory_type: str = "preference",
+    ) -> tuple[Node, str]:
+        ns = self._user_namespace(identity)
+        title = redact_secrets(str(title or "").strip())
+        content = redact_secrets(str(content or "").strip())
+        scope = str(scope or "global").strip() or "global"
+        title_key = slug(title, "memory")
+        nodes = self._user_memory_nodes(ns)
+        same = [
+            node for node in nodes
+            if node.title_key == title_key and (node.scope or "global") == scope
+        ]
+        active = next((node for node in same if (node.status or "active") == "active"), None)
+        tag_tuple = tuple(str(item) for item in tags)
+        keyword_tuple = tuple(str(item) for item in keywords) or tuple(_keywords(content))
+        source_common = {
+            "source_agent": identity.agent_id,
+            "source_session": identity.session_id or "",
+            "source_run": identity.run_id or "",
+        }
+        if active is not None:
+            if source_type in ("behavior", "inference") and active.source_type == "user_statement":
+                self._log_change(ns, {
+                    "action": "skipped", "uri": active.uri,
+                    "reason": "user_statement_precedence",
+                    "source_type": source_type, "scope": scope, **source_common,
+                })
+                return active, "skipped"
+            if (
+                source_type in ("behavior", "inference")
+                and active.source_type == source_type
+                and active.body.strip() != content
+            ):
+                rel = self._unique_user_rel(
+                    ns, title_key, scope, title, content, conflict=True,
+                )
+                node = ns.write(
+                    "memories", rel, title=title, abstract=content[:240],
+                    overview=content[:1200], body=content, tags=tag_tuple,
+                    keywords=keyword_tuple, importance=float(importance),
+                    memory_type=memory_type, source_type=source_type, scope=scope,
+                    status="conflict", version=1, **source_common,
+                )
+                self._save_node(node)
+                self._log_change(ns, {
+                    "action": "conflict", "uri": node.uri,
+                    "previous": active.uri, "scope": scope,
+                    "source_type": source_type, **source_common,
+                })
+                return node, "conflict"
+            node = ns.write(
+                "memories", active.rel, title=title, abstract=content[:240],
+                overview=content[:1200], body=content, tags=tag_tuple,
+                keywords=keyword_tuple, importance=max(active.importance, float(importance)),
+                created=active.created, memory_type=memory_type,
+                source_type=source_type, scope=scope, status="active",
+                version=active.version + 1, **source_common,
+            )
+            self._save_node(node)
+            self._log_change(ns, {
+                "action": "updated", "uri": node.uri,
+                "before": active.body, "after": content, "scope": scope,
+                "source_type": source_type, "version": node.version, **source_common,
+            })
+            return node, "updated"
+        rel = self._unique_user_rel(ns, title_key, scope, title, content)
+        node = ns.write(
+            "memories", rel, title=title, abstract=content[:240],
+            overview=content[:1200], body=content, tags=tag_tuple,
+            keywords=keyword_tuple, importance=float(importance),
+            memory_type=memory_type, source_type=source_type, scope=scope,
+            status="active", version=1, **source_common,
+        )
+        self._save_node(node)
+        self._log_change(ns, {
+            "action": "created", "uri": node.uri, "scope": scope,
+            "source_type": source_type, "version": 1, **source_common,
+        })
+        return node, "created"
+
+    def _redact_user_sources(self, identity: MemoryIdentity, agent_id: str) -> None:
+        ns = self._user_namespace(identity)
+        for node in self._user_memory_nodes(ns):
+            if node.source_agent != agent_id:
+                continue
+            updated = ns.write(
+                "memories", node.rel, title=node.title, abstract=node.abstract,
+                overview=node.overview, body=node.body, tags=node.tags,
+                keywords=node.keywords, source=node.source,
+                importance=node.importance, created=node.created,
+                memory_type=node.memory_type, source_type=node.source_type,
+                scope=node.scope, status=node.status, version=node.version,
+                source_agent="", source_session="", source_run="",
+            )
+            self._save_node(updated)
+        changes = ns.base / "changes.jsonl"
+        if not changes.is_file():
+            return
+        try:
+            lines = changes.read_text(encoding="utf-8").splitlines()
+            rewritten = []
+            for line in lines:
+                try:
+                    record = json.loads(line)
+                except Exception:
+                    rewritten.append(line)
+                    continue
+                if isinstance(record, dict) and (
+                    record.get("source_agent") == agent_id or record.get("agent") == agent_id
+                ):
+                    record["source_agent"] = ""
+                    record["source_session"] = ""
+                    record["source_run"] = ""
+                    record["agent"] = ""
+                rewritten.append(json.dumps(redact_payload(record), ensure_ascii=False))
+            changes.write_text("\n".join(rewritten) + ("\n" if rewritten else ""), encoding="utf-8")
+            os.chmod(changes, 0o600)
+        except OSError as exc:
+            logger.warning("miniviking 脱敏变更日志失败：%s", type(exc).__name__)
+
+    @staticmethod
+    def _cognition_dict(node: Node) -> dict:
+        return {
+            "uri": node.uri, "title": node.title, "body": node.body,
+            "abstract": node.abstract, "overview": node.overview,
+            "tags": list(node.tags), "keywords": list(node.keywords),
+            "memory_type": node.memory_type, "source_type": node.source_type,
+            "scope": node.scope, "status": node.status, "version": node.version,
+            "source_agent": node.source_agent, "source_session": node.source_session,
+            "source_run": node.source_run, "created": node.created, "updated": node.updated,
+        }
+
+    def _cognition_namespace(self, account: str, user: str) -> Namespace:
+        return self.store.user_namespace(user, account)
+
+    def list_user_cognition(self, account: str, user: str) -> list[dict]:
+        ns = self._cognition_namespace(account, user)
+        return [self._cognition_dict(node) for node in self._user_memory_nodes(ns)]
+
+    def delete_user_cognition(self, account: str, user: str, uri: str) -> str:
+        ns = self._cognition_namespace(account, user)
+        try:
+            kind, _rel = ns.parse(uri)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        if kind != "memories":
+            return "Error: 只能删除用户认知记忆"
+        node = ns.read(uri)
+        if node is None:
+            return f"Error: 未找到 {uri}"
+        ns.delete(uri)
+        self.index.remove(node.uri)
+        embedder = self.embedder
+        if embedder is not None:
+            self.index.drop_embedding(
+                _text_hash(_embed_text(node, self.config.embedding.max_chars)),
+                embedder.name(),
+            )
+        self._log_change(ns, {"action": "deleted", "uri": node.uri})
+        self._flush_embed()
+        return f"已删除 {uri}"
+
+    def update_user_cognition(self, account: str, user: str, uri: str, content: str) -> str:
+        ns = self._cognition_namespace(account, user)
+        try:
+            kind, _rel = ns.parse(uri)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        if kind != "memories":
+            return "Error: 只能修改用户认知记忆"
+        node = ns.read(uri)
+        if node is None:
+            return f"Error: 未找到 {uri}"
+        content = str(content or "").strip()
+        if not content:
+            return "Error: 内容不能为空"
+        if has_forget_directive(content) or self.blocklist.matches(content):
+            return "Error: 内容命中禁记规则，未写入"
+        updated = ns.write(
+            "memories", node.rel, title=node.title, abstract=content[:240],
+            overview=content[:1200], body=content, tags=node.tags,
+            keywords=_keywords(content), source=node.source, importance=node.importance,
+            created=node.created, memory_type=node.memory_type,
+            source_type=node.source_type, scope=node.scope, status="active",
+            version=node.version + 1, source_agent=node.source_agent,
+            source_session="", source_run="",
+        )
+        self._save_node(updated)
+        self._log_change(ns, {
+            "action": "corrected", "uri": updated.uri,
+            "before": node.body, "after": content, "version": updated.version,
+            "source_agent": node.source_agent,
+        })
+        self._flush_embed()
+        return f"已更新 {updated.uri}"
+
+    def resolve_user_cognition(self, account: str, user: str, uri: str, action: str) -> str:
+        if action == "delete":
+            return self.delete_user_cognition(account, user, uri)
+        if action != "keep":
+            return "Error: 动作只能是 keep 或 delete"
+        ns = self._cognition_namespace(account, user)
+        node = ns.read(uri)
+        if node is None:
+            return f"Error: 未找到 {uri}"
+        for other in self._user_memory_nodes(ns):
+            if (
+                other.uri != node.uri
+                and other.title_key == node.title_key
+                and (other.scope or "global") == (node.scope or "global")
+                and (other.status or "active") == "active"
+            ):
+                superseded = ns.write(
+                    "memories", other.rel, title=other.title, abstract=other.abstract,
+                    overview=other.overview, body=other.body, tags=other.tags,
+                    keywords=other.keywords, source=other.source,
+                    importance=other.importance, created=other.created,
+                    memory_type=other.memory_type, source_type=other.source_type,
+                    scope=other.scope, status="superseded", version=other.version + 1,
+                    source_agent=other.source_agent, source_session=other.source_session,
+                    source_run=other.source_run,
+                )
+                self._save_node(superseded)
+        updated = ns.write(
+            "memories", node.rel, title=node.title, abstract=node.abstract,
+            overview=node.overview, body=node.body, tags=node.tags,
+            keywords=node.keywords, source=node.source, importance=node.importance,
+            created=node.created, memory_type=node.memory_type,
+            source_type=node.source_type, scope=node.scope, status="active",
+            version=node.version + 1, source_agent=node.source_agent,
+            source_session=node.source_session, source_run=node.source_run,
+        )
+        self._save_node(updated)
+        self._log_change(ns, {
+            "action": "confirmed", "uri": updated.uri, "version": updated.version,
+        })
+        self._flush_embed()
+        return f"已确认 {updated.uri}"
+
+    def export_user_cognition(self, account: str, user: str, path: str) -> str:
+        target = Path(str(path or "")).expanduser()
+        if not str(target):
+            return "Error: 缺少导出路径"
+        ns = self._cognition_namespace(account, user)
+        payload = {
+            "account": account, "user": user,
+            "items": [self._cognition_dict(node) for node in self._user_memory_nodes(ns)],
+        }
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(target, 0o600)
+        except OSError as exc:
+            return f"Error: 无法导出：{type(exc).__name__}"
+        return f"已导出 {len(payload['items'])} 条到 {target}"
+
+    def import_user_cognition(self, account: str, user: str, path: str) -> str:
+        source = Path(str(path or "")).expanduser()
+        try:
+            data = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            return f"Error: 无法读取导入文件：{type(exc).__name__}"
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return "Error: 导入文件格式无效"
+        count = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            content = str(item.get("body") or item.get("content") or "").strip()
+            if not title or not content:
+                continue
+            if has_forget_directive(title) or has_forget_directive(content) or self.blocklist.matches(title, content):
+                continue
+            identity = MemoryIdentity(
+                user_id=user, agent_id=str(item.get("source_agent") or "import"),
+                account_id=account,
+            )
+            self._store_user_cognition(
+                identity, title=title, content=content,
+                tags=tuple(item.get("tags") or ()),
+                keywords=tuple(item.get("keywords") or ()),
+                source_type=str(item.get("source_type") or "user_statement"),
+                scope=str(item.get("scope") or "global"),
+                memory_type=str(item.get("memory_type") or "preference"),
+            )
+            count += 1
+        self._flush_embed()
+        return f"已导入 {count} 条用户认知"
+
+    def promote_to_user_cognition(self, identity: MemoryIdentity, source_uri: str) -> str:
+        ns = self._namespace(identity)
+        try:
+            ns.parse(source_uri)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        node = ns.read(source_uri)
+        if node is None:
+            return f"Error: 未找到 {source_uri}"
+        content = node.body or node.overview or node.abstract
+        result, action = self._store_user_cognition(
+            identity, title=node.title, content=content, tags=node.tags,
+            keywords=node.keywords, importance=node.importance,
+            source_type="user_statement", scope="global", memory_type=node.memory_type,
+        )
+        self._flush_embed()
+        return f"已提升 {result.uri}（{action}）"
 
     def forget(self, identity: MemoryIdentity, target: str) -> str:
         ns = self._namespace(identity)
@@ -361,11 +891,12 @@ class Engine:
             return "Error: 只能删除节点文件，不能删除目录"
         node = ns.read(target)
         ns.delete(target)
-        self.index.remove(target)
-        if self.embedder is not None:
+        self.index.remove(node.uri)
+        embedder = self.embedder
+        if embedder is not None:
             self.index.drop_embedding(
                 _text_hash(_embed_text(node, self.config.embedding.max_chars)),
-                self.embedder.name(),
+                embedder.name(),
             )
         return f"已删除 {target}"
 
@@ -389,6 +920,7 @@ class Engine:
         ns = self._namespace(identity)
         dest = slug(path.stem or path.name, "resource")
         task_id = self.tasks.enqueue("resource", {
+            "account_id": ns.account,
             "user": ns.user,
             "agent": ns.agent,
             "source": str(path),
@@ -425,17 +957,22 @@ class Engine:
     # ---- 后台任务 -------------------------------------------------------
 
     def _run_task(self, task: dict) -> str:
-        payload = json.loads(task["payload"])
-        if task["kind"] == "distill":
-            return self._distill(payload)
-        if task["kind"] == "resource":
-            return self._import_resource(payload)
-        if task["kind"] == "embed":
-            return self._embed_task(payload)
-        raise ValueError(f"未知任务类型：{task['kind']}")
+        with self._mutation_lock:
+            if self.tasks.status(task["id"]) is None:
+                return "任务已取消"
+            payload = json.loads(task["payload"])
+            if task["kind"] == "distill":
+                return self._distill(payload)
+            if task["kind"] == "resource":
+                return self._import_resource(payload)
+            if task["kind"] == "embed":
+                return self._embed_task(payload)
+            raise ValueError(f"未知任务类型：{task['kind']}")
 
     def _distill(self, payload: dict) -> str:
-        ns = self.store.namespace(payload["user"], payload["agent"])
+        ns = self.store.namespace(
+            payload["user"], payload["agent"], payload.get("account_id", "default"),
+        )
         journal = ns.read_journal(payload["journal"])
         if journal is None:
             raise ValueError("原始轮次记录不存在")
@@ -457,6 +994,15 @@ class Engine:
             result = mechanical_turn(query, answer, self.config.limits.max_memories_per_turn)
         written = 0
         for item in result["memories"]:
+            title = str(item.get("title") or "")
+            body = str(item.get("body") or item.get("overview") or item.get("abstract") or "")
+            if (
+                has_forget_directive(title)
+                or has_forget_directive(body)
+                or self.blocklist.matches(title, body)
+            ):
+                logger.info("miniviking 蒸馏结果命中禁记规则，已跳过")
+                continue
             self._write_memory_node(ns, item)
             written += 1
         summary = result["session"]["summary"]
@@ -476,7 +1022,9 @@ class Engine:
         return f"提取 {written} 条记忆"
 
     def _import_resource(self, payload: dict) -> str:
-        ns = self.store.namespace(payload["user"], payload["agent"])
+        ns = self.store.namespace(
+            payload["user"], payload["agent"], payload.get("account_id", "default"),
+        )
         source = Path(str(payload["source"]))
         dest = str(payload["dest"])
         tags = tuple(payload.get("tags") or ())
@@ -600,66 +1148,72 @@ class Engine:
         text = _embed_text(node, self.config.embedding.max_chars)
         text_hash = _text_hash(text)
         self.index.upsert(node, text_hash=text_hash)
-        if self.embedder is not None:
+        if self._embedding_enabled:
             self._dirty.add(node.uri)
         return text_hash
 
     def _flush_embed(self) -> None:
-        if self.embedder is None or not self._dirty:
+        if not self._embedding_enabled or not self._dirty:
             return
         uris = sorted(self._dirty)
         self._dirty.clear()
         self.tasks.enqueue("embed", {"uris": uris})
 
     def _embed_task(self, payload: dict) -> str:
-        if self.embedder is None:
-            raise ValueError("词嵌入未启用")
+        embedder = self._load_embedder()
+        if embedder is None:
+            return "词嵌入不可用"
         uris = list(payload.get("uris") or [])
-        entries = []  # (node, user, agent, kind)
+        entries = []  # (node, owner, agent_key, kind)
         if uris:
             for uri in uris:
                 try:
-                    user, agent, kind, _rel = parse_uri(uri)
+                    parsed = parse_uri(uri)
                 except ValueError:
                     continue
-                node = self.store.namespace(user, agent).read(uri)
+                ns = self._ns_from_parsed(parsed)
+                node = ns.read(uri)
                 if node is not None:
-                    entries.append((node, user, agent, kind))
+                    entries.append((node, ns.owner, ns.agent_key, parsed.kind))
         else:
             for node in self.store.iter_nodes():
-                parts = node.uri.split("/")
-                if len(parts) >= 4:
-                    entries.append((node, parts[2], parts[3], node.kind))
-        model = self.embedder.name()
-        dim = self.embedder.dimension()
+                try:
+                    parsed = parse_uri(node.uri)
+                except ValueError:
+                    continue
+                ns = self._ns_from_parsed(parsed)
+                entries.append((node, ns.owner, ns.agent_key, parsed.kind))
+        model = embedder.name()
+        dim = embedder.dimension()
         max_chars = self.config.embedding.max_chars
         batch = self.config.embedding.batch
         pending = []
-        for node, user, agent, kind in entries:
+        for node, owner, agent_key, kind in entries:
             text = _embed_text(node, max_chars)
             text_hash = _text_hash(text)
             if not self.index.has_embedding(text_hash, model):
-                pending.append((text, text_hash, user, agent, kind))
+                pending.append((text, text_hash, owner, agent_key, kind))
         if not pending:
             return "无需新增向量"
         done = 0
         for start in range(0, len(pending), max(batch, 1)):
             chunk = pending[start:start + max(batch, 1)]
-            vectors = self.embedder.embed([text for text, *_rest in chunk])
-            for (text, text_hash, user, agent, kind), vector in zip(chunk, vectors):
+            vectors = embedder.embed([text for text, *_rest in chunk])
+            for (text, text_hash, owner, agent_key, kind), vector in zip(chunk, vectors):
                 self.index.set_embedding(
-                    text_hash, model, dim, vector, user=user, agent=agent, kind=kind,
+                    text_hash, model, dim, vector, user=owner, agent=agent_key, kind=kind,
                 )
                 done += 1
         return f"嵌入 {done} 个节点"
 
     def _write_memory_node(self, ns: Namespace, item: dict) -> Node:
-        title = str(item.get("title") or "记忆").strip()
-        body = str(item.get("body") or "").strip()
+        title = redact_secrets(str(item.get("title") or "记忆").strip())
+        body = redact_secrets(str(item.get("body") or "").strip())
         if not body:
-            body = str(item.get("overview") or item.get("abstract") or "").strip()
+            body = redact_secrets(str(item.get("overview") or item.get("abstract") or "").strip())
+        memory_type = str(item.get("memory_type") or "fact")
         title_key = slug(title, "memory")
-        existing_uri = self.index.find_title(ns.user, ns.agent, title_key)
+        existing_uri = self.index.find_title(ns.owner, ns.agent_key, title_key)
         existing = ns.read(existing_uri) if existing_uri else None
         tags = tuple(dict.fromkeys([*(existing.tags if existing else ()), *item.get("tags", ())]))
         keywords = tuple(dict.fromkeys(
@@ -672,7 +1226,7 @@ class Engine:
                 overview=str(item.get("overview") or existing.overview),
                 body=body or existing.body, tags=tags, keywords=keywords,
                 importance=max(existing.importance, float(item.get("importance") or 0.0)),
-                created=existing.created,
+                created=existing.created, memory_type=memory_type,
             )
         else:
             rel = f"{time.strftime('%Y-%m-%d')}-{title_key}-{dedupe_key(title, body)}.md"
@@ -682,12 +1236,81 @@ class Engine:
                 overview=str(item.get("overview") or ""), body=body,
                 tags=tags, keywords=keywords,
                 importance=float(item.get("importance") or 0.0),
+                memory_type=memory_type,
             )
         self._save_node(node)
         return node
 
+    def _account(self, identity: MemoryIdentity) -> str:
+        return str(getattr(identity, "account_id", None) or "default")
+
     def _namespace(self, identity: MemoryIdentity) -> Namespace:
-        return self.store.namespace(identity.user_id, identity.agent_id)
+        return self.store.namespace(identity.user_id, identity.agent_id, self._account(identity))
+
+    def _user_namespace(self, identity: MemoryIdentity) -> Namespace:
+        return self.store.user_namespace(identity.user_id, self._account(identity))
+
+    def _can_read(self, identity: MemoryIdentity) -> bool:
+        return self.policy.can_read(
+            self._account(identity), identity.user_id, identity.agent_id,
+        )
+
+    def _can_contribute(self, identity: MemoryIdentity) -> bool:
+        return self.policy.can_contribute(
+            self._account(identity), identity.user_id, identity.agent_id,
+        )
+
+    def _ns_from_parsed(self, parsed) -> Namespace:
+        if parsed.agent is None:
+            return self.store.user_namespace(parsed.user, parsed.account)
+        return self.store.namespace(parsed.user, parsed.agent, parsed.account)
+
+    def _namespace_for_uri(self, identity: MemoryIdentity, uri: str) -> Optional[Namespace]:
+        agent_ns = self._namespace(identity)
+        try:
+            agent_ns.parse(uri)
+            return agent_ns
+        except ValueError:
+            pass
+        if self._can_read(identity):
+            user_ns = self._user_namespace(identity)
+            try:
+                user_ns.parse(uri)
+                return user_ns
+            except ValueError:
+                pass
+        return None
+
+    def _root_namespace(self, identity: MemoryIdentity, target: str) -> Optional[Namespace]:
+        text = str(target or "").strip()
+        if not text.startswith("viking://"):
+            return None
+        parts = [part for part in text[len("viking://"):].strip("/").split("/") if part]
+        agent_ns = self._namespace(identity)
+        if (
+            len(parts) == 4
+            and parts[2] == "agents"
+            and parts[0] == agent_ns.account
+            and parts[1] == agent_ns.user
+            and parts[3] == agent_ns.agent
+        ):
+            return agent_ns
+        if (
+            agent_ns.account == "default"
+            and len(parts) == 2
+            and parts[0] == agent_ns.user
+            and parts[1] == agent_ns.agent
+        ):
+            return agent_ns
+        if (
+            len(parts) == 3
+            and parts[2] == "memories"
+            and self._can_read(identity)
+            and parts[0] == agent_ns.account
+            and parts[1] == agent_ns.user
+        ):
+            return self._user_namespace(identity)
+        return None
 
     def _entry(self, hit: Hit) -> MemoryEntry:
         text = f"[{hit.uri}] {hit.title}"
@@ -720,8 +1343,11 @@ class Engine:
         return f"{header}\n\n{body or '（空）'}"
 
     def _root_listing(self, ns: Namespace) -> str:
-        counts = self.index.counts(ns.user, ns.agent)
-        lines = [f"viking://{ns.user}/{ns.agent}"]
+        counts = self.index.counts(ns.owner, ns.agent_key)
+        if ns.agent is None:
+            root = f"viking://{ns.account}/{ns.user}/memories"
+            return "\n".join([root, f"- memories: {counts.get('memories', 0)} 条"])
+        lines = [f"viking://{ns.account}/{ns.user}/agents/{ns.agent}"]
         for kind in KINDS:
             lines.append(f"- {kind}: {counts.get(kind, 0)} 条")
         return "\n".join(lines)
@@ -756,14 +1382,18 @@ class Engine:
         return "\n".join(lines)
 
     def _task_uri(self, ns: Namespace, task_id: str) -> str:
-        return f"viking://{ns.user}/{ns.agent}/tasks/{task_id}"
+        return f"viking://{ns.account}/{ns.user}/agents/{ns.agent}/tasks/{task_id}"
 
     def _task_text(self, ns: Namespace, task_id: str) -> str:
         task = self.tasks.status(task_id)
         if task is None:
             return "Error: 没有该任务"
         payload = json.loads(task["payload"])
-        if payload.get("user") != ns.user or payload.get("agent") != ns.agent:
+        if (
+            payload.get("account_id", "default") != ns.account
+            or payload.get("user") != ns.user
+            or payload.get("agent") != ns.agent
+        ):
             return "Error: 任务不属于当前用户"
         lines = [
             f"任务 {task_id}",
@@ -804,8 +1434,13 @@ def _rrf_merge(primary: list[Hit], secondary: list[Hit], limit: int, k: int = 60
 
 
 def _task_id(target: str) -> Optional[str]:
-    match = _TASK_URI.fullmatch(str(target or "").strip())
-    return match.group(3) if match is not None else None
+    text = str(target or "").strip()
+    if not text.startswith("viking://"):
+        return None
+    parts = [part for part in text[len("viking://"):].strip("/").split("/") if part]
+    if len(parts) >= 3 and parts[-2] == "tasks" and re.fullmatch(r"[A-Za-z0-9]+", parts[-1]):
+        return parts[-1]
+    return None
 
 
 def _keywords(text: str) -> list[str]:

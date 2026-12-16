@@ -39,6 +39,8 @@ else:
 
 DATA_DIR = HOME_DIR / "data"
 MEMORY_DATA_ROOT = HOME_DIR / "memory"
+ENGINE_ROOT_DIR = BASE_HOME_DIR / "engine"
+ENGINE_CLIENT_FILE = BASE_HOME_DIR / "engine-client.toml"
 LOG_DIR = HOME_DIR / "logs"
 DB_FILE = DATA_DIR / "sessions.db"
 USAGE_FILE = DATA_DIR / "usage.db"
@@ -62,6 +64,7 @@ ANIMATIONS_DIR = HOME_DIR / "animations"
 USER_SKILLS_DEFAULT = "self"
 SKILLS_DIRS = (HOME_DIR / "skills",)
 MEMORY_ENGINES_DIR = HOME_DIR / "memory_engines"
+MEMORY_SERVICES_DIR = BASE_HOME_DIR / "memory_services"
 KNOWLEDGE_DATA_ROOT = HOME_DIR / "knowledge"
 KNOWLEDGE_ENGINES_DIR = HOME_DIR / "knowledge_engines"
 KNOWLEDGE_STORES_DIR = HOME_DIR / "knowledge_stores"

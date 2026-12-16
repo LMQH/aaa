@@ -236,7 +236,9 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 
 ## 七、`/memory`
 
-`/memory` 空闲时显示当前记忆引擎与条目数，并弹出操作菜单（切换引擎；外置引擎附「引擎配置」）。`/memory engine [引擎]` 直达切换，跳过菜单。`/memory config [键] [值]` 编辑当前外置引擎的配置面（引擎经 `config_specs()` 声明、`apply_config()` 落盘，写引擎自己的配置文件，重启生效；密钥遮蔽显示）。`/memory embedding [install]` 安装/查看嵌入增强。运行中只显示状态，不弹菜单。记忆引擎互斥：启用外置时不启用内置。
+`/memory` 空闲时显示当前记忆引擎与条目数，并弹出操作菜单（切换引擎；外置引擎附「引擎配置」「用户认知」「用户认知权限」「禁止记忆内容」）。`/memory engine [引擎]` 直达切换，跳过菜单。`/memory config [键] [值]` 编辑当前外置引擎的配置面（引擎经 `config_specs()` 声明、`apply_config()` 落盘，写引擎自己的配置文件，重启生效；密钥遮蔽显示）。`/memory embedding [install]` 安装/查看嵌入增强。`/memory cognition [list|delete|edit|resolve|export|import|promote]` 管理用户认知，`/memory access [agent] read|contribute on|off` 管理按 Agent 权限，`/memory block [list|add|remove]` 管理禁记词表。运行中只显示状态，不弹菜单。记忆引擎互斥：启用外置时不启用内置。
+
+`/memory service [list|add|edit|remove|test]` 管理第三方服务记录：`add <id> <endpoint>` 支持 `--auth bearer --token <token>`、`--account <id>`、`--insecure-http`；`edit` 留空 token 时保留原值；`list` 脱敏；`test` 执行握手与可选健康检查但不写记录；`remove` 只删 aaa 侧记录，不停止外部服务。
 
 ## 八、`/knowledge`
 

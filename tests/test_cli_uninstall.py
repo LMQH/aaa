@@ -132,6 +132,29 @@ class UninstallBehaviorTest(unittest.TestCase):
             self.assertTrue(root.exists())
             self.assertIn("跳过疑似不安全的配置目录", err.getvalue())
 
+    def test_removes_configured_custom_engine_root(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = self._home(root)
+            cache = self._cache(root)
+            engine_root = root / "engine-store"
+            engine_root.mkdir()
+            (engine_root / "state.sqlite3").write_text("db")
+            (home / "engine-client.toml").write_text(
+                f'[engine]\nroot = "{engine_root}"\n', encoding="utf-8",
+            )
+            with (
+                mock.patch.object(uni, "find_uv", return_value="uv"),
+                mock.patch.object(uni, "_tool_installed", return_value=False),
+                mock.patch.object(uni, "render_cache_dir", return_value=cache),
+                mock.patch.object(uni, "shutdown_engine") as stop,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(uni.run_uninstall(yes=True, home=home), 0)
+            self.assertFalse(engine_root.exists())
+            stop.assert_any_call(engine_root)
+            self.assertFalse(home.exists())
+
     def test_removes_symlinked_home(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

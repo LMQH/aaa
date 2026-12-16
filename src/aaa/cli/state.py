@@ -161,6 +161,8 @@ def _open_memory(
     settings: Settings,
     catalog: Optional[Catalog] = None,
     secret_default: Optional[ModelRef] = None,
+    *,
+    agent_id: str = "aaa-main",
 ) -> ActiveMemory:
     source = settings.get("memory.source")
     if source == "builtin":
@@ -181,7 +183,7 @@ def _open_memory(
             extra_dir=extra_dir,
             host_models=host_models,
         )
-        host = MemoryHost(engine, engine_id, settings)
+        host = MemoryHost(engine, engine_id, settings, agent_id=agent_id)
         if not callable(getattr(engine, "recall", None)):
             raise MemoryEngineError(f"外置记忆引擎 {engine_id} 缺少 recall")
     except (Exception, SystemExit) as exc:
@@ -451,7 +453,7 @@ class AppState:
             skills=skills,
         )
         sandbox = default_sandbox()
-        memory = _open_memory(settings, catalog, secret_default)
+        memory = _open_memory(settings, catalog, secret_default, agent_id=instance.id)
         knowledge = _open_knowledge(settings, catalog)
         memory_target = (
             ModelBinder(catalog, gov, secret_default).role(ROLE_MEMORY)

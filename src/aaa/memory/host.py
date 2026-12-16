@@ -102,10 +102,14 @@ class MemoryHost:
     # 实例未被透传时据此兜底，保证确认不失效；close 注销。
     _registered: Dict[int, FrozenSet[str]] = {}
 
-    def __init__(self, engine: MemoryEngine, engine_id: str, settings: SettingsLike) -> None:
+    def __init__(
+        self, engine: MemoryEngine, engine_id: str, settings: SettingsLike,
+        *, agent_id: str = _MAIN_AGENT_ID,
+    ) -> None:
         self.engine = engine
         self.engine_id = engine_id
         self.settings = settings
+        self.agent_id = str(agent_id or _MAIN_AGENT_ID)
         self._pending: Optional[Tuple[str, str]] = None
         self.continued_run_id: ContextVar[Optional[str]] = ContextVar("memory_continued_run_id", default=None)
         self._seen: set = set()
@@ -257,7 +261,7 @@ class MemoryHost:
     ) -> MemoryIdentity:
         return MemoryIdentity(
             user_id=user_id or self.user_id,
-            agent_id=_MAIN_AGENT_ID,
+            agent_id=self.agent_id,
             session_id=session_id or None,
             run_id=run_id or None,
         )

@@ -16,11 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional, Sequence, Tuple
 
-from .store import Node
+from .store import USER_SCOPE, Node, parse_uri
 
 logger = logging.getLogger("aaa.memory.miniviking")
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 SCOPE_KINDS = {
     "memory": ("memories", "sessions"),
     "resource": ("resources",),
@@ -189,6 +189,18 @@ class Index:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM nodes WHERE uri=?", (uri,))
             self._conn.execute("DELETE FROM fts WHERE uri=?", (uri,))
+
+    def remove_scope(self, user: str, agent: str) -> None:
+        """删除一个索引命名空间（账号/用户/Agent）的全部派生条目。"""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM fts WHERE uri IN (SELECT uri FROM nodes WHERE user=? AND agent=?)", (user, agent))
+            self._conn.execute("DELETE FROM nodes WHERE user=? AND agent=?", (user, agent))
+            self._conn.execute("DELETE FROM embeddings_meta WHERE user=? AND agent=?", (user, agent))
+            table = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_items'"
+            ).fetchone()
+            if table is not None:
+                self._conn.execute("DELETE FROM vec_items WHERE user=? AND agent=?", (user, agent))
 
     def reindex(self, tagged_nodes: Iterable[tuple[Node, str]]) -> None:
         with self._lock, self._conn:
@@ -460,5 +472,8 @@ class Index:
 
 
 def _owner(uri: str) -> Tuple[str, str]:
-    parts = str(uri).split("/")
-    return (parts[2], parts[3]) if len(parts) >= 5 else ("", "")
+    try:
+        parsed = parse_uri(uri)
+    except ValueError:
+        return ("", "")
+    return (f"{parsed.account}/{parsed.user}", parsed.agent or USER_SCOPE)

@@ -63,10 +63,18 @@ class EmbeddingSettings:
 
 
 @dataclass(frozen=True)
+class RetrievalSettings:
+    enable: bool = False
+    event_decay_days: float = 7.0
+    event_decay_factor: float = 0.5
+
+
+@dataclass(frozen=True)
 class Config:
     llm: LLMSettings = LLMSettings()
     limits: Limits = Limits()
     embedding: EmbeddingSettings = EmbeddingSettings()
+    retrieval: RetrievalSettings = RetrievalSettings()
 
 
 def load(data_dir: Path) -> Config:
@@ -84,6 +92,7 @@ def load(data_dir: Path) -> Config:
         llm=_llm(raw.get("llm")),
         limits=_limits(raw.get("limits")),
         embedding=_embedding(raw.get("embedding")),
+        retrieval=_retrieval(raw.get("retrieval")),
     )
 
 
@@ -121,6 +130,21 @@ def _limits(raw: Any) -> Limits:
         browse_depth=_integer(raw, "browse_depth", base.browse_depth, 1, 8),
         list_limit=_integer(raw, "list_limit", base.list_limit, 1, 1_000),
         close_timeout=_number(raw, "close_timeout", base.close_timeout, 0.5, 4.0),
+    )
+
+
+def _retrieval(raw: Any) -> RetrievalSettings:
+    if not isinstance(raw, Mapping):
+        return RetrievalSettings()
+    base = RetrievalSettings()
+    return RetrievalSettings(
+        enable=_bool(raw, "enable", base.enable),
+        event_decay_days=_number(
+            raw, "event_decay_days", base.event_decay_days, 0.1, 365.0,
+        ),
+        event_decay_factor=_number(
+            raw, "event_decay_factor", base.event_decay_factor, 0.0, 1.0,
+        ),
     )
 
 

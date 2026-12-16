@@ -74,6 +74,9 @@ TOOLS: tuple[MemoryTool, ...] = (
             "tags": {"type": "array", "items": {"type": "string"}, "description": "分类标签"},
             "importance": {"type": "number", "minimum": 0, "maximum": 1,
                            "description": "重要度，默认 0.5"},
+            "memory_type": {"type": "string",
+                            "enum": ["fact", "preference", "event", "profile"],
+                            "description": "记忆类型；event 可参与可选时间衰减"},
         }, ["title", "content"]),
     ),
     MemoryTool(
@@ -156,6 +159,9 @@ def dispatch(engine: Any, name: str, arguments: dict, identity: MemoryIdentity) 
                 content=_text(arguments, "content"),
                 tags=_strings(arguments, "tags"),
                 importance=_number(arguments, "importance", 0.5, 0.0, 1.0),
+                memory_type=_choice(
+                    arguments, "memory_type", ("fact", "preference", "event", "profile"), "fact",
+                ),
             )
 
         if name == "viking_forget":

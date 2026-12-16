@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-12-16
+- 更新日期：2026-12-17
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.0，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 当前布局：Agent 家目录 `~/.aaa/agent/agents/<标识>/`（默认 Main Agent `amaterasu`），共享角色库 `~/.aaa/agent/roles/`，注册表 `~/.aaa/agent/agents.json`；用户技能默认只读当前 Agent 的 `skills/`（`skills.user_dirs = "self"`），项目级开发技能 `.aaa/skills/dev/SKILL.md` 需仓库 `skills` 信任。
@@ -30,6 +30,7 @@
 
 ## 当前待定与后续
 
+- **共享记忆引擎服务（已实施）**：owner 2026-12-16 确认设计并授权开工；第一批已实现共享 miniviking 服务与本地 IPC/锁、新存储布局与 URI 契约、用户认知 `policy.toml`/权限/删除边界、旧数据迁移与卸载清理；第二批已实现 `/memory cognition / access / block`、用户认知冲突确认/显式提升/来源脱敏/导出导入、敏感信息前置拦截、禁记指令/词表与事件类召回时间衰减；第三批按 [`docs/memory-service-protocol-design.md`](docs/memory-service-protocol-design.md) 实现第三方服务记录、通用 HTTP/IPC 客户端、`aaa.memory_services` 插件与 `/memory service` 命令。设计总览见 [`docs/memory-engine-design.md`](docs/memory-engine-design.md)。
 - **共享记忆引擎服务（设计已确认，待实施）**：owner 2026-12-16 确认设计；共享 miniviking 引擎服务、通用外置记忆引擎协议、第三方服务化引擎与迁移/卸载设计见 [`docs/memory-engine-design.md`](docs/memory-engine-design.md)。当前仅落盘设计，尚未实现。
 - **ChatGPT Plan 技术验证（2026-12-16，暂停）**：C1 完成——本地 mock 确认 Agno `OpenAIResponses` 默认发送 `stream:true`、`store:false`、`developer` 消息、顶层函数工具及 `reasoning`/`include` 字段。真实 SIWC 登录停在 C2：token exchange 返回 `400 invalid_grant`，未保存 token、未调用 `/v1/models` 或 `/v1/responses`；当前账号没有合格 ChatGPT 订阅，等 owner 准备好后继续 C2-C7。
 - **订阅限额与 API 余额查看（2026-12-15，后续独立计划）**：单独设计查看 ChatGPT 订阅限额与各渠道 API 余额的命令；不纳入 `chatgpt-plan`，不改现有 `/usage`，当前不实施。
@@ -44,6 +45,33 @@
 - **待办方向（owner 2026-11-25 列入，动工前先出方案）**：1. 补齐算力模型渠道协议（剩余国际站预置、云 IAM、分协议探测待拆）；2. 按真实需求增强工具能力；3. 内置技能当前 16 个（5 个 `create-*` 创建向导与工程/pstack 技能已补齐），后续按使用场景补充；4. 产品语义对齐 [`docs/product-design.md`](docs/product-design.md)，可选 Router 技术层见 [`docs/router-design.md`](docs/router-design.md)；5. Agent 路径架构与角色体系已实施（[`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）；6. `/team` 与 `/workflow` 命令后续单开讨论，当前不实现。
 
 ## 当前验证证据
+
+### 共享 miniviking 引擎第一批（2026-12-16）
+
+- 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13），隔离临时 engine root；Windows named pipe 未实机运行。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest test_memory_service test_memory_migration test_cli_uninstall test_miniviking test_cli_memory test_memory_engine`；`./tests/run.sh`；`uvx ruff==0.17.6 check` 涉及源码与新增测试；从非仓库工作目录运行 `test_memory_service` 验证子进程导入路径。
+- 预期依据：`docs/memory-engine-design.md` 第一批实施门禁、存储/URI 契约、用户认知策略、迁移与卸载边界。
+- 结果：定向回归 115 项 OK；完整离线回归 1126 项 OK（skipped=1）；ruff 全部通过；服务端覆盖共享实例锁、UDS JSON-RPC 自动拉起/关闭与断线重连、注册表 `miniviking` 路由、旧 URI 兼容、账号隔离、`policy.toml` 读写/损坏拒绝与贡献拦截、删除实例保留用户认知、权限目录/文件；迁移覆盖旧目录/模型/配置/任务迁移、停止引擎、索引重建、保留同根其他引擎、冲突与共享旧根拒绝；卸载覆盖自定义 engine root 停止与清理。独立代码审查发现的 POSIX 断线重连、Windows named pipe 空闲超时、迁移索引/停机、删除与后台任务竞态阻断项已修复并回归。
+- 证据位置：`tests/test_memory_service.py`、`tests/test_memory_migration.py`、`tests/test_cli_uninstall.py`、`tests/test_miniviking.py`、`src/miniviking/service.py`、`src/miniviking/store.py`、`src/aaa/memory/local_ipc.py`、`src/aaa/memory/migration.py`。
+- 未覆盖风险：Windows named pipe 仅实现适配分支未实机验证；第三方服务化协议仍按设计门禁未实施；旧 `inherit=true`/host embedding 配置迁移仍需后续补充明确解析策略。`/memory` 用户认知治理已在第二批补齐。
+
+### 共享 miniviking 第二批用户认知治理（2026-12-16）
+
+- 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13），隔离临时 engine root。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest test_memory_governance test_memory_service test_memory_migration test_cli_memory test_miniviking test_cli_uninstall test_memory_engine`；`uvx ruff==0.17.6 check` 涉及源码与新增测试；`./tests/run.sh`。
+- 预期依据：`docs/memory-engine-design.md` 第二批用户认知治理、安全拦截、时间衰减与验收标准。
+- 结果：定向回归 **125 项 OK**；ruff 全部通过；新增覆盖凭据脱敏、用户“不要记住”与禁记词表前置拦截、明确陈述优先于推断、冲突保留与确认 supersede、显式提升、用户认知编辑/删除/确认/导出/导入、来源引用与变更日志脱敏、事件类召回时间衰减且不自动物理删除、`/memory cognition / access / block` CLI 接线与共享服务 RPC。完整 `./tests/run.sh` 运行 1156 项通过（skipped=1）；设置页签映射已覆盖 `aux/recap/prediction`，`test_cli_settings` 通过。
+- 证据位置：`tests/test_memory_governance.py`、`tests/test_memory_service.py`、`src/miniviking/{safety,engine,store,config,tools}.py`、`src/aaa/cli/commands/memory.py`、`src/aaa/memory/service_client.py`。
+- 未覆盖风险：Windows named pipe、真实渠道下的记忆治理交互未实测；时间衰减默认关闭，需通过引擎配置或 `/memory config` 显式开启。第三方服务化协议已在第三批实施。
+
+### 共享 miniviking 第三批第三方服务化引擎（2026-12-17）
+
+- 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13）；使用本机回环 mock HTTP/JSON-RPC 服务与临时目录/Unix socket，不发外部网络请求。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest test_memory_services_external test_memory_service test_memory_migration test_memory_governance test_cli_memory test_memory_engine test_cli_uninstall`；`uvx ruff==0.17.6 check` 覆盖相关源码与新增测试。
+- 预期依据：`docs/memory-service-protocol-design.md` v1 字段级契约、`docs/memory-engine-design.md` 第三方服务化引擎验收项与 `src/aaa/memory/DESIGN.md`。
+- 结果：定向回归 **105 项 OK**；ruff 全部通过；完整 `./tests/run.sh` 运行 **1167 项 OK（skipped=1）**。覆盖服务记录 `engine-client.toml` 读写/0600/保留 `[engine]`/token 脱敏与校验；HTTP 通用客户端握手、Bearer 认证 401、应用错误 403、身份 account 覆盖、`recall`/`observe` 幂等/`read`/`tools`/`call_tool`/`prompt_block`/`config_specs`/`apply_config`/`health`/`status`；Unix socket 本地 IPC 协议；非回环 `http://` 拒绝与 `insecure_http` 测试模式；`aaa.memory_services` 发现不执行代码、sidecar 校验、服务记录与插件组合、与 in-process 同名冲突拒绝；`/memory service add/list/edit/remove/test` token 脱敏、编辑保留 token、测试不写记录与校验拒绝。
+- 证据位置：`tests/test_memory_services_external.py`、`src/aaa/memory/{service_config,service_external,service_plugins,registry,local_ipc}.py`、`src/aaa/cli/commands/memory.py`、`src/aaa/cli/completer.py`。
+- 未覆盖风险：Windows named pipe 实机、真实第三方 HTTPS 服务与自定义 CA、entry point 插件安装态未在本机实测；真实渠道下的用户认知治理与第三方服务交互未整体联调。
 
 ### Agent 实例与角色体系（2026-12-16）
 

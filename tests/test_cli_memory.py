@@ -389,11 +389,20 @@ class CompletionTest(unittest.TestCase):
         self.assertIn("/memory", texts)
 
     def test_subcommand_and_engine_id_completions(self) -> None:
-        self.assertEqual({c.text for c in completions("/memory ")}, {"engine", "config", "embedding"})
-        self.assertEqual({c.text for c in completions("/memory e")}, {"engine", "embedding"})
+        self.assertEqual(
+            {c.text for c in completions("/memory ")},
+            {"engine", "config", "embedding", "cognition", "access", "block", "service"},
+        )
+        self.assertEqual(
+            {c.text for c in completions("/memory e")},
+            {"engine", "embedding", "access", "service"},
+        )
         with mock.patch.object(registry_mod, "MEMORY_ENGINES_DIR", Path("/nonexistent")), \
                 mock.patch.object(registry_mod, "_entry_points", return_value=()):
-            self.assertEqual({c.text for c in completions("/memory engine ")}, {"builtin", "off"})
+            self.assertEqual(
+                {c.text for c in completions("/memory engine ")},
+                {"builtin", "off", "external:miniviking"},
+            )
 
     def test_help_lists_memory_entry(self) -> None:
         buf = io.StringIO()

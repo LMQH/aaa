@@ -48,9 +48,6 @@ dependencies = [
   "oxylabs>=3.0.0",
 ]
 
-[project.entry-points."aaa.memory_engines"]
-miniviking = "miniviking.aaa_adapter:ENGINE"
-
 [project.optional-dependencies]
 # BGE 系列词嵌入的本地推理：llama.cpp 跑 GGUF（与 OpenViking 同款方案，
 # 不引入 torch）；huggingface_hub 负责权重下载。未安装时 miniviking
@@ -68,6 +65,7 @@ Issues = "https://github.com/LMQH/aaa/issues"
 
 [project.scripts]
 aaa = "aaa.cli.app:main"
+miniviking = "miniviking.__main__:main"
 
 [build-system]
 requires = ["hatchling==1.33.0", "hatch-vcs>=0.4"]

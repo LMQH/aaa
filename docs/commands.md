@@ -89,6 +89,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/memory engine [引擎]` | 直达切换：关闭、内置或一个外置引擎，重启生效 |
 | `/memory config [键] [值]` | 当前外置引擎的配置面：无参进菜单，键＋值直达修改（重启生效） |
 | `/memory embedding [install]` | 嵌入增强安装与状态：install 后台安装增强包，权重下次启动自动下载 |
+| `/memory service [list\|add\|edit\|remove\|test]` | 管理第三方服务化记忆引擎记录；`test` 只测试连接，启用仍走 `/memory engine` |
 | `/knowledge` | 查看知识库引擎并切换（空闲时弹菜单，重启生效） |
 | `/knowledge engine [引擎]` | 直达切换：关闭、内置或一个外置知识引擎，重启生效 |
 | `/knowledge add <路径>` | 入库文件或目录：确认一次，交给当前引擎处理（内置走 Agno，外置交插件） |
@@ -154,6 +155,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 - `/memory engine [引擎]`：直达切换，跳过菜单。可用 `off`、`builtin` 或 `external:<id>`；未知引擎拒绝且不改动。
 - `/memory config [键] [值]`：当前外置引擎的配置面（分组 → 键 → 新值，密钥遮蔽显示）；键＋值直达修改。保存写进引擎自己的配置文件，重启生效。
 - `/memory embedding [install]`：嵌入增强的安装与状态；install 后台执行（约 50MB，需要网络），模型权重在下次启动自动经镜像下载。
+- `/memory service list|add|edit|remove|test`：管理第三方服务记录（存于 `~/.aaa/engine-client.toml`，0600，token 脱敏显示）。`add <id> <endpoint> [--auth bearer --token <token>] [--account <id>] [--insecure-http]`；`edit` 省略 token 时保留原 token；`test` 握手/健康检查但不写入记录；`remove` 只删 aaa 侧记录，不停止或删除外部服务。`external:<id>` 的选择、`aaa.memory_services` 插件与 in-process 冲突规则见 [`docs/memory-service-protocol-design.md`](memory-service-protocol-design.md)。
 - 选择与配置只保存，重启后生效。运行中可以查看，修改需空闲；不迁移数据。
 
 ## `/knowledge`：知识库查看与切换

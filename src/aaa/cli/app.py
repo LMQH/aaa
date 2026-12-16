@@ -1165,6 +1165,39 @@ def _ensure_data_layout(*, interactive: bool, post_install: bool) -> None:
         raise SystemExit(EXIT_USAGE) from exc
 
 
+def _ensure_miniviking_migration(*, post_install: bool) -> None:
+    """检查旧 per-Agent miniviking 数据；确认后迁移到共享引擎根。"""
+    from ..memory.migration import legacy_entries, migrate_all
+
+    try:
+        entries = legacy_entries()
+    except OSError as exc:
+        print(f"检查旧 miniviking 数据失败：{exc}", file=sys.stderr)
+        return
+    if not entries:
+        return
+    prefix = "程序已安装，升级尚未完成：" if post_install else ""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print(f"{prefix}检测到旧 miniviking 数据，请在终端运行 aaa 确认迁移。", file=sys.stderr)
+        return
+    print("检测到以下旧 miniviking 数据，将迁移到共享引擎：")
+    for entry in entries:
+        print(f"  - Agent {entry.agent_id}：{entry.data_dir}")
+    choice = picker.confirm("确认迁移并清理旧 miniviking 数据？", default=False)
+    if choice is not True:
+        print(f"{prefix}已取消迁移，未修改旧数据。", file=sys.stderr)
+        return
+    try:
+        migrated = migrate_all()
+    except Exception as exc:
+        print(f"{prefix}miniviking 迁移失败：{exc}", file=sys.stderr)
+        if post_install:
+            raise SystemExit(EXIT_USAGE) from exc
+        return
+    if migrated:
+        print(f"已迁移 miniviking 数据：{', '.join(migrated)}。")
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     if os.name == "nt":
         # Windows 按控制台代码页（cp1252/gbk 等）编码重定向输出，中文界面会直接抛错；
@@ -1198,12 +1231,14 @@ def main(argv: Optional[List[str]] = None) -> None:
         raise SystemExit(EXIT_USAGE)
     if pre_options.post_install:
         _ensure_data_layout(interactive=True, post_install=True)
+        _ensure_miniviking_migration(post_install=True)
         return
     if pre_options.update:
         raise SystemExit(run_update())
     if pre_options.uninstall:
         raise SystemExit(run_uninstall(yes=pre_options.yes))
     _ensure_data_layout(interactive=pre_options.interactive, post_install=False)
+    _ensure_miniviking_migration(post_install=False)
     try:
         instances_mod.get_instance(current_instance)
     except instances_mod.InstanceError as exc:

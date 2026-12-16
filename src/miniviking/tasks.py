@@ -59,6 +59,36 @@ class Tasks:
             row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row) if row is not None else None
 
+    def remove_scope(self, account: str, user: str, agent: str) -> int:
+        """删除指定命名空间的待处理/已完成任务记录。"""
+        removed: list[str] = []
+        with self._lock:
+            rows = self._conn.execute("SELECT id, payload FROM tasks").fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+            except Exception:
+                continue
+            if (
+                payload.get("account_id", "default") == account
+                and payload.get("user") == user
+                and payload.get("agent") == agent
+            ):
+                removed.append(str(row["id"]))
+        if not removed:
+            return 0
+        with self._lock, self._conn:
+            marks = ",".join("?" for _ in removed)
+            self._conn.execute(f"DELETE FROM tasks WHERE id IN ({marks})", removed)
+        return len(removed)
+
+    def is_idle(self) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM tasks WHERE status IN ('pending','running') LIMIT 1"
+            ).fetchone()
+        return row is None
+
     def wait_idle(self, timeout: float = 5.0) -> bool:
         deadline = time.monotonic() + max(float(timeout), 0.0)
         while time.monotonic() < deadline:

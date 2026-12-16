@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from ..config import paths
+from ..memory.migration import shutdown_engine
 from .ui import GLYPH
 from .update import PACKAGE, find_uv
 
@@ -42,6 +43,35 @@ def _unsafe_external(resolved: Path, home_resolved: Path, cwd_resolved: Path) ->
     if resolved in home_resolved.parents or resolved in cwd_resolved.parents:
         return True
     return False
+
+
+def _configured_engine_roots(home: Path) -> List[Path]:
+    """读取 aaa 全局 engine-client.toml 中位于 home 之外的自定义 miniviking 根。"""
+    config = home / "engine-client.toml"
+    if not config.is_file():
+        return []
+    try:
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    engine = data.get("engine") if isinstance(data, dict) else None
+    raw = engine.get("root") if isinstance(engine, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    path = Path(raw).expanduser()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return []
+    home_resolved = home.resolve()
+    if resolved == home_resolved or resolved in home_resolved.parents:
+        return []
+    if not resolved.is_dir():
+        return []
+    if _unsafe_external(resolved, home_resolved, Path.cwd().resolve()):
+        print(f"{GLYPH['warn']} 跳过疑似不安全的自定义引擎根：{path}", file=sys.stderr)
+        return []
+    return [path]
 
 
 def _configured_data_roots(home: Path) -> List[Path]:
@@ -76,6 +106,28 @@ def _configured_data_roots(home: Path) -> List[Path]:
             if _unsafe_external(resolved, home_resolved, cwd_resolved):
                 print(f"{GLYPH['warn']} 跳过疑似不安全的配置目录：{path}", file=sys.stderr)
                 continue
+            if group == "memory":
+                try:
+                    other_engines = [
+                        child for child in resolved.iterdir()
+                        if child.is_dir() and child.name != "miniviking"
+                    ]
+                except OSError as exc:
+                    print(
+                        f"{GLYPH['warn']} 无法检查内存目录 {path}（{type(exc).__name__}），保留",
+                        file=sys.stderr,
+                    )
+                    continue
+                if other_engines:
+                    print(
+                        f"{GLYPH['warn']} 保留含其他 in-process 外置引擎数据的内存目录：{path}",
+                        file=sys.stderr,
+                    )
+                    legacy = resolved / "miniviking"
+                    if legacy.is_dir() and legacy.resolve() not in seen:
+                        seen.add(legacy.resolve())
+                        roots.append(legacy)
+                    continue
             seen.add(resolved)
             roots.append(path)
     return roots
@@ -181,10 +233,12 @@ def run_uninstall(*, yes: bool = False, home: Optional[Path] = None) -> int:
     tool_installed = _tool_installed(uv)
     home_exists = base_home.exists() or base_home.is_symlink()
     extra_roots = _configured_data_roots(base_home) if home_exists else []
+    engine_roots = _configured_engine_roots(base_home) if home_exists else []
+    stop_roots = [base_home / "engine", *engine_roots]
     cache = render_cache_dir()
     cache_exists = cache.exists() or cache.is_symlink()
 
-    if not home_exists and not tool_installed and not extra_roots and not cache_exists:
+    if not home_exists and not tool_installed and not extra_roots and not engine_roots and not cache_exists:
         print(f"{GLYPH['ok']} 未发现 aaa 的安装或数据，无需卸载。")
         return 0
 
@@ -197,6 +251,8 @@ def run_uninstall(*, yes: bool = False, home: Optional[Path] = None) -> int:
             print(f"  - 数据与配置目录：{_display_target(base_home)}")
         for root in extra_roots:
             print(f"  - 自定义数据目录：{_display_target(root)}")
+        for root in engine_roots:
+            print(f"  - 自定义 miniviking 引擎目录：{_display_target(root)}")
         if cache_exists:
             print(f"  - 渲染缓存目录：{cache}")
         if tool_installed:
@@ -210,8 +266,38 @@ def run_uninstall(*, yes: bool = False, home: Optional[Path] = None) -> int:
             return 1
 
     status = 0
-    for target in [base_home, *extra_roots]:
+    failed_stops: set = set()
+    for root in stop_roots:
+        if not root.is_dir():
+            continue
+        try:
+            stopped = shutdown_engine(root)
+        except Exception:
+            stopped = False
+        if not stopped:
+            print(f"{GLYPH['fail']} 无法停止 miniviking 引擎：{root}", file=sys.stderr)
+            failed_stops.add(root.resolve())
+            status = 1
+    targets: list[Path] = []
+    seen_targets: set = set()
+    for target in [base_home, *extra_roots, *engine_roots]:
+        try:
+            key = target.resolve()
+        except OSError:
+            key = target
+        if key in seen_targets:
+            continue
+        seen_targets.add(key)
+        targets.append(target)
+    for target in targets:
         if not (target.exists() or target.is_symlink()):
+            continue
+        try:
+            target_resolved = target.resolve()
+        except OSError:
+            target_resolved = target
+        if any(failed == target_resolved or failed.is_relative_to(target_resolved) for failed in failed_stops):
+            print(f"{GLYPH['warn']} 引擎未停止，跳过删除：{target}", file=sys.stderr)
             continue
         try:
             _remove_path(target)

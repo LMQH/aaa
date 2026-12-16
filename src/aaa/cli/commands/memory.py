@@ -1,13 +1,15 @@
 """`/memory` 与嵌入增强：状态、引擎切换、引擎配置面、后台安装。"""
 
+import shlex
 import threading
 from pathlib import Path
 from typing import Optional
 
 from ... import trust as trust_mod
 from ...config.settings import save as save_settings
-from ...memory import engine_ids
+from ...memory import engine_ids, service_config
 from ...memory.agno import read_builtin
+from ...memory.service_external import ThirdPartyServiceClient
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
@@ -44,8 +46,16 @@ def _memory_command(state: AppState, argument: str) -> None:
             _memory_config(state, rest)
         elif sub == "embedding":
             _memory_embedding(state, rest)
+        elif sub == "cognition":
+            _memory_cognition(state, rest)
+        elif sub == "access":
+            _memory_access(state, rest)
+        elif sub == "block":
+            _memory_block(state, rest)
+        elif sub == "service":
+            _memory_service(state, rest)
         else:
-            print(f"未知子命令：{sanitize(sub)}（可用：engine、config、embedding）")
+            print(f"未知子命令：{sanitize(sub)}（可用：engine、config、embedding、cognition、access、block、service）")
     except Exception as exc:
         print(f"{GLYPH['fail']} 记忆命令失败：{sanitize(str(exc))}")
 
@@ -56,6 +66,12 @@ def _memory_action_menu(state: AppState) -> None:
         choices = [picker.Item("engine", "切换记忆引擎…")]
         if state.memory is not None and state.memory != "builtin" and state.memory.config_specs():
             choices.append(picker.Item("config", "引擎配置…"))
+        if state.memory is not None and state.memory != "builtin":
+            choices.extend([
+                picker.Item("cognition", "用户认知…"),
+                picker.Item("access", "用户认知权限…"),
+                picker.Item("block", "禁止记忆内容…"),
+            ])
         action = _menu(state, "记忆操作", choices, subtitle="Esc 返回输入")
         if action in (picker.BACK, picker.ABORT):
             return
@@ -66,6 +82,15 @@ def _memory_action_menu(state: AppState) -> None:
         if action == "config":
             if _memory_config(state, ""):
                 return
+            continue
+        if action == "cognition":
+            _memory_cognition(state, "")
+            continue
+        if action == "access":
+            _memory_access(state, "")
+            continue
+        if action == "block":
+            _memory_block(state, "")
             continue
 
 
@@ -124,6 +149,366 @@ def _memory_engine(state: AppState, source: str) -> bool:
         else:
             print("已跳过；之后可用 /memory embedding install 开启。")
     return True
+
+
+def _shared_memory_engine(state: AppState):
+    if state.memory is None or state.memory == "builtin":
+        print("当前记忆引擎不支持用户认知治理。")
+        return None
+    engine = getattr(state.memory, "engine", None)
+    if engine is None:
+        print("当前记忆引擎不支持用户认知治理。")
+        return None
+    return engine
+
+
+def _memory_identity(state: AppState):
+    identity = getattr(state.memory, "identity", None)
+    if callable(identity):
+        return identity(session_id=getattr(state, "session_id", None))
+    return None
+
+
+def _memory_cognition(state: AppState, rest: str) -> None:
+    engine = _shared_memory_engine(state)
+    if engine is None:
+        return
+    identity = _memory_identity(state)
+    if identity is None:
+        print("当前记忆引擎不支持用户认知治理。")
+        return
+    account, user = identity.account_id, identity.user_id
+    method = getattr(engine, "cognition_list", None)
+    if not callable(method):
+        print("当前记忆引擎不支持用户认知治理。")
+        return
+    parts = rest.split(None, 1)
+    sub = parts[0] if parts else ""
+    argument = parts[1].strip() if len(parts) > 1 else ""
+    if sub in ("", "list"):
+        entries = engine.cognition_list(account, user)
+        if not entries:
+            print("用户认知为空。")
+            return
+        print(f"用户认知（{len(entries)} 条）：")
+        for item in entries:
+            status = item.get("status", "active")
+            scope = item.get("scope") or "global"
+            source = item.get("source_type") or "-"
+            print(
+                f"- [{status}] {sanitize(str(item.get('title') or ''))}"
+                f" · scope={sanitize(scope)} · source={sanitize(source)}"
+                f" · v{item.get('version', 1)} · {sanitize(str(item.get('uri') or ''))}"
+            )
+        return
+    if sub == "delete":
+        if not argument:
+            print("用法：/memory cognition delete <uri>")
+            return
+        print(sanitize(engine.cognition_delete(account, user, argument)))
+        return
+    if sub == "edit":
+        if not argument:
+            print("用法：/memory cognition edit <uri> <完整内容>")
+            return
+        uri, _, content = argument.partition(" ")
+        if not content.strip():
+            print("用法：/memory cognition edit <uri> <完整内容>")
+            return
+        print(sanitize(engine.cognition_update(account, user, uri, content.strip())))
+        return
+    if sub == "resolve":
+        if not argument:
+            print("用法：/memory cognition resolve <uri> keep|delete")
+            return
+        uri, _, action = argument.partition(" ")
+        if action.strip() not in ("keep", "delete"):
+            print("用法：/memory cognition resolve <uri> keep|delete")
+            return
+        print(sanitize(engine.cognition_resolve(account, user, uri, action.strip())))
+        return
+    if sub == "export":
+        if not argument:
+            print("用法：/memory cognition export <path>")
+            return
+        print(sanitize(engine.cognition_export(account, user, argument.strip())))
+        return
+    if sub == "import":
+        if not argument:
+            print("用法：/memory cognition import <path>")
+            return
+        print(sanitize(engine.cognition_import(account, user, argument.strip())))
+        return
+    if sub == "promote":
+        if not argument:
+            print("用法：/memory cognition promote <Agent 记忆 URI>")
+            return
+        if _confirm(state, f"确认将 {argument} 提升为用户认知？", default=False) is not True:
+            print("已取消。")
+            return
+        print(sanitize(engine.promote(identity, argument.strip())))
+        return
+    print("用法：/memory cognition [list|delete|edit|resolve|export|import|promote]")
+
+
+def _memory_access(state: AppState, rest: str) -> None:
+    engine = _shared_memory_engine(state)
+    if engine is None:
+        return
+    identity = _memory_identity(state)
+    if identity is None or not hasattr(engine, "access_set"):
+        print("当前记忆引擎不支持用户认知权限。")
+        return
+    account, user, current_agent = identity.account_id, identity.user_id, identity.agent_id
+    tokens = rest.split()
+    if not tokens:
+        access = engine.access_get(account, user, current_agent)
+        print(
+            f"{sanitize(current_agent)}：读取={'开' if access.get('read', True) else '关'}，"
+            f"贡献={'开' if access.get('contribute', True) else '关'}"
+        )
+        print("用法：/memory access [<agent>] read|contribute on|off")
+        return
+    if tokens[0] in ("read", "contribute") and len(tokens) == 2:
+        agent, option, value = current_agent, tokens[0], tokens[1]
+    elif len(tokens) == 3:
+        agent, option, value = tokens
+    else:
+        print("用法：/memory access [<agent>] read|contribute on|off")
+        return
+    low = value.strip().lower()
+    if low in ("on", "true", "1", "开"):
+        enabled = True
+    elif low in ("off", "false", "0", "关"):
+        enabled = False
+    else:
+        print("开关只能是 on 或 off。")
+        return
+    if option == "read":
+        result = engine.access_set(account, user, agent, read=enabled)
+    elif option == "contribute":
+        result = engine.access_set(account, user, agent, contribute=enabled)
+    else:
+        print("只能设置 read 或 contribute。")
+        return
+    print(
+        f"{sanitize(agent)}：读取={'开' if result.get('read', True) else '关'}，"
+        f"贡献={'开' if result.get('contribute', True) else '关'}"
+    )
+
+
+def _memory_block(state: AppState, rest: str) -> None:
+    engine = _shared_memory_engine(state)
+    if engine is None or not hasattr(engine, "block_list"):
+        print("当前记忆引擎不支持禁记词表。")
+        return
+    parts = rest.split(None, 1)
+    sub = parts[0] if parts else ""
+    argument = parts[1].strip() if len(parts) > 1 else ""
+    if sub in ("", "list"):
+        terms = engine.block_list()
+        if not terms:
+            print("禁记词表为空。")
+            return
+        print("禁记词表：")
+        for term in terms:
+            print(f"- {sanitize(str(term))}")
+        return
+    if sub in ("add", "remove"):
+        if not argument:
+            print(f"用法：/memory block {sub} <内容>")
+            return
+        terms = engine.block_add(argument) if sub == "add" else engine.block_remove(argument)
+        print(f"已更新禁记词表（{len(terms)} 项）。")
+        return
+    print("用法：/memory block [list|add|remove]")
+
+
+def _service_args(rest: str):
+    try:
+        tokens = shlex.split(rest)
+    except ValueError as exc:
+        raise ValueError(f"参数解析失败：{exc}") from exc
+    positional: list[str] = []
+    options: dict[str, object] = {}
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token in ("--auth", "--token", "--account", "--endpoint"):
+            if i + 1 >= len(tokens):
+                raise ValueError(f"{token} 缺少值")
+            keys = {"--auth": "auth", "--token": "token", "--account": "account", "--endpoint": "endpoint"}
+            options[keys[token]] = tokens[i + 1]
+            i += 2
+            continue
+        if token == "--insecure-http":
+            options["insecure_http"] = True
+        elif token == "--no-insecure-http":
+            options["insecure_http"] = False
+        elif token.startswith("--"):
+            raise ValueError(f"未知选项：{token}")
+        else:
+            positional.append(token)
+        i += 1
+    return positional, options
+
+
+def _memory_service_add(rest: str) -> bool:
+    positional, options = _service_args(rest)
+    if len(positional) != 2:
+        print("用法：/memory service add <id> <endpoint> [--auth bearer --token <token>] [--account <id>] [--insecure-http]")
+        return False
+    service_id, endpoint = positional
+    record: dict[str, object] = {"endpoint": endpoint}
+    if "auth" in options:
+        record["auth"] = options["auth"]
+    elif "token" in options:
+        record["auth"] = "bearer"
+    if "token" in options:
+        record["token"] = options["token"]
+    if "account" in options:
+        record["account_id"] = options["account"]
+    if "insecure_http" in options:
+        record["insecure_http"] = options["insecure_http"]
+    try:
+        if service_id in service_config.service_records():
+            raise service_config.ServiceConfigError("服务记录已存在")
+        service_config.save_service(service_id, record)
+    except (service_config.ServiceConfigError, OSError) as exc:
+        print(f"{GLYPH['fail']} {sanitize(str(exc))}")
+        return False
+    print(f"{GLYPH['ok']} 已保存第三方记忆服务：{sanitize(service_id)}（token 不显示）")
+    return True
+
+
+def _memory_service_list() -> bool:
+    try:
+        records = service_config.service_records()
+    except service_config.ServiceConfigError as exc:
+        print(f"{GLYPH['fail']} {sanitize(str(exc))}")
+        return False
+    if not records:
+        print("尚未登记第三方记忆服务。用 /memory service add <id> <endpoint> 添加。")
+        return True
+    for service_id in sorted(records):
+        record = records[service_id]
+        auth = str(record.get("auth") or "none")
+        token_state = "已设置" if record.get("token") else "未设置"
+        account = str(record.get("account_id") or "default")
+        endpoint = sanitize(str(record.get("endpoint") or "(未设置)"))
+        print(f"{sanitize(service_id)}  {endpoint}  auth={sanitize(auth)} token={token_state} account={sanitize(account)}")
+    return True
+
+
+def _memory_service_edit(rest: str) -> bool:
+    positional, options = _service_args(rest)
+    if len(positional) != 1:
+        print("用法：/memory service edit <id> [--endpoint <url>] [--auth none|bearer] [--token <token>] [--account <id>] [--insecure-http]")
+        return False
+    service_id = positional[0]
+    try:
+        records = service_config.service_records()
+    except service_config.ServiceConfigError as exc:
+        print(f"{GLYPH['fail']} {sanitize(str(exc))}")
+        return False
+    if service_id not in records:
+        print(f"{GLYPH['fail']} 找不到服务记录：{sanitize(service_id)}")
+        return False
+    record = dict(records[service_id])
+    if "endpoint" in options:
+        record["endpoint"] = options["endpoint"]
+    if "auth" in options:
+        record["auth"] = options["auth"]
+    elif "token" in options and "auth" not in record:
+        record["auth"] = "bearer"
+    if "token" in options:
+        record["token"] = options["token"]
+    if "account" in options:
+        record["account_id"] = options["account"]
+    if "insecure_http" in options:
+        record["insecure_http"] = options["insecure_http"]
+    try:
+        service_config.save_service(service_id, record)
+    except (service_config.ServiceConfigError, OSError) as exc:
+        print(f"{GLYPH['fail']} {sanitize(str(exc))}")
+        return False
+    print(f"{GLYPH['ok']} 已更新第三方记忆服务：{sanitize(service_id)}（token 不显示）")
+    return True
+
+
+def _memory_service_remove(rest: str) -> bool:
+    positional, _options = _service_args(rest)
+    if len(positional) != 1:
+        print("用法：/memory service remove <id>")
+        return False
+    service_id = positional[0]
+    try:
+        removed = service_config.remove_service(service_id)
+    except (service_config.ServiceConfigError, OSError) as exc:
+        print(f"{GLYPH['fail']} {sanitize(str(exc))}")
+        return False
+    if not removed:
+        print(f"{GLYPH['fail']} 找不到服务记录：{sanitize(service_id)}")
+        return False
+    print(f"{GLYPH['ok']} 已移除服务记录：{sanitize(service_id)}（未停止或删除外部服务）")
+    return True
+
+
+def _memory_service_test(rest: str) -> bool:
+    positional, _options = _service_args(rest)
+    if len(positional) != 1:
+        print("用法：/memory service test <id>")
+        return False
+    service_id = positional[0]
+    try:
+        record = service_config.get_service(service_id)
+        if record is None:
+            print(f"{GLYPH['fail']} 找不到服务记录：{sanitize(service_id)}")
+            return False
+        client = ThirdPartyServiceClient(service_id, record)
+    except Exception as exc:
+        print(f"{GLYPH['fail']} 连接测试失败：{sanitize(str(exc))}")
+        return False
+    try:
+        server = client.server or {}
+        name = sanitize(str(server.get("name") or service_id))
+        version = sanitize(str(server.get("version") or "unknown"))
+        caps = ", ".join(sorted(client.capabilities))
+        print(f"{GLYPH['ok']} 握手成功：{name} {version}；能力：{caps or '（无）'}")
+        health = client.health() if "health" in client.capabilities else None
+        if isinstance(health, dict):
+            print(f"健康状态：{sanitize(str(health.get('status') or 'unknown'))}")
+        else:
+            status = client.status() if "status" in client.capabilities else None
+            if isinstance(status, dict):
+                print(f"运行状态：{sanitize(str(status.get('state') or status.get('status') or 'unknown'))}")
+        return True
+    except Exception as exc:
+        print(f"{GLYPH['fail']} 连接测试失败：{sanitize(str(exc))}")
+        return False
+    finally:
+        client.close()
+
+
+def _memory_service(state: AppState, rest: str) -> None:
+    parts = rest.split(None, 1)
+    sub = parts[0] if parts else "list"
+    argument = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if sub == "list":
+            _memory_service_list()
+        elif sub == "add":
+            _memory_service_add(argument)
+        elif sub == "edit":
+            _memory_service_edit(argument)
+        elif sub == "remove":
+            _memory_service_remove(argument)
+        elif sub == "test":
+            _memory_service_test(argument)
+        else:
+            print("用法：/memory service [list|add|edit|remove|test]")
+    except (ValueError, service_config.ServiceConfigError) as exc:
+        print(f"{GLYPH['fail']} {sanitize(str(exc))}")
 
 
 def _config_mask(spec: dict) -> str:

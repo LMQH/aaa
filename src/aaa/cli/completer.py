@@ -36,7 +36,12 @@ def _prefix_completion(value: str, prefix: str, meta: str, *, command: bool = Fa
     return Completion(value, start_position=-len(prefix), display=FormattedText(fragments), display_meta=meta)
 
 # /memory 之后的子命令与引擎 id 补全。
-MEMORY_ARGUMENTS = [("engine", "切换记忆引擎"), ("config", "引擎配置"), ("embedding", "嵌入增强（安装/状态）")]
+MEMORY_ARGUMENTS = [
+    ("engine", "切换记忆引擎"), ("config", "引擎配置"),
+    ("embedding", "嵌入增强（安装/状态）"), ("cognition", "用户认知管理"),
+    ("access", "用户认知权限"), ("block", "禁记词表"),
+    ("service", "第三方记忆服务记录"),
+]
 
 
 def memory_choices(extra_dir=None) -> dict[str, str]:

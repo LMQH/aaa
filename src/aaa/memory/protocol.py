@@ -28,6 +28,7 @@ class MemoryIdentity:
     agent_id: str
     session_id: Optional[str] = None
     run_id: Optional[str] = None
+    account_id: str = "default"
 
 
 @dataclass(frozen=True)

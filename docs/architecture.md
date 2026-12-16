@@ -61,7 +61,7 @@ sandbox → boundary
 todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用）
 ```
 
-`sandbox` 与 `boundary` 分立不合并：`sandbox` 只负责 OS 级子进程写隔离并消费 `boundary.SandboxPolicy`，不感知配置、审批、工具装配与 Plan 模式；`tools` 经 `sandbox` 执行命令并在进程内消费 `boundary.SandboxPolicy` 与单次覆盖令牌校验文件写入。`memory` 定义外置记忆协议、发现与召回/观察宿主。应用启动时选定记忆引擎，外置实例由应用持有，执行体装配和 `/memory` 复用，不向插件传入 Agno 对象。`miniviking` 是与 `aaa` 并列、同一 wheel 分发的外置引擎：只 import `aaa.memory` 的公开协议，`aaa` 核心不 import 它；经 `aaa.memory_engines` 入口点接入。`knowledge` 与 `memory` 按数据来源与权威分立：记忆是对话中涌现、被动召回的事实；知识是用户语料、只能主动检索并带出处。内置知识库直接装配 Agno `Knowledge`（向量库与嵌入端点均可切换），外置引擎由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，不建立轮前注入通路。`usage` 只读 Agno db 与 metrics、只写独立 `usage.db`，不参与执行路径。
+`sandbox` 与 `boundary` 分立不合并：`sandbox` 只负责 OS 级子进程写隔离并消费 `boundary.SandboxPolicy`，不感知配置、审批、工具装配与 Plan 模式；`tools` 经 `sandbox` 执行命令并在进程内消费 `boundary.SandboxPolicy` 与单次覆盖令牌校验文件写入。`memory` 定义外置记忆协议、发现与召回/观察宿主。应用启动时选定记忆引擎，外置实例由应用持有，执行体装配和 `/memory` 复用，不向插件传入 Agno 对象。`miniviking` 是与 `aaa` 并列、同一 wheel 分发的记忆引擎：`miniviking serve` 以本地共享服务提供能力（默认 engine root `~/.aaa/engine/`），`aaa` 通过共享客户端按需拉起并连接；`aaa` 核心不 import 其内部实现。旧 `aaa.memory_engines` 进程内 miniviking 入口点已退役，`external:miniviking` 只路由共享服务客户端。`knowledge` 与 `memory` 按数据来源与权威分立：记忆是对话中涌现、被动召回的事实；知识是用户语料、只能主动检索并带出处。内置知识库直接装配 Agno `Knowledge`（向量库与嵌入端点均可切换），外置引擎由 `knowledge.KnowledgeHost` 适配成 `KnowledgeProtocol`，不建立轮前注入通路。`usage` 只读 Agno db 与 metrics、只写独立 `usage.db`，不参与执行路径。
 
 模型构造入口是 `model.catalog.build`；主 Agent 构造入口是 `runtime.agent.build_agent`。主 Agent 接入当前记忆引擎：内置使用 Agno 原生 `MemoryManager`，外置不启用内置记忆。默认关闭；外置加载失败也以关闭启动。
 
@@ -106,7 +106,10 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 | 路径 | 内容 | 生命周期 |
 |---|---|---|
 | `~/.aaa/data/sessions.db` | 会话、消息、`session_state`、内置记忆、目录索引 | 超过 `log.db_warn_bytes` 只告警，不自动清理 |
-| `~/.aaa/memory/<id>/` | 外置引擎的数据目录（根目录可配置） | 引擎自管；切换不迁移 |
+| `~/.aaa/memory/<id>/` | 其他 in-process 外置引擎的数据目录（根目录可配置） | 引擎自管；切换不迁移 |
+| `~/.aaa/engine/` | 共享 miniviking 引擎根（`engine-client.toml` 可覆盖）：`vault/`、`models/`、`state.sqlite3`、`config.toml`、`policy.toml`、`logs/`、`run/` | aaa 管理；`aaa uninstall` 停止并清理；旧 per-Agent miniviking 数据迁移至此 |
+| `~/.aaa/engine-client.toml` | 共享 miniviking engine root / auto_start 与第三方服务记录（含脱敏凭据） | aaa 管理；0600；卸载随主目录清理，不停止外部服务 |
+| `~/.aaa/memory_services/` | `aaa.memory_services` 插件本地文件与可选静态 sidecar | aaa 卸载随主目录清理；entry point 插件由包管理器处理 |
 | `~/.aaa/data/usage.db` | 用量账本：终态 run 与辅助调用的模型类型 × 渠道 × 模型 token 与冻结金额 | 派生数据，可删除重建 |
 | `~/.aaa/logs/aaa.log` | 运行日志 | 超过 `log.max_bytes` 轮转，保留 `.1`、`.2` |
 | `~/.aaa/history` | 输入历史 | 由 prompt-toolkit 维护 |
