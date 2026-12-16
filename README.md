@@ -1,6 +1,7 @@
 # aaa
 
-[![ci](https://github.com/LMQH/aaa/actions/workflows/ci.yml/badge.svg)](https://github.com/LMQH/aaa/actions/workflows/ci.yml)
+[![ci](https://img.shields.io/github/check-runs/LMQH/aaa/main?label=ci)](https://github.com/LMQH/aaa/actions/workflows/ci.yml)
+[![pypi](https://img.shields.io/pypi/v/amaterasu-agno-agent?label=pypi)](https://pypi.org/project/amaterasu-agno-agent/)
 ![python](https://img.shields.io/badge/python-3.11--3.13-blue)
 ![license](https://img.shields.io/badge/license-Apache--2.0-green)
 
