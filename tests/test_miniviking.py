@@ -16,10 +16,9 @@ from aaa.config.settings import Settings
 from aaa.memory import MemoryHost, MemoryIdentity
 from aaa.runtime import agent as agent_mod
 from aaa.runtime import prompt
-from miniviking import ENGINE
+from miniviking import Engine
 from miniviking import config as config_module
 from miniviking.config import Config, LLMSettings
-from miniviking.engine import Engine
 from miniviking.store import ParsedUri, clean_rel, parse_uri, slug
 
 TURN = {
@@ -278,7 +277,7 @@ class ConfigTest(unittest.TestCase):
 
 class HostContractTest(EngineCase):
     def test_host_sees_tools_read_and_recall(self) -> None:
-        host = MemoryHost(ENGINE(self.tmp / "host"), "miniviking", Settings({"memory.user_id": "alice"}))
+        host = MemoryHost(Engine(self.tmp / "host"), "miniviking", Settings({"memory.user_id": "alice"}))
         self.addCleanup(host.close)
         self.assertEqual(len(host.tool_specs()), 7)
         self.assertEqual(
@@ -308,7 +307,7 @@ class AgentIntegrationTest(EngineCase):
         ))
 
     def test_recall_is_injected_and_tools_dispatch(self) -> None:
-        host = MemoryHost(ENGINE(self.tmp / "agent-data"), "miniviking", Settings({"memory.user_id": "alice"}))
+        host = MemoryHost(Engine(self.tmp / "agent-data"), "miniviking", Settings({"memory.user_id": "alice"}))
         self.addCleanup(host.close)
         identity = host.identity(session_id="s1")
         host.call_tool(
