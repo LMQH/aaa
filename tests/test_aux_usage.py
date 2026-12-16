@@ -182,7 +182,8 @@ class AuxUsageLedgerTest(unittest.TestCase):
         self.assertIsNotNone(good.cost)
 
     def test_session_totals_reads_unsynced_old_ledger_without_parent_column(self) -> None:
-        with sqlite3.connect(self.usage) as conn:
+        conn = sqlite3.connect(self.usage)
+        try:
             conn.executescript(
                 """
                 CREATE TABLE usage_events (
@@ -198,6 +199,8 @@ class AuxUsageLedgerTest(unittest.TestCase):
                     ('old', 'model', 'deepseek', 'm', 's1', NULL, 1, 1, 30, 4, 2, 0, 0, 0.01);
                 """
             )
+        finally:
+            conn.close()
         totals = ledger.session_totals("s1", self.usage)
         self.assertEqual(totals.usage, (30, 4, 2, 0))
         self.assertAlmostEqual(totals.cost, 0.01)
