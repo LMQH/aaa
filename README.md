@@ -1,24 +1,28 @@
 # aaa
 
-[![ci](https://img.shields.io/github/check-runs/LMQH/aaa/main?label=ci)](https://github.com/LMQH/aaa/actions/workflows/ci.yml)
-[![pypi](https://img.shields.io/pypi/v/amaterasu-agno-agent?label=pypi)](https://pypi.org/project/amaterasu-agno-agent/)
-![python](https://img.shields.io/badge/python-3.11--3.13-blue)
-![license](https://img.shields.io/badge/license-Apache--2.0-green)
+[![ci](https://img.shields.io/github/check-runs/LMQH/aaa/main?label=ci)](https://github.com/LMQH/aaa/actions/workflows/ci.yml) [![pypi](https://img.shields.io/pypi/v/amaterasu-agno-agent?label=pypi)](https://pypi.org/project/amaterasu-agno-agent/) ![python](https://img.shields.io/badge/python-3.11--3.13-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
 
-**终端 AI 助手（`Amaterasu-Agno-Agent`），基于 [Agno](https://github.com/agno-agi/agno) 构建，中文优先。**
+<p align="center">
+  <img src="docs/assets/aaa-symbol.svg" alt="AAA 写轮眼三色像素字标" width="460">
+</p>
 
-在当前目录读写文件、执行命令；内置可复用的 Agent / Team / Workflow 执行结构、三轴权限控制、分层模型配置与扩展开放面。安装与第一次使用见 [快速开始](docs/quickstart.md)。
+**AAA（Amaterasu-Agno-Agent）是一款面向个人开发者的命令行编程智能体，支持多智能体协作、工作流复用与细粒度权限控制，让你在终端中自主定义并掌控 AI 的工作方式。**
+
+你可以自由选择模型、定制智能体角色、编排工作流程，并将经过验证的协作方式沉淀为可跨项目复用的能力。
+
+基于 [Agno](https://github.com/agno-agi/agno) 构建，中文优先，支持通过技能、插件与 MCP 扩展能力。
+
+安装与第一次使用见 [快速开始](docs/quickstart.md)。
 
 ## 设计要点
 
-- **依托 Agno 执行路径扩展**：全部能力经装配点与数据接入，复用 Agno 的循环与工具执行；扩展不覆写执行点，升级与行为可预期。见 [系统架构](docs/architecture.md)。
-- **操作系统级文件写隔离**：macOS（Seatbelt）与 Linux（`bubblewrap`）在受限模式下由内核把子进程写入限制在工作区与系统临时目录；`.git`、`.agents`、`.aws` 等关键目录同样受写保护，越界改动需显式确认后单次放行；无 OS 沙箱环境自动降级为逐条审批。见 [OS 沙箱设计](docs/sandbox-design.md)。
-- **三条正交轴**：写边界（`read-only` / `workspace-write` / `danger-full-access`）、审批偏好（`hitl` / `on-request` / `never`）与工作模式（`default` / `plan` / `goal` 及自定义模式）各自独立；工作模式只收窄当前阶段允许的操作，最终许可取用户权限与模式阶段约束的交集；常规工作区操作直接执行，危险命令与越界写入始终经审批或在静默模式下拒绝。见 [权限设计](docs/permissions-design.md)。
-- **统一的工作模式协议**：内置 `default`、`plan`、`goal` 与自定义模式走同一注册、校验与运行协议，各自只定义行为（澄清与契约、请求批准、回合判定、暂停恢复、切换、完成与报告），调度、状态持久化、权限交集、审批面板与续跑由宿主负责。`plan` 先摸清现状、产出计划，再由确认卡片选择执行或继续修改；`goal` 先只读澄清、生成契约并经批准后开始，每轮由不带工具的 `judge` 模型类型判定达成、继续、需要用户或阻塞，验收按条目记录工具证据、过期必须复验。`/work` 统一管理当前会话任务，运行时按 `Esc` 暂停。自定义模式可写声明式 Markdown frontmatter，或用 Python 扩展 API 接入完整生命周期；轮次上限有限可调，暂停、停止、解除与切换立即生效，模型没有创建、修改、暂停或解除模式与目标的入口。见 [工作模式设计](docs/work-mode-design.md)。
-- **四层模型治理**：模型源（渠道，模型条目分 LLM（`llm`）/ Embedding（`embedding`）两种类）→ 清单表（LLM 档位三张：`FAST` / `DEFAULT` / `DEEP`，自带跨渠道有序备选，主模型故障自动顺延；`embedding` 单独一张嵌入表，不跨模型回退）→ 模型类型绑定（`chat` / `judge` / `subagent` / `memory` / `tiny` 绑定 LLM 档位表，`knowledge_embed` / `memory_embed` 绑定 `embedding` 表）→ 任务消费；配置改动保存前先在内存中试构校验，失败不写入磁盘。见 [模型治理设计](docs/model-governance-design.md)。
-- **多 Agent 实例与共享角色库**：每个 Agent 拥有独立的配置、钥匙、会话、记忆、知识库与用量，数据隔离在 `~/.aaa/agent/agents/<id>/`；角色定义（职责、模型绑定、工具范围、自动技能）跨 Agent 共享，`aaa --agent <标识>` 选择实例。见 [Agent 路径与角色体系](docs/plans/agent-instance-spec.md)。
-- **可复用且后台并发的执行结构**：Agent / Team / Workflow 在当前会话后台并发执行、结果自动回流，不占主聊天窗口；试跑满意并经确认后落库，跨对话、跨目录复用。见 [委派设计](docs/delegation-design.md)。
-- **分层的扩展开放面**：从 Markdown 技能、命令模板、工作模式到 MCP 与可插拔引擎，均可按约定目录或入口点接入，文件类扩展在启动时自动发现；项目级 `.aaa/` 扩展经仓库信任门控后加载。见 [扩展与自定义](docs/extending/README.md)。
+- **AAA 建立在成熟底座上，不重写基础引擎。** AAA 以 [Agno](https://github.com/agno-agi/agno) 作为执行底座，通过公开接口与数据接入能力，而不另造一套执行循环。这样新能力可以持续增加，基础执行保持稳定，升级也更可预期。
+- **终端里直接干活，复杂工作分步来。** 在当前目录读写文件、执行命令，就是你的日常工作现场。遇到复杂任务，可以先让智能体调研并给出计划，或约定完成条件后持续推进；随时可以暂停、停止或回到普通对话。
+- **多个智能体同时工作，结果自动回到当前会话。** 把查代码、写实现、跑测试等任务交给后台的 Agent / Team / Workflow 并发执行，不必开更多对话窗口抢占注意力。结果自动回流；验证满意后可以保存下来，在新对话和新项目里继续复用。
+- **每个智能体有自己的空间，角色预设可以共享。** 每个智能体实例拥有独立的配置、密钥、会话、记忆、知识库与用量，彼此不混用；职责、模型与工具范围这类角色预设可以共享，常用分工不必在每个实例里重复配置。
+- **权限和审批始终由你掌控。** 写权限、审批方式和工作模式可以分开设置。在 macOS 和 Linux 上，受限任务的写入由系统级隔离限制在工作目录与临时目录；危险命令和越界操作始终需要确认，或者直接拒绝。你可以让智能体放手执行，也可以逐步确认。当前 Windows 尚未支持这层系统级写入隔离：交互使用时，受限任务会退回逐条审批；非交互运行和后台委派中的越界操作会被直接拒绝。
+- **模型按任务选择，故障时切换到备用模型。** 不同角色和任务可以选用不同模型，主模型不可用时按预设顺序切换到备用模型。更换模型不会丢失智能体身份、已有会话和可复用结构。
+- **能力按需启用，过程与成本看得见。** 技能、命令、工作模式、MCP、记忆与知识库都可以按需开启，不污染日常使用。你可以查看上下文构成、执行细节与用量记录；每次任务的用量与花费会独立记录，完成后可以查看和核对，不影响任务本身的执行。
 
 ## 快速开始
 
@@ -46,9 +50,9 @@ uv tool install amaterasu-agno-agent
 
 | 维度 | 当前版本实际情况 |
 |---|---|
-| **支持平台** | **macOS / Linux / WSL（POSIX）** 为核心支持平台：WSL2 与原生 Linux 同享 `bubblewrap` 沙箱（安装脚本会主动补装）。Windows 原生提供 PowerShell / CMD 安装脚本（`install.ps1` / `install.cmd`）；真实终端交互走查与 Windows OS 沙箱列为后续专项。 |
-| **沙箱隔离强度** | macOS（Seatbelt）与 Linux（`bubblewrap`）提供受限模式下的 **OS 级子进程文件写隔离**，读与网络不在沙箱层拦截；内置文件工具在全平台做进程内路径强校验；无 OS 沙箱环境会显式提示并降级为逐条审批（非交互与子代理硬拒）。 |
-| **后台委派范围** | 支持单会话内原生后台并发执行与结果自动回流；后台任务状态仅保存在当前进程内存中，退出终端即清理，暂不支持跨重启常驻。 |
+| **支持平台** | **主要支持 macOS / Linux / WSL**：提供完整终端交互与系统级写隔离（WSL2 与原生 Linux 同享 `bubblewrap` 沙箱，安装脚本会自动补齐）。**Windows 原生**提供 PowerShell / CMD 安装脚本（`install.ps1` / `install.cmd`）；终端交互仍在完善，系统级写入隔离尚未支持，将在后续版本跟进。 |
+| **沙箱隔离强度** | macOS（Seatbelt）与 Linux（`bubblewrap`）提供受限模式下的 **OS 级子进程文件写隔离**，读与网络不在沙箱层拦截；内置文件工具在全平台做进程内路径强校验；无 OS 沙箱环境会显式提示并降级为逐条审批，非交互运行与后台委派的越界操作会被直接拒绝。 |
+| **后台委派范围** | 支持单会话内原生后台并发执行与结果自动回流；后台任务只在当前终端会话内有效，退出后不会保留，尚不支持重启后继续。 |
 | **记忆与知识库** | 默认关闭、按需启用；随包附带的外置记忆引擎 [MiniViking](src/miniviking/README.md) 当前为默认关闭的实验特性，不影响主程序轻量化使用。 |
 
 ## 从源码运行（面向开发者与贡献者）
