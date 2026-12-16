@@ -109,6 +109,8 @@ class Controller:
         self.goal_next: Optional[tuple[str, str, str]] = None
         self.goal_start = None
         self.goal_delay_seconds = 0.0
+        # 轮次结束回调（刷新 HUD 后、回到空闲时）：供输入预测与空闲回顾在 UI 线程调度。
+        self.turn_done = None
 
     def elapsed_seconds(self) -> int:
         """本轮已耗时的整数秒；空闲为 0。"""
@@ -234,16 +236,36 @@ class Controller:
                 self.reply_done = False
                 self.phase = "idle"
                 self.done.set()
+        healthy = not (
+            summary.get("error") or summary.get("cancelled")
+            or summary.get("interrupted") or handle["cancel_requested"]
+        )
+        delayed_goal = [False]
+
+        def finish_idle() -> None:
+            """只有本轮不会立刻续跑、面板挂起或继续排队时才通知空闲。"""
+            if self.turn_done is None:
+                return
+            if (self.shutdown or token != self.token or self.busy or self.queue
+                    or self.plan_proposal is not None or delayed_goal[0]):
+                return
+            try:
+                self.turn_done(summary, bool(user_turn), healthy)
+            except Exception:
+                logger.exception("turn completion callback failed")
+
         held, self.after_stop = self.after_stop, None
         if held is not None:
             if self.shutdown or self.state.session_id != held[1]:
                 self.queue.appendleft(held)
             elif summary.get("cancelled"):
                 self._send_after_stop(interrupt_message(self.current_text, self.tool_calls, held[0]), held)
+                finish_idle()
                 return
             elif not (summary.get("error") or summary.get("interrupted")):
                 # 取消来得太晚，运行已正常完成：按普通消息发出。
                 self._send_after_stop(held[0], held)
+                finish_idle()
                 return
             else:
                 # 取消未确认或运行出错：退回队首，沿用队列暂停规则。
@@ -253,6 +275,7 @@ class Controller:
             self.goal_next = None
             if self.queue:
                 print(f"{GLYPH['dot']} 队列已暂停；切回所属会话后用 Alt+Up 取回。")
+            finish_idle()
             return
         reviewable = (token == self.token and self.state.session_id == self.session_id
                       and not summary.get("error") and not summary.get("cancelled")
@@ -274,6 +297,7 @@ class Controller:
             self._dispatch_queue_head()
             self.redraw()
             if self.busy:
+                finish_idle()
                 return
         self._wake_background()
         if (not self.shutdown and not self.busy and self.goal_next is not None
@@ -283,9 +307,11 @@ class Controller:
             self.goal_delay_seconds = 0.0
             if self.goal_start is not None:
                 if delay > 0:
+                    delayed_goal[0] = True
                     self.loop.call_later(delay, self._start_delayed_goal, next_text, self.token)
                 else:
                     self.goal_start(next_text)
+        finish_idle()
 
     def _start_delayed_goal(self, text: tuple[str, str, str], token: int) -> None:
         """延迟重试到期时仅在此前没有新轮/排队/关闭时启动，避免覆盖用户操作。"""

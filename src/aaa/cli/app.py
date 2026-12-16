@@ -59,11 +59,12 @@ from ..config.migration import (
     migrate_legacy_layout,
     migration_notice,
 )
-from ..config.paths import ANIMATIONS_DIR, DELEGATION_RUNS_FILE, HISTORY_FILE
+from ..config.paths import ANIMATIONS_DIR, DB_FILE, DELEGATION_RUNS_FILE, HISTORY_FILE
 from ..config.settings import load_settings
 from ..context.params import compact_threshold
 from ..memory import MemoryEngineError
 from ..model.catalog import Ambiguous, Resolved, max_images_of, vision_of
+from ..runtime.auxiliary import bare_response, recent_messages
 from ..runtime.logging_setup import setup_logging, strip_agno_terminal_handlers
 from ..sessions import work_modes as mode_store
 from ..sessions.fork import fork_before, user_turns
@@ -116,6 +117,14 @@ from .key_input import (
     tmux_extended_keys_hint,
 )
 from .plan import parse_plan
+from .prediction import (
+    PredictionAutoSuggest,
+    PredictionStore,
+    apply_prediction_suggestion,
+    clean_prediction,
+    prediction_messages,
+)
+from .recap import clean_recap, recap_messages
 from .render import render_markdown, sanitize
 from .run import (
     ALWAYS_ALLOW,
@@ -2095,11 +2104,21 @@ def _run_application(
                 return sub.expanded_text
             return string
 
+        prediction_store = PredictionStore()
+        prediction_auto = PredictionAutoSuggest(
+            prediction_store,
+            AutoSuggestFromHistory(),
+            session_id_getter=lambda: state.session_id,
+        )
+        prediction_generation = [0]
+        recap_generation = [0]
+        recap_handle: List = [None]
+
         session = PromptSession(
             input=terminal_input,
             output=cli_output,
             history=PasteAwareFileHistory(str(HISTORY_FILE), expand_history_text),
-            auto_suggest=AutoSuggestFromHistory(),
+            auto_suggest=prediction_auto,
             completer=state.completer,
             lexer=InputTokenLexer(state.completer),
             complete_while_typing=True,
@@ -2121,6 +2140,197 @@ def _run_application(
 
         session.default_buffer.accept_handler = accept_with_paste
         editor = session.layout.current_window
+
+        def cancel_recap() -> None:
+            if recap_handle[0] is not None:
+                try:
+                    recap_handle[0].cancel()
+                except Exception:
+                    pass
+                recap_handle[0] = None
+            recap_generation[0] += 1
+
+        def reset_aux_interactions() -> None:
+            prediction_generation[0] += 1
+            prediction_store.clear()
+            session.default_buffer.suggestion = None
+            cancel_recap()
+
+        def sync_prediction() -> None:
+            if controller is not None and (controller.busy or controller.plan_proposal is not None):
+                return
+            apply_prediction_suggestion(
+                session.default_buffer, prediction_store, session_id=state.session_id,
+            )
+
+        def _todo_summary(session_id: str) -> str:
+            try:
+                data = state.runnable.get_session_state(session_id=session_id)
+                items = normalize((data or {}).get("todos"))
+            except Exception:
+                return ""
+            parts = []
+            for item in items[:20]:
+                if isinstance(item, dict):
+                    text = str(item.get("text") or "").strip()
+                    status = str(item.get("status") or "").strip()
+                    if text:
+                        parts.append(f"{text}（{status}）" if status else text)
+            return "；".join(parts)
+
+        def request_prediction() -> None:
+            prediction_generation[0] += 1
+            generation = prediction_generation[0]
+            prediction_store.clear()
+            if not settings.get("prediction.enabled"):
+                return
+            session_id = state.session_id
+            loop = asyncio.get_running_loop()
+            try:
+                timeout = float(settings.get("prediction.timeout_seconds"))
+            except Exception:
+                timeout = 15.0
+
+            def work():
+                try:
+                    history = recent_messages(state.runnable, session_id, settings)
+                    if not history:
+                        return None
+                    target = state.resolved_tiny_target().primary
+                    channel, model = state.catalog.require(target.provider, target.model_id)
+                    response = bare_response(
+                        channel, model, prediction_messages(history),
+                        session_id=session_id, cwd=str(Path.cwd()),
+                        model_type="tiny", purpose="prediction", timeout=timeout,
+                        db_file=DB_FILE,
+                    )
+                    return clean_prediction(str(getattr(response, "content", "") or ""))
+                except Exception:
+                    logger.debug("composer prediction failed", exc_info=True)
+                    return None
+
+            def apply(text) -> None:
+                if generation != prediction_generation[0] or state.session_id != session_id:
+                    return
+                if controller is not None and controller.plan_proposal is not None:
+                    prediction_store.clear(session_id=session_id)
+                    return
+                if text:
+                    prediction_store.set(text, session_id=session_id)
+                else:
+                    prediction_store.clear(session_id=session_id)
+                sync_prediction()
+                invalidate()
+                refresh_usage_if_idle(session_id)
+
+            def spawn() -> None:
+                text = work()
+                try:
+                    loop.call_soon_threadsafe(apply, text)
+                except RuntimeError:
+                    pass
+
+            threading.Thread(target=spawn, name="aaa-prediction", daemon=True).start()
+
+        def run_recap(session_id: str, generation: int) -> None:
+            loop = asyncio.get_running_loop()
+            try:
+                timeout = float(settings.get("recap.timeout_seconds"))
+            except Exception:
+                timeout = 30.0
+            goal = state.goal
+            goal_text = str(getattr(goal, "condition", "") or "") if goal is not None else ""
+
+            def work():
+                try:
+                    history = recent_messages(state.runnable, session_id, settings)
+                    messages = recap_messages(
+                        history, goal=goal_text, task=_todo_summary(session_id),
+                    )
+                    target = state.resolved_tiny_target().primary
+                    channel, model = state.catalog.require(target.provider, target.model_id)
+                    response = bare_response(
+                        channel, model, messages,
+                        session_id=session_id, cwd=str(Path.cwd()),
+                        model_type="tiny", purpose="recap", timeout=timeout,
+                        db_file=DB_FILE,
+                    )
+                    return clean_recap(str(getattr(response, "content", "") or ""))
+                except Exception:
+                    logger.debug("idle recap failed", exc_info=True)
+                    return None
+
+            def apply(text) -> None:
+                if text is None or generation != recap_generation[0] or state.session_id != session_id:
+                    return
+                if controller is not None and (
+                    controller.busy or controller.queue or controller.plan_proposal is not None
+                ):
+                    return
+                if not settings.get("recap.enabled"):
+                    return
+                if session.default_buffer.text.strip():
+                    return
+                dim = "" if os.environ.get("NO_COLOR") else token_ansi(
+                    "muted", theme_state["current"], italic=True,
+                )
+                line = f"※ recap: {sanitize(text)}"
+                renderer._write(f"{dim}{line}\x1b[0m\n" if dim else f"{line}\n")
+                invalidate()
+                refresh_usage_if_idle(session_id)
+
+            def spawn() -> None:
+                text = work()
+                try:
+                    loop.call_soon_threadsafe(apply, text)
+                except RuntimeError:
+                    pass
+
+            threading.Thread(target=spawn, name="aaa-recap", daemon=True).start()
+
+        def schedule_recap() -> None:
+            cancel_recap()
+            if not settings.get("recap.enabled"):
+                return
+            try:
+                delay = max(1, min(3600, int(settings.get("recap.idle_seconds"))))
+            except Exception:
+                delay = 240
+            session_id = state.session_id
+            generation = recap_generation[0]
+            loop = asyncio.get_running_loop()
+
+            def fire() -> None:
+                recap_handle[0] = None
+                if generation != recap_generation[0] or state.session_id != session_id:
+                    return
+                if controller is None or controller.busy or controller.queue or controller.plan_proposal is not None:
+                    return
+                counts = controller.background_counts()
+                if counts and (counts.get("running") or counts.get("pending")):
+                    return
+                if session.default_buffer.text.strip():
+                    return
+                run_recap(session_id, generation)
+
+            recap_handle[0] = loop.call_later(delay, fire)
+
+        def start_idle_aux() -> None:
+            if controller is None or controller.shutdown:
+                return
+            if controller.busy or controller.queue or controller.plan_proposal is not None:
+                return
+            request_prediction()
+            schedule_recap()
+
+        def on_turn_done(summary, user_turn, healthy) -> None:
+            prediction_generation[0] += 1
+            prediction_store.clear()
+            cancel_recap()
+            refresh_usage_if_idle()
+            if not healthy or not user_turn:
+                return
+            start_idle_aux()
         # 通栏淡底色带：只铺输入区窗口背景，无左右边框字符，复制零污染。
         editor.style = "class:composer.band"
         completion_open = Condition(lambda: session.default_buffer.complete_state is not None)
@@ -2220,7 +2430,7 @@ def _run_application(
 
         session.app.before_render += lambda app: (
             sync_approval(), approval_rows() if approval_active() else None,
-            sync_plan_selection(), sync_paste_conflict(), sync_motion()
+            sync_plan_selection(), sync_paste_conflict(), sync_motion(), sync_prediction()
         )
 
         def pane_rows() -> int:
@@ -2410,6 +2620,8 @@ def _run_application(
 
         def start_turn(text: str, images: Optional[List] = None, *, background_results=None,
                        auto_goal: bool = False) -> None:
+            reset_aux_interactions()
+            ui_loop = asyncio.get_running_loop()
             background_wake = background_results is not None
             user_text = "" if (background_wake or auto_goal) else text
             lifecycle = TurnLifecycle(
@@ -2456,10 +2668,20 @@ def _run_application(
                         selected_channel, model = state.selection()
                     # 标题生成是一次完整的模型请求（tiny 角色）：挪后台线程执行，
                     # 不占收尾窗口（busy）；防重靠 named 与函数内 get_session_name 双检。
+                    def title_work() -> None:
+                        try:
+                            ensure_session_name(
+                                ctx.agent, selected_channel, model, session_id, text, named,
+                                GLYPH["title"], state.settings, cwd=str(Path.cwd()),
+                            )
+                        finally:
+                            try:
+                                ui_loop.call_soon_threadsafe(refresh_usage_if_idle, session_id)
+                            except RuntimeError:
+                                pass
+
                     threading.Thread(
-                        target=ensure_session_name,
-                        args=(ctx.agent, selected_channel, model, session_id, text, named,
-                              GLYPH["title"], state.settings),
+                        target=title_work,
                         name="aaa-title", daemon=True,
                     ).start()
                 return summary
@@ -2503,12 +2725,14 @@ def _run_application(
                 collected = state.report_lines or []
             finally:
                 pages = getattr(state, "report_pages", None)
+                groups = getattr(state, "report_groups", None)
                 state.report_lines = None
                 state.report_pages = None
+                state.report_groups = None
             lines = collected or buffer.getvalue().rstrip("\n").split("\n")
             if handled and sys.stdout.isatty() and (pages or (lines and lines != [""])):
                 try:
-                    report_panel.show(text, lines, settings.get("ui.theme"), pages=pages)
+                    report_panel.show(text, lines, settings.get("ui.theme"), pages=pages, groups=groups)
                     return handled
                 except Exception:
                     logger.exception("report panel failed")
@@ -2523,6 +2747,7 @@ def _run_application(
 
         def fork_command(text: str) -> None:
             """/fork：回到某一轮之前，当前会话分叉成新会话并切过去。"""
+            refresh_usage_if_idle()
             argument = text[len("/fork"):].strip()
             number, message = None, ""
             if argument:
@@ -2596,11 +2821,13 @@ def _run_application(
             elif index == 2:
                 # 留在 Plan 模式：不重建 Agent；队列若有待发消息则恢复 FIFO 派发。
                 controller.resume_queue()
+                start_idle_aux()
             else:
                 state.set_work_mode("default")
                 session.completer = state.completer
                 print(f"{GLYPH['ok']} 已退出 Plan 模式；未发送的排队消息保留在队列（Alt+Up 取回）。")
                 controller.redraw()
+                start_idle_aux()
 
         def send_user_message(text: str, images: Optional[List] = None) -> None:
             """按普通用户消息通道发送：发送前做 `@文件` 与 `$技能` 展开。"""
@@ -2917,13 +3144,7 @@ def _run_application(
                     if data.get("images"):
                         show_media_images(data.get("images"), seen=set(found))
 
-        def reload_session_hud() -> None:
-            tool_details.clear()
-            try:
-                data = state.runnable.get_session_state(session_id=state.session_id)
-                hud["items"] = normalize((data or {}).get("todos"))
-            except Exception:
-                logger.exception("loading session todos failed")
+        def refresh_session_usage() -> None:
             if hud.pop("carry_over", False):
                 # /fork：分叉会话继承分叉时的累计；复制来的轮次不入账，按新会话回填只会得到零。
                 return
@@ -2935,6 +3156,23 @@ def _run_application(
                 hud["usage"], hud["cost"] = totals.usage, totals.cost
             except Exception:
                 logger.exception("loading session usage failed")
+            invalidate()
+
+        def refresh_usage_if_idle(session_id: Optional[str] = None) -> None:
+            """异步辅助调用或轮末刷新账本，但旧轮回调不得覆盖进行中的新轮回填。"""
+            if controller is not None and controller.busy:
+                return
+            if session_id is not None and state.session_id != session_id:
+                return
+            refresh_session_usage()
+
+        def reload_session_hud() -> None:
+            try:
+                data = state.runnable.get_session_state(session_id=state.session_id)
+                hud["items"] = normalize((data or {}).get("todos"))
+            except Exception:
+                logger.exception("loading session todos failed")
+            refresh_session_usage()
 
         reload_session_hud()
         renderer = AppRenderer()
@@ -2986,6 +3224,27 @@ def _run_application(
             state, asyncio.get_running_loop(), refresh_hud, dispatch, invalidate, render=renderer,
             usage=child_usage,
         )
+        controller.turn_done = on_turn_done
+
+        def can_accept_prediction() -> bool:
+            buffer = session.default_buffer
+            return bool(
+                buffer.suggestion
+                and buffer.cursor_position == len(buffer.text)
+                and buffer.complete_state is None
+                and buffer.selection_state is None
+                and not details_open()
+            )
+
+        @kb.add(
+            "right",
+            filter=~approval_filter & ~review_filter & ~paste_filter & Condition(can_accept_prediction),
+        )
+        def _(event) -> None:
+            buffer = event.current_buffer
+            suggestion = buffer.suggestion
+            if suggestion:
+                buffer.insert_text(suggestion.text)
 
         def plan_from_summary(summary: Dict):
             """plan 模式且本轮正常完成时，解析助手最终文本中的 <proposed_plan> 块。"""
@@ -3067,14 +3326,17 @@ def _run_application(
                             default=draft,
                         )
                     except KeyboardInterrupt:
+                        reset_aux_interactions()
                         continue
                     except EOFError:
                         controller.request_exit()
                         break
+                    reset_aux_interactions()
                     submission = accepted_submission["value"]
                     accepted_submission["value"] = None
                 before_owner = state.delegation_owner
                 before_session = state.session_id
+                had_plan = controller is not None and controller.plan_proposal is not None
                 try:
                     if from_startup and text.lstrip().startswith(">"):
                         # 启动参数里的消息不是从输入框敲的：`>` 开头按普通消息发给模型，不进透传。
@@ -3087,7 +3349,10 @@ def _run_application(
                 if state.delegation_owner != before_owner:
                     controller.clear_background(before_owner)
                 if state.session_id != before_session:
+                    tool_details.clear()
                     reload_session_hud()
+                elif had_plan and controller is not None and controller.plan_proposal is None:
+                    start_idle_aux()
                 if text.strip():
                     turn_ran = True
                 apply_theme()

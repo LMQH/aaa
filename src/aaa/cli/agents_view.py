@@ -701,7 +701,7 @@ class _Panel:
         standard = ("auto", "DEFAULT", "FAST", "DEEP")
         current = draft.model if draft.model in standard else "__direct__"
         items = [
-            ("auto", "跟随使用场景", "Agent 身份 chat / 子代理 subagent"),
+            ("auto", "跟随场景默认", "主身份与委派默认都使用 chat；可在委派定义中另指定模型"),
             ("DEFAULT", "档位 DEFAULT", "chat 默认档位表"),
             ("FAST", "档位 FAST", "chat 快速档位表"),
             ("DEEP", "档位 DEEP", "chat 深度档位表"),

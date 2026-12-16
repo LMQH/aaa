@@ -23,7 +23,6 @@ from aaa.model.governance import (
     CHAT_TABLE_FAST,
     ROLE_CHAT,
     ROLE_MAIN,
-    ROLE_SUBAGENT,
     TableEntry,
     default_governance,
     parse_governance,
@@ -418,13 +417,12 @@ class RoleRuntimeTest(unittest.TestCase):
         cfg = __import__("aaa.config.loader", fromlist=["normalize_config"]).normalize_config(_sample_config(), settings)
         return settings, from_config(cfg, settings)
 
-    def test_role_model_binding_follows_scenario_and_overrides(self) -> None:
+    def test_role_model_binding_follows_chat_and_overrides_for_subagent(self) -> None:
         settings, catalog = self._catalog()
         gov = (
             default_governance()
             .with_table(CHAT_TABLE_DEFAULT, [TableEntry("beta", "chat-b", "high")])
             .with_table(CHAT_TABLE_FAST, [TableEntry("alpha", "chat-a")])
-            .with_role(ROLE_SUBAGENT, governance.RoleBinding.for_table(CHAT_TABLE_FAST))
         )
         qa = role_lib.AgentRole(id="qa", name="QA", instructions="验收")
         from aaa.model.catalog import ModelRef
@@ -433,11 +431,14 @@ class RoleRuntimeTest(unittest.TestCase):
         sub_target = resolve_role_target(qa, "subagent", gov, catalog, secret)
         self.assertEqual(main_target.primary.display, "beta/chat-b")
         self.assertEqual(main_target.primary.thinking, "high")
-        self.assertEqual(sub_target.primary.display, "alpha/chat-a")
+        # subagent 不再是模型类型：委派默认与主对话一样解析 chat
+        self.assertEqual(sub_target.primary.display, "beta/chat-b")
+        self.assertEqual(sub_target.role_id, ROLE_CHAT)
 
         direct = role_lib.AgentRole(id="abc", name="ABC", model="beta/chat-b:medium")
         direct_target = resolve_role_target(direct, "main", gov, catalog, secret)
         self.assertEqual((direct_target.primary.display, direct_target.primary.thinking), ("beta/chat-b", "medium"))
+        self.assertEqual(resolve_role_target(direct, "subagent", gov, catalog, secret).primary.display, "beta/chat-b")
         tier = role_lib.AgentRole(id="abc", name="ABC", model="FAST")
         self.assertEqual(resolve_role_target(tier, "main", gov, catalog, secret).role_id, ROLE_CHAT)
 

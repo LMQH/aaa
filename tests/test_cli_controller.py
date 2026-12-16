@@ -45,6 +45,47 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
                 await self.changed.wait()
         await asyncio.wait_for(wait(), 2)
 
+    async def test_turn_done_waits_for_plan_review_and_skips_when_busy(self):
+        events = []
+        release = threading.Event()
+        self.controller.turn_done = lambda summary, user_turn, healthy: events.append(("done", user_turn, healthy))
+        self.controller.plan_review = lambda summary: events.append(("review", None)) or SimpleNamespace(title="t")
+        self.controller.refresh = lambda summary: None
+        self.state.work_mode = "plan"
+        self.controller.start(lambda emitter, handle: (release.wait(2), {"content": "x"})[1], user_turn=True)
+        release.set()
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        await asyncio.sleep(0)
+        self.assertEqual([event[0] for event in events], ["review"])
+        self.assertIsNotNone(self.controller.plan_proposal)
+
+        events.clear()
+        self.controller.plan_review = None
+        self.controller.plan_proposal = None
+        self.controller.turn_done = lambda summary, user_turn, healthy: events.append(("done", user_turn, healthy))
+        self.controller.start(lambda emitter, handle: {"content": "ok"}, user_turn=True)
+        await asyncio.wait_for(self.controller.done.wait(), 2)
+        await asyncio.sleep(0)
+        self.assertEqual(events, [("done", True, True)])
+
+    async def test_turn_done_skips_when_queue_dispatches_next_turn(self):
+        events = []
+        self.controller.turn_done = lambda summary, user_turn, healthy: events.append((summary, user_turn, healthy))
+
+        def dispatch_into_turn(text, queued):
+            self.dispatched.append((text, queued))
+            self.controller.start(lambda emitter, handle: {"content": "next"}, user_turn=True)
+
+        self.controller.dispatch = dispatch_into_turn
+        release = threading.Event()
+        self.controller.enqueue("next")
+        self.controller.start(lambda emitter, handle: (release.wait(2), {"content": "first"})[1], user_turn=True)
+        release.set()
+        await self.wait_until(lambda: not self.controller.busy and self.controller.done.is_set())
+        await asyncio.sleep(0)
+        self.assertEqual(events, [({"content": "next"}, True, True)])
+        self.assertEqual(self.dispatched, [("next", True)])
+
     async def test_background_result_waits_when_busy_and_does_not_wake_after_escape(self):
         owner = ("user", "s1")
         self.state.delegation_owner = owner

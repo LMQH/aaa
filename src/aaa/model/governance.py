@@ -60,7 +60,6 @@ class RoleSpec:
 
 ROLE_CHAT = "chat"
 ROLE_MAIN = ROLE_CHAT  # 兼容旧常量名；对外模型类型标识已由 main 更名为 chat
-ROLE_SUBAGENT = "subagent"
 ROLE_MEMORY = "memory"
 ROLE_TINY = "tiny"
 ROLE_JUDGE = "judge"
@@ -69,7 +68,6 @@ ROLE_MEMORY_EMBED = "memory_embed"
 
 ROLE_SPECS: Tuple[RoleSpec, ...] = (
     RoleSpec(ROLE_CHAT, "对话模型", SERVICE_AGENT, MODEL_KIND_LLM, CHAT_TABLE_DEFAULT, "runtime"),
-    RoleSpec(ROLE_SUBAGENT, "委派默认", SERVICE_AGENT, MODEL_KIND_LLM, CHAT_TABLE_DEFAULT, "immediate"),
     RoleSpec(ROLE_MEMORY, "记忆抽取/蒸馏", SERVICE_AI, MODEL_KIND_LLM, CHAT_TABLE_FAST, "runtime"),
     RoleSpec(ROLE_TINY, "标题等轻任务", SERVICE_AI, MODEL_KIND_LLM, CHAT_TABLE_FAST, "immediate"),
     RoleSpec(ROLE_JUDGE, "目标判定", SERVICE_AI, MODEL_KIND_LLM, CHAT_TABLE_FAST, "immediate"),
@@ -262,6 +260,12 @@ def parse_governance(
                 # 旧配置键 main 迁移为 chat；旧节名 model_roles 也按模型类型读取。
                 if role_id == "main":
                     role_id = ROLE_CHAT
+                if role_id == "subagent":
+                    warnings.append(
+                        "model_types.subagent 已移除：委派默认使用 chat 模型类型，"
+                        "请改用 Agent 角色或委派定义的 model 指定模型"
+                    )
+                    continue
                 spec = ROLE_BY_ID.get(role_id)
                 if spec is None:
                     warnings.append(f"未知模型类型已忽略：model_types.{role_id}")

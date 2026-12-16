@@ -21,7 +21,7 @@ Agno 拥有全部**执行点**：消息拼装、工具循环、压缩触发、�
 
 **扩展协议（已实现）**：扩展只挂两类位置——Agno 的公开装配点（工具、运行前后钩子、工具中间件、事件流、提示词与会话数据接口）和 aaa 自有层（CLI、配置、`boundary.PolicySource`、`model.API_CLASSES`、插件发现）。不开放改写 Agno 执行路径的扩展：两次模型请求之间没有注入点，运行中改上下文、换压缩算法、同一会话内切换路径都不做。协议归 aaa：扩展只看到 aaa 的接口，由 aaa 翻译到装配点，Agno 升级只改这一层。扩展注册的工具必须声明能力名与确认规则，才进入 `boundary` 的权限模型。现行协议与不变量见 [`src/aaa/extensions/DESIGN.md`](../src/aaa/extensions/DESIGN.md) 与 [`docs/extending/extensions.md`](extending/extensions.md)。
 
-**成本治理只在运行之外**：`usage` 只做 run 结束后的用量归因；金额入账时冻结，改价不改历史。不做在线预算、阶梯降级与条目流。
+**成本治理只在运行之外**：`usage` 只做 run 与辅助调用结束后的用量归因；金额入账时冻结，改价不改历史。不做在线预算、阶梯降级与条目流。
 
 **运行底座与 CLI 分别设计**：底座深度使用 Agno 原生能力，内核极简、职责解耦、扩展在装配边界完成；CLI 面向用户体验，交互逻辑简单明确、视觉呈现丰富精美。CLI 的主屏内联呈现不改变 Agno 执行所有权，也不因内核极简而退化为纯文本。owner 决议原则，实现者在原则内选机制并反馈；新原则与跨模块取舍先获批准。CLI 当前机制与不变量见 [`src/aaa/cli/DESIGN.md`](../src/aaa/cli/DESIGN.md)，验证证据与未覆盖范围见 `HANDOFF.md`。
 
@@ -38,8 +38,8 @@ src/aaa/
 ├── tools/       # 统一内置工具面：builtin/（文件、检索、受管进程、PowerShell、待办、搜索）
 ├── memory/      # 外置记忆协议、插件发现、召回/观察/工具；内置记忆只读投影
 ├── knowledge/   # 知识库：内置 Agno Knowledge（LanceDB + 兼容嵌入端点）与外置检索协议
-├── usage/       # 用量与花费：读 Agno metrics，写独立账本 usage.db
-├── sessions/    # 会话查询、命名、标题、分叉、目录→会话索引
+├── usage/       # 用量与花费：读 Agno metrics 与辅助调用记录，写独立账本 usage.db
+├── sessions/    # 会话查询、命名、标题、分叉、目录→会话索引、辅助用量原始表
 └── cli/         # 入口、参数、命令、状态、渲染、事件消费
 
 src/miniviking/  # 随 aaa 分发的外置记忆引擎：文件树事实源 + SQLite 派生索引 + LLM 蒸馏
@@ -107,7 +107,7 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 |---|---|---|
 | `~/.aaa/data/sessions.db` | 会话、消息、`session_state`、内置记忆、目录索引 | 超过 `log.db_warn_bytes` 只告警，不自动清理 |
 | `~/.aaa/memory/<id>/` | 外置引擎的数据目录（根目录可配置） | 引擎自管；切换不迁移 |
-| `~/.aaa/data/usage.db` | 用量账本：终态 run × 模型角色的 token 与冻结金额 | 派生数据，可删除重建 |
+| `~/.aaa/data/usage.db` | 用量账本：终态 run 与辅助调用的模型类型 × 渠道 × 模型 token 与冻结金额 | 派生数据，可删除重建 |
 | `~/.aaa/logs/aaa.log` | 运行日志 | 超过 `log.max_bytes` 轮转，保留 `.1`、`.2` |
 | `~/.aaa/history` | 输入历史 | 由 prompt-toolkit 维护 |
 

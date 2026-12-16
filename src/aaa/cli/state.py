@@ -54,7 +54,6 @@ from ..model.governance import (
     ROLE_MEMORY,
     ROLE_MEMORY_EMBED,
     ROLE_SPECS,
-    ROLE_SUBAGENT,
     ROLE_TINY,
     THINKING_DEFAULT,
     ModelGovernance,
@@ -327,6 +326,7 @@ class AppState:
     report_lines: Optional[List] = None
     # 页内容按可用宽高生成，首项为打开时的选中页。
     report_pages: Optional[List[Callable[[int, int], list]]] = None
+    report_groups: Optional[List[List[Callable[[int, int], list]]]] = None
     # 工作模式注册表（已按 (order, id) 排序）与当前工作模式：交互主会话的内存运行态，
     # 非交互固定 default；不写入 sessions.db。
     work_modes: Tuple[WorkModeSpec, ...] = ()
@@ -1304,7 +1304,6 @@ class AppState:
         old_mem = self.resolved_memory_target()
 
         new_main = resolve_role_target(self.role_obj, "main", new_gov, self.catalog, secret_default)
-        binder.role(ROLE_SUBAGENT)
         new_mem = binder.role(ROLE_MEMORY) if self.memory == "builtin" else None
 
         # 只要实际解析结果变化（含间接表依赖如空 fast 回落 default），即触发试构与重建

@@ -11,7 +11,6 @@ from ..model.catalog import Ambiguous, Resolved, resolve_of
 from ..model.governance import (
     MODEL_KIND_LLM,
     ROLE_CHAT,
-    ROLE_SUBAGENT,
     SERVICE_AGENT,
     THINKING_DEFAULT,
     THINKING_LEVELS,
@@ -44,17 +43,16 @@ def resolve_role_target(
     catalog: Any,
     secret_default_ref: Optional[Any] = None,
 ) -> ResolvedTarget:
-    """按角色定义解析执行目标；主身份场景默认走 chat，子代理场景默认走 subagent。"""
+    """按角色定义解析执行目标；主身份与子代理场景默认都走 chat。"""
     binder = ModelBinder(catalog, gov, secret_default_ref)
-    default_type = ROLE_CHAT if scenario == "main" else ROLE_SUBAGENT
     service_type = SERVICE_AGENT
     model = (getattr(role, "model", MODEL_AUTO) or MODEL_AUTO).strip()
     if not role or not model or model == MODEL_AUTO:
-        return binder.role(default_type)
+        return binder.role(ROLE_CHAT)
     upper = model.upper()
     if upper in ROLE_TIERS:
         return binder.table(
-            upper.lower(), service_type=service_type, role_id=default_type,
+            upper.lower(), service_type=service_type, role_id=ROLE_CHAT,
         )
     resolved, thinking = _parse_direct_ref(catalog, model)
     if isinstance(resolved, Ambiguous):
@@ -68,7 +66,7 @@ def resolve_role_target(
         TableEntry(resolved.ref.provider, resolved.ref.model_id, thinking),
         MODEL_KIND_LLM,
         service_type=service_type,
-        role_id=default_type,
+        role_id=ROLE_CHAT,
     )
 
 

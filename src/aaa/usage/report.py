@@ -13,17 +13,47 @@ from typing import List, Optional
 
 from ..config.paths import USAGE_FILE
 
+# `/usage` 的模型类型页签顺序；embedding 两类当前无采集来源，先保留页签结构。
+MODEL_TYPES = ("chat", "memory", "tiny", "judge", "knowledge_embed", "memory_embed")
+
 _SELECT = """
 SELECT channel, model_id, {bucket} AS bucket,
        SUM(input_tokens), SUM(output_tokens),
        SUM(cache_read_tokens), SUM(cache_write_tokens),
        SUM(cost_total), COUNT(*) - COUNT(cost_total), COUNT(*),
        CASE WHEN COUNT({billable}) = COUNT(*) THEN SUM({billable}) END
-FROM usage_events
-WHERE created_at <= ? {lower_bound}
+FROM {source}
+WHERE created_at <= ? {lower_bound} {type_filter}
 GROUP BY channel, model_id, bucket
 ORDER BY channel, model_id, bucket
 """
+
+
+def _source_sql(columns, has_aux: bool) -> str:
+    """把 Agno run 账本与宿主层辅助账本归一成同一张派生表，带模型类型分组。
+
+    run 账本里的 `memory_model` 归入 memory，其余运行内模型（主对话、压缩/摘要、
+    委派子任务等）都归入 chat；辅助账本按记录的 model_type 直接分组。
+    """
+    billable = "billable_input_tokens" if "billable_input_tokens" in columns else "NULL"
+    parent = "parent_session_id" if "parent_session_id" in columns else "NULL"
+    run_group = (
+        "CASE WHEN substr(model_type, 1, 12) = 'memory_model' THEN 'memory' ELSE 'chat' END"
+    )
+    parts = [
+        "SELECT channel, model_id, created_at, input_tokens, output_tokens,"
+        f" cache_read_tokens, cache_write_tokens, cost_total, {billable} AS billable_input_tokens,"
+        f" session_id, {parent} AS parent_session_id, {run_group} AS model_group"
+        " FROM usage_events"
+    ]
+    if has_aux:
+        parts.append(
+            "SELECT channel, model_id, occurred_at AS created_at, input_tokens, output_tokens,"
+            " cache_read_tokens, cache_write_tokens, cost_total, billable_input_tokens,"
+            " session_id, NULL AS parent_session_id, model_type AS model_group"
+            " FROM aux_usage_events"
+        )
+    return "(" + " UNION ALL ".join(parts) + ")"
 
 
 @dataclass(frozen=True)
@@ -130,24 +160,30 @@ def window(period: str, now: Optional[datetime] = None):
 @contextmanager
 def _ledger(path: Path):
     if not path.exists():
-        yield None, set()
+        yield None, set(), False
         return
     connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
     try:
         # 累计页的明细、日峰值和会话数须来自同一快照；旧账本可能尚未同步补列。
         connection.execute("BEGIN")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(usage_events)")}
-        yield connection if columns else None, columns
+        has_aux = bool(connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'aux_usage_events'"
+        ).fetchone())
+        yield connection if columns else None, columns, has_aux
     finally:
         connection.close()
 
 
-def _rows(connection, columns, end, start=None, buckets=None, seconds=None) -> List[Row]:
+def _rows(connection, columns, end, start=None, buckets=None, seconds=None,
+          model_type: Optional[str] = None, has_aux: bool = False) -> List[Row]:
     if connection is None:
         return []
     params = [end.timestamp()]
     if start is not None:
         params.append(start.timestamp())
+    if model_type is not None:
+        params.append(model_type)
     bucket = "NULL"
     if buckets is not None:
         # 先转成本地墙钟时间，再按自然日与小时分桶，避免夏令时跳时或重复小时错位。
@@ -159,8 +195,10 @@ def _rows(connection, columns, end, start=None, buckets=None, seconds=None) -> L
         bucket = "bucket_index(created_at)"
     sql = _SELECT.format(
         bucket=bucket,
-        billable="billable_input_tokens" if "billable_input_tokens" in columns else "NULL",
+        billable="billable_input_tokens",
+        source=_source_sql(columns, has_aux),
         lower_bound="AND created_at >= ?" if start is not None else "",
+        type_filter="AND model_group = ?" if model_type is not None else "",
     )
     rows = []
     for (channel, model), parts in groupby(connection.execute(sql, params), key=lambda part: part[:2]):
@@ -188,11 +226,13 @@ def report(
     period: str = "day",
     now: Optional[datetime] = None,
     usage_db: Path = USAGE_FILE,
+    *,
+    model_type: Optional[str] = None,
 ) -> Report:
-    """按周期聚合账本；账本不存在时返回空报表。"""
+    """按周期聚合账本；账本不存在时返回空报表。`model_type=None` 表示全部类型。"""
     start, end = window(period, now)
-    with _ledger(Path(usage_db)) as (connection, columns):
-        rows = _rows(connection, columns, end, start)
+    with _ledger(Path(usage_db)) as (connection, columns, has_aux):
+        rows = _rows(connection, columns, end, start, model_type=model_type, has_aux=has_aux)
     return Report(period=period, start=start, end=end, rows=rows)
 
 
@@ -237,6 +277,8 @@ def series(
     period: str = "day",
     now: Optional[datetime] = None,
     usage_db: Path = USAGE_FILE,
+    *,
+    model_type: Optional[str] = None,
 ) -> TimeSeries:
     """时序桶聚合 + 全期渠道明细；账本不存在时返回空序列。"""
     start, end = window(period, now)
@@ -245,11 +287,12 @@ def series(
         bucket_label(start + timedelta(seconds=i * seconds), seconds, period)
         for i in range(count)
     ]
-    with _ledger(Path(usage_db)) as (connection, columns):
+    with _ledger(Path(usage_db)) as (connection, columns, has_aux):
         if connection is None:
             return TimeSeries(period=period, start=start, end=end, labels=labels)
         buckets: List[List[BucketEntry]] = [[] for _ in range(count)]
-        rows = _rows(connection, columns, end, start, buckets, seconds)
+        rows = _rows(connection, columns, end, start, buckets, seconds,
+                     model_type=model_type, has_aux=has_aux)
     for bucket in buckets:
         bucket.sort(key=lambda entry: entry.tokens, reverse=True)
     return TimeSeries(period=period, start=start, end=end, labels=labels,
@@ -257,15 +300,16 @@ def series(
 
 
 _ALL_SUMMARY_SELECT = """
-SELECT COUNT(DISTINCT {session}), COUNT(DISTINCT channel), MIN(created_at), MAX(created_at)
-FROM usage_events
-WHERE created_at <= ?
+SELECT COUNT(DISTINCT COALESCE(parent_session_id, session_id)), COUNT(DISTINCT channel),
+       MIN(created_at), MAX(created_at)
+FROM {source}
+WHERE created_at <= ? {type_filter}
 """
 
 _DAILY_SELECT = """
 SELECT local_day(created_at) AS day, SUM(input_tokens + output_tokens), SUM(cost_total)
-FROM usage_events
-WHERE created_at <= ?
+FROM {source}
+WHERE created_at <= ? {type_filter}
 GROUP BY day
 ORDER BY day
 """
@@ -303,29 +347,40 @@ class AllSummary:
         return (self.last_used.date() - self.first_used.date()).days + 1
 
 
-def summary_all(usage_db: Path = USAGE_FILE, *, now: Optional[datetime] = None) -> AllSummary:
+def summary_all(
+    usage_db: Path = USAGE_FILE,
+    *,
+    now: Optional[datetime] = None,
+    model_type: Optional[str] = None,
+) -> AllSummary:
     """截至当前时刻的累计信息；日峰值并列时取最早一天。"""
     end = now or datetime.now()
-    cutoff = (end.timestamp(),)
-    with _ledger(Path(usage_db)) as (connection, columns):
+    params = [end.timestamp()]
+    if model_type is not None:
+        params.append(model_type)
+    params = tuple(params)
+    with _ledger(Path(usage_db)) as (connection, columns, has_aux):
         if connection is None:
             return AllSummary()
-        session = "COALESCE(parent_session_id, session_id)" if "parent_session_id" in columns else "session_id"
+        source = _source_sql(columns, has_aux)
+        type_filter = "AND model_group = ?" if model_type is not None else ""
         sessions, channels, first, last = connection.execute(
-            _ALL_SUMMARY_SELECT.format(session=session), cutoff
+            _ALL_SUMMARY_SELECT.format(source=source, type_filter=type_filter), params
         ).fetchone()
         if first is None:
             return AllSummary()
         first_used = datetime.fromtimestamp(first, end.tzinfo)
         last_used = datetime.fromtimestamp(last, end.tzinfo)
-        rows = _rows(connection, columns, end)
+        rows = _rows(connection, columns, end, model_type=model_type, has_aux=has_aux)
         totals = Report("all", first_used, last_used, rows)
         connection.create_function(
             "local_day", 1, lambda ts: datetime.fromtimestamp(ts, end.tzinfo).toordinal()
         )
         active_days = 0
         peak_tokens = peak_cost = None
-        for day, tokens, cost in connection.execute(_DAILY_SELECT, cutoff):
+        for day, tokens, cost in connection.execute(
+            _DAILY_SELECT.format(source=source, type_filter=type_filter), params
+        ):
             active_days += 1
             if peak_tokens is None or tokens > peak_tokens[1]:
                 peak_tokens = (date.fromordinal(day), tokens)

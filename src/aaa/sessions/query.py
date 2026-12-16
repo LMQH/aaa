@@ -5,7 +5,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Any, Protocol, Set
+from typing import Any, Optional, Protocol, Set
 
 from agno.agent import Agent
 from agno.db.base import SessionType
@@ -13,7 +13,8 @@ from agno.models.message import Message
 from agno.session import AgentSession
 
 from ..config.paths import DB_FILE
-from ..model.provider import Channel, ChannelModel, build_title_model
+from ..model.provider import Channel, ChannelModel
+from ..runtime.auxiliary import bare_response
 from . import index
 
 
@@ -84,14 +85,29 @@ TITLE_PROMPT = (
 )
 
 
-def generate_title(channel: Channel, model: ChannelModel, text: str, max_length: int) -> str:
+def generate_title(
+    channel: Channel,
+    model: ChannelModel,
+    text: str,
+    max_length: int,
+    *,
+    session_id: Optional[str] = None,
+    cwd: Optional[str] = None,
+) -> str:
     """让模型按 `TAG: 摘要` 格式生成标题（TAG 为 3–5 个大写 ASCII 字母）；失败返回空串。"""
     try:
-        client = build_title_model(channel, model)
-        response = client.response([
-            Message(role="system", content=TITLE_PROMPT),
-            Message(role="user", content=" ".join(text.split())[:500]),
-        ])
+        response = bare_response(
+            channel, model,
+            [
+                Message(role="system", content=TITLE_PROMPT),
+                Message(role="user", content=" ".join(text.split())[:500]),
+            ],
+            session_id=session_id,
+            cwd=cwd,
+            model_type="tiny",
+            purpose="title",
+            db_file=DB_FILE,
+        )
         title = (response.content or "").strip().splitlines()[0].strip().strip('"')
         while title and not title[0].isascii():
             title = title[1:]
@@ -109,6 +125,8 @@ def ensure_session_name(
     named: Set[str],
     title_prefix: str,
     settings: SettingsLike,
+    *,
+    cwd: Optional[str] = None,
 ) -> None:
     """首次发言后生成会话标题；已有名字则跳过。"""
     if session_id in named:
@@ -116,7 +134,8 @@ def ensure_session_name(
     try:
         if not agent.get_session_name(session_id=session_id):
             title = generate_title(
-                channel, model, text, int(settings.get("sessions.title_length"))
+                channel, model, text, int(settings.get("sessions.title_length")),
+                session_id=session_id, cwd=cwd,
             )
             if not title:
                 return

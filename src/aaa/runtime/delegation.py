@@ -41,7 +41,7 @@ from ..model.binding import ModelBinder
 from ..model.catalog import ModelRef, Resolved, resolve_of, vision_of
 from ..model.governance import (
     CHAT_TABLES,
-    ROLE_SUBAGENT,
+    ROLE_CHAT,
     THINKING_DEFAULT,
     THINKING_LEVELS,
     ModelGovernance,
@@ -310,15 +310,15 @@ def make_delegation_tools(
     def resolve_actor_target(spec) -> ResolvedTarget:
         if "model" not in spec:
             if binder.current_governance() is not None:
-                return binder.role(ROLE_SUBAGENT)
+                return binder.role(ROLE_CHAT)
             return binder.unpinned(
                 TableEntry(default_model.provider, default_model.model_id),
-                role_id=ROLE_SUBAGENT,
+                role_id=ROLE_CHAT,
             )
         raw_model = str(spec["model"]).strip()
         lowered = raw_model.lower()
         if lowered in CHAT_TABLES:
-            return binder.table(lowered, role_id=ROLE_SUBAGENT)
+            return binder.table(lowered, role_id=ROLE_CHAT)
         thinking = THINKING_DEFAULT
         resolved = resolve_of(catalog, raw_model, models, kind=MODEL_KIND_LLM)
         if not isinstance(resolved, Resolved) and ":" in raw_model:
@@ -331,7 +331,7 @@ def make_delegation_tools(
             raise ValueError(f"委派模型不在可用 chat 范围或名称不唯一：{spec['model']}")
         return binder.unpinned(
             TableEntry(resolved.ref.provider, resolved.ref.model_id, thinking),
-            role_id=ROLE_SUBAGENT,
+            role_id=ROLE_CHAT,
         )
 
     names = _functions(build_tools()).keys()
@@ -604,7 +604,7 @@ def make_delegation_tools(
         tables_info = {}
         for table_name in CHAT_TABLES:
             try:
-                resolved = binder.table(table_name, role_id=ROLE_SUBAGENT)
+                resolved = binder.table(table_name, role_id=ROLE_CHAT)
                 tables_info[table_name] = {
                     "available": True,
                     "primary": resolved.primary.display,

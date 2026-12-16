@@ -18,7 +18,6 @@ from aaa.model.governance import (
     ROLE_KNOWLEDGE_EMBED,
     ROLE_MEMORY,
     ROLE_MEMORY_EMBED,
-    ROLE_SUBAGENT,
     ROLE_TINY,
     ModelTargetUnavailableError,
     RoleBinding,
@@ -199,13 +198,10 @@ class GovernanceResolutionTest(unittest.TestCase):
             )
         )
 
-        # Agent 角色（main / subagent）吃完整有序 fallback
+        # Agent 对话模型吃完整有序 fallback
         main_target = resolve_role(ROLE_CHAT, gov, self.catalog, self.secret_default)
         self.assertEqual(main_target.primary, TableEntry("alpha", "chat-a", "medium"))
         self.assertEqual(main_target.fallbacks, (TableEntry("beta", "chat-b", "high"),))
-
-        sub_target = resolve_role(ROLE_SUBAGENT, gov, self.catalog, self.secret_default)
-        self.assertEqual(sub_target.fallbacks, (TableEntry("beta", "chat-b", "high"),))
 
         # AI 服务角色（memory / tiny）恒无 fallback
         mem_target = resolve_role(ROLE_MEMORY, gov, self.catalog, self.secret_default)
@@ -257,7 +253,6 @@ class GovernanceResolutionTest(unittest.TestCase):
             )
             .with_table(CHAT_TABLE_FAST, [TableEntry("beta", "chat-b")])
             .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
-            .with_role(ROLE_SUBAGENT, RoleBinding.for_table(CHAT_TABLE_DEEP))
         )
 
         deep_target = resolve_role(ROLE_CHAT, gov, self.catalog, self.secret_default)
@@ -277,9 +272,8 @@ class GovernanceResolutionTest(unittest.TestCase):
         self.assertIsNone(attr["model_channels"]["shared-id"])
 
         reverted, affected = gov.with_table(CHAT_TABLE_DEEP, ()).revert_deep_bindings()
-        self.assertEqual(affected, (ROLE_CHAT, ROLE_SUBAGENT))
+        self.assertEqual(affected, (ROLE_CHAT,))
         self.assertEqual(reverted.role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
-        self.assertEqual(reverted.role(ROLE_SUBAGENT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
 
 
 class GovernanceSettingsPersistenceTest(unittest.TestCase):
@@ -296,7 +290,6 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
             )
             .with_table(EMBED_TABLE_DEFAULT, [TableEntry("alpha", "embed-a")])
             .with_role(ROLE_CHAT, RoleBinding.for_entry(TableEntry("beta", "chat-b", "medium")))
-            .with_role(ROLE_SUBAGENT, RoleBinding.for_table(CHAT_TABLE_DEEP))
         )
         base = config_settings.Settings()
         cloned = base.with_governance(gov)
@@ -335,6 +328,10 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
         self.assertEqual(gov.role(ROLE_MEMORY), RoleBinding.for_table(CHAT_TABLE_FAST))
         self.assertEqual(gov.role(ROLE_TINY), RoleBinding.for_table(CHAT_TABLE_FAST))
         self.assertGreaterEqual(len(warnings), 6)
+
+        gov, warnings = parse_governance({}, {"subagent": "fast"})
+        self.assertTrue(any("subagent" in warning and "已移除" in warning for warning in warnings))
+        self.assertEqual(gov.role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
 
 
 class P2ChatWiringAndLedgerAttributionTest(unittest.TestCase):
@@ -903,7 +900,7 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
         config_settings.save(settings)
         return state_mod.AppState.start(cfg, settings), cfg_file, sec_file
 
-    def test_model_types_lists_seven_bindings_and_edits_judge(self) -> None:
+    def test_model_types_lists_six_bindings_and_edits_judge(self) -> None:
         from contextlib import redirect_stdout
         from io import StringIO
 
@@ -913,8 +910,9 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             state, _, _ = self._make_state(Path(tmp))
             with redirect_stdout(out := StringIO()):
                 self.assertTrue(handle_command(state, "/model types show"))
-            for name in ("chat", "judge", "subagent", "memory", "tiny", "knowledge_embed", "memory_embed"):
+            for name in ("chat", "judge", "memory", "tiny", "knowledge_embed", "memory_embed"):
                 self.assertRegex(out.getvalue(), rf"(?m)^\s+{name}\s+")
+            self.assertNotRegex(out.getvalue(), r"(?m)^\s+subagent\s+")
             with patch("aaa.cli.commands.model._menu", return_value=("table", "default")):
                 handle_command(state, "/model types judge")
             self.assertEqual(config_settings.load_settings().governance().role("judge"),
@@ -1071,8 +1069,8 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
         self.assertEqual(res2.ref, ModelRef("ollama", "qwen3:32b"))
         self.assertEqual(thinking2, "high")
 
-    def test_subagent_rebind_and_deep_clear_take_effect_without_rebuilding_main_agent(self) -> None:
-        """只改 subagent 绑定或清空仅供委派用的 deep 表时，无需重建主 Agent，下一次委派立即读到新配置。"""
+    def test_clear_deep_table_takes_effect_for_delegations_without_rebuilding_main_agent(self) -> None:
+        """清空委派可选的 deep 表时，不重建仍绑定 default 的主 Agent，但委派立即读到新配置。"""
         import json
 
         from agno.run.base import RunContext
@@ -1083,7 +1081,6 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
                 .with_table(CHAT_TABLE_DEFAULT, [TableEntry("alpha", "chat-a")])
                 .with_table(CHAT_TABLE_DEEP, [TableEntry("beta", "chat-b", "high")])
                 .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEFAULT))
-                .with_role(ROLE_SUBAGENT, RoleBinding.for_table(CHAT_TABLE_DEEP))
             )
             state, _, _ = self._make_state(Path(tmp), gov=gov)
             original_runnable = state.runnable
@@ -1097,16 +1094,9 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             self.assertTrue(before_info["tables"]["deep"]["available"])
             self.assertEqual(before_info["tables"]["deep"]["primary"], "beta/chat-b")
 
-            # 只改 subagent 角色为直绑 beta/chat-b（不改 main）-> 不重建主 Agent，但委派立即感知
-            res1 = state.apply_governance(
-                state.settings.governance().with_role(ROLE_SUBAGENT, RoleBinding.for_entry(TableEntry("beta", "chat-b")))
-            )
-            self.assertFalse(res1["rebuilt"])
-            self.assertIs(state.runnable, original_runnable)
-
-            # 清空仅供委派使用的 deep 表 -> 不重建主 Agent，但 list_delegations 与 register_delegation 立即识别 deep 不可用
-            res2 = state.apply_governance(state.settings.governance().with_table(CHAT_TABLE_DEEP, ()))
-            self.assertFalse(res2["rebuilt"])
+            # 清空委派可选的 deep 表 -> 主 Agent 仍走 default，不重建；委派立即识别 deep 不可用
+            res = state.apply_governance(state.settings.governance().with_table(CHAT_TABLE_DEEP, ()))
+            self.assertFalse(res["rebuilt"])
             self.assertIs(state.runnable, original_runnable)
 
             after_info = json.loads(list_fn(ctx))

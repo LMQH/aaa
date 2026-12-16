@@ -74,7 +74,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/help` | 打印命令表 |
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`llm`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
-| `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管七类模型类型绑定（含 `judge`）；`/model info` / `refresh` 查刷能力字典 |
+| `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管六类模型类型绑定（含 `judge`）；`/model info` / `refresh` 查刷能力字典 |
 | `/agents` | Agent 管理面板：两个页签分别管理 Agent 实例与共享角色库。Agent 实例可查看、新建、修改显示名与身份角色、设为 Main Agent、删除（当前 Main Agent 不可直接删除）；角色库可查看、新建、编辑角色指令/模型/工具/技能、复制、删除，角色可作 Agent 身份角色或委派为子代理。初始 Main Agent 为 `Amaterasu[amaterasu]`，启动时用 `aaa --agent <标识>` 选择其他 Agent |
 | `/permissions` | 统一权限与沙箱面板：顶部展示 OS 沙箱实况，提供 3 档快捷预设与「沙箱写边界 / 审批偏好」独立微调，切换即持久化为启动默认（切入 `danger-full-access` 需二次确认）；支持 `/permissions <写边界|审批偏好>` 直达 |
 | `/default` | 切回默认工作模式 |
@@ -83,7 +83,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/work` | 审阅自定义模式契约、管理当前会话任务；`/work [模式名] status\|pause\|resume\|stop\|clear` |
 | `/<自定义模式>` | 切换模式或带正文发起任务，见「工作模式」节 |
 | `/compact` | 立即压缩当前 Agent 会话 |
-| `/usage` | 用量与花费面板：今天 / 近3天 / 近一周 / 近30天 / 累计，`←→` 切换；`/usage <粒度>` 直达 |
+| `/usage` | 用量与花费面板：模型类型页签（全部 / 对话 / 记忆 / 基础功能 / 目标判定 / 知识向量 / 记忆向量）用 `Tab`/`Shift+Tab` 切换，周期页签（今天 / 近3天 / 近一周 / 近30天 / 累计）用 `←→` 切换；`/usage <粒度>` 直达 |
 | `/insight` | 上下文分段占用（只读估算；运行中可查看） |
 | `/memory` | 查看当前记忆引擎并切换（空闲时弹菜单，重启生效） |
 | `/memory engine [引擎]` | 直达切换：关闭、内置或一个外置引擎，重启生效 |
@@ -184,7 +184,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## `/model`：四层模型切换与治理
 
-统一收口主对话切换、第 2 层清单表（`fast`/`default`/`deep`/`embedding`）、第 3 层模型类型绑定（`chat`/`judge`/`subagent`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。
+统一收口主对话切换、第 2 层清单表（`fast`/`default`/`deep`/`embedding`）、第 3 层模型类型绑定（`chat`/`judge`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）与能力字典；均不进 `/config` 二次管理。`subagent` 已不再是模型类型，委派默认解析 `chat`，可用 Agent 角色或委派定义模型覆盖。
 
 | 输入 | 行为 |
 |---|---|
@@ -193,7 +193,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/model gw/gpt-4o [high]` | 精确直绑主对话至具体 LLM 模型与可选思考档（跨会话持久生效） |
 | `/model next`、`/model prev` | 在可切换 LLM 范围内循环；不足两个时提示 |
 | `/model list [show]` | 查看或交互管理第 2 层清单表（`llm` 三表有序跨渠道候选；`embedding` 单表不跨模型 fallback、重启生效） |
-| `/model types [show]` | 查看或交互管理 7 类模型绑定；`/model types judge` 直接配置工作模式判定模型 |
+| `/model types [show]` | 查看或交互管理 6 类模型绑定；`/model types judge` 直接配置工作模式判定模型 |
 | `/model info` / `/model refresh` | 查看当前模型能力来源 / 从 models.dev 刷新能力字典并重建执行体 |
 
 交互切换先试构再落盘并跨会话持久保持（`--model` 仅影响本次进程不写盘）；会话不变，历史继续可用。`enabled_models` 目前只能手改 `secret.yaml`，空值表示全部 LLM 模型可切换。
@@ -230,12 +230,13 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ## `/usage`：用量与花费
 
-`/usage` 默认打开今天，`/usage day|3d|week|month|all` 直达对应页。顶部 `←→` 循环切换，`↑↓` 或翻页键滚动，`Esc` 关闭。打开时同步一次，首次切入某页才计算，重新打开可刷新。
+`/usage` 默认打开“全部”模型类型的今天页，`/usage day|3d|week|month|all` 直达对应周期页。第一排模型类型页签（全部 / 对话 / 记忆 / 基础功能 / 目标判定 / 知识向量 / 记忆向量）用 `Tab` / `Shift+Tab` 切换，第二排周期页签用 `←→` 切换；`↑↓` 或翻页键滚动，`Esc` 关闭。打开时同步一次，首次切入某页才计算，重新打开可刷新。
 
 - **摘要**：总用量为输入加输出，不重复累加缓存读。`≡` 表示缓存命中率，按缓存读占缓存读与未命中输入之和计算；缺少可靠数据时显示 `—`。费用以美元计，`*` 表示有记录未定价，金额只含已定价部分。
-- **时序**：按本地自然日统计，今天每 4 小时、近 3 天每 12 小时、近一周和近 30 天每天一柱。柱顶标总量，宽度不足时只标峰值；尚未开始的时段不标零。
 - **模型明细**：按渠道与模型组合的总用量降序排列，行首色块对应柱段，同一面板内跨页保持颜色。超出色板的模型合并着色，仍逐项显示明细。窄屏优先保留模型、合计和费用。
-- **累计**：显示使用跨度、活跃天数、会话、用量记录、渠道与模型、缓存、均值和单日峰值。委派归入主会话。一条记录是一轮中一个模型角色的汇总，不代表一次模型请求。最常使用模型按记录数选取，日均只计算有记录的日期。
+- **时序**：按本地自然日统计，今天每 4 小时、近 3 天每 12 小时、近一周和近 30 天每天一柱。柱顶标总量，宽度不足时只标峰值；尚未开始的时段不标零。
+- **累计**：显示使用跨度、活跃天数、会话、用量记录、渠道与模型、缓存、均值和单日峰值。委派归入主会话的“对话”类型；一条记录是一轮中一个模型角色的汇总，不代表一次模型请求。最常使用模型按记录数选取，日均只计算有记录的日期。
+- **模型类型分账**：Agno 运行内的主对话、压缩/摘要与委派 run 计入“对话”，`memory_model` 计入“记忆”；宿主层裸调用按角色计入“基础功能”（标题、回顾、预测）或“目标判定”（目标与阻塞判定）。两类向量页签暂未采集用量，显示空状态。辅助调用的真实 token 费用在会话累计、状态条与 `/fork` 继承基线中一并计入。
 
 ## `/insight`：上下文洞察
 

@@ -18,6 +18,17 @@ PERIOD_LABELS = {"day": "今天", "3d": "近3天", "week": "近一周", "month":
 PAGE_ORDER = tuple(PERIOD_LABELS)
 MUTED = "class:picker.description"
 OTHER = MUTED
+TYPE_LABELS = {
+    "all": ("全部", "总"),
+    "chat": ("对话", "聊"),
+    "memory": ("记忆", "忆"),
+    "tiny": ("基础功能", "基"),
+    "judge": ("目标判定", "判"),
+    "knowledge_embed": ("知识向量", "知"),
+    "memory_embed": ("记忆向量", "记"),
+}
+TYPE_ORDER = ("all", *report.MODEL_TYPES)
+EMBED_TYPES = ("knowledge_embed", "memory_embed")
 
 
 def _usage_command(state: AppState, argument: str) -> None:
@@ -31,15 +42,18 @@ def _usage_command(state: AppState, argument: str) -> None:
     except Exception as exc:
         warning = f"{GLYPH['fail']} 用量同步失败，仅显示已有记录：{exc}"
 
-    pages = _pages(period, datetime.now(), warning)
+    now = datetime.now()
+    groups = [_page_group(period, now, warning, model_type) for model_type in TYPE_ORDER]
+    pages = groups[0]
     if getattr(state, "report_lines", None) is not None:
         state.report_pages = pages
+        state.report_groups = groups
     size = shutil.get_terminal_size()
     for row in pages[0](max(20, size.columns - 4), size.lines - 2):
         emit(state, row)
 
 
-def _pages(period: str, now: datetime, warning: str = ""):
+def _page_group(period: str, now: datetime, warning: str, model_type: str):
     colors = {}
     data = {}
     encoding = getattr(sys.stdout, "encoding", None) or sys.getdefaultencoding()
@@ -54,16 +68,53 @@ def _pages(period: str, now: datetime, warning: str = ""):
     def render(name, width, height):
         if name not in data:
             try:
-                data[name] = report.summary_all(now=now) if name == "all" else report.series(name, now=now)
+                if model_type == "all":
+                    data[name] = report.summary_all(now=now) if name == "all" else report.series(name, now=now)
+                else:
+                    data[name] = (
+                        report.summary_all(now=now, model_type=model_type)
+                        if name == "all"
+                        else report.series(name, now=now, model_type=model_type)
+                    )
             except sqlite3.Error as exc:
-                return [_tabs(name, width), [("class:transcript.error", f"读取用量失败：{exc}")]]
-        lines = _page(name, data[name], colors, width, height, now, fractional)
+                return [_type_tabs(model_type, width), _tabs(name, width),
+                        [("class:transcript.error", f"读取用量失败：{exc}")]]
+        lines = _page(name, data[name], colors, width, height, now, fractional, model_type=model_type)
         if warning:
-            lines.insert(2, [("class:transcript.error", warning)])
+            lines.insert(3, [("class:transcript.error", warning)])
         return lines
 
     first = PAGE_ORDER.index(period)
     return [partial(render, name) for name in PAGE_ORDER[first:] + PAGE_ORDER[:first]]
+
+
+def _pages(period: str, now: datetime, warning: str = "", *, model_type: str = "all"):
+    return _page_group(period, now, warning, model_type)
+
+
+def _type_tabs(selected: str, width: int):
+    """模型类型页签：宽屏显示全名，中等宽度缩写，极窄时只保留当前页签与序号。"""
+    selected_index = TYPE_ORDER.index(selected) if selected in TYPE_ORDER else 0
+
+    for index in (0, 1):
+        cells = []
+        for key in TYPE_ORDER:
+            chosen = key == selected
+            style = "class:picker.selected" if chosen else MUTED
+            cells.append((style, ("◆ " if chosen else "  ") + TYPE_LABELS[key][index]))
+        total = sum(display_width(text) for _, text in cells) + len(cells) - 1
+        if total <= width:
+            row = []
+            for pos, (style, text) in enumerate(cells):
+                if pos:
+                    row.append((MUTED, " "))
+                row.append((style, text))
+            remaining = width - total
+            if remaining >= 6:
+                row.append((MUTED, "  Tab"))
+            return row
+    fallback = f"◆ {TYPE_LABELS[selected][0]} {selected_index + 1}/{len(TYPE_ORDER)}"
+    return [("class:picker.selected", ellipsize(fallback, width))]
 
 
 def _heading(title, english):
@@ -215,12 +266,12 @@ def _all_lines(data, width):
     return lines
 
 
-def _page(period, data, colors, width, height, now, fractional=True):
+def _page(period, data, colors, width, height, now, fractional=True, model_type="all"):
     for row in data.rows:
         key = row.channel, row.model
         if key not in colors:
             colors[key] = f"class:usage_chart_{len(colors) + 1}" if len(colors) < 8 else OTHER
-    lines = [_heading("用量统计", "Usage"), _tabs(period, width)]
+    lines = [_heading("用量统计", "Usage"), _type_tabs(model_type, width), _tabs(period, width)]
     if period == "all" and data.first_used:
         span = f"{data.first_used:%Y-%m-%d} — {now:%Y-%m-%d}"
         days = (now.date() - data.first_used.date()).days + 1
@@ -235,7 +286,8 @@ def _page(period, data, colors, width, height, now, fractional=True):
             lines.extend([[(MUTED, span)], [(MUTED, detail)]])
     lines.extend([[], *_metrics(data, width), []])
     if not data.rows:
-        lines.append([(MUTED, " " * max(0, (width - 18) // 2) + "该时段暂无用量记录")])
+        note = "该类型尚未采集用量记录" if model_type in EMBED_TYPES else "该时段暂无用量记录"
+        lines.append([(MUTED, " " * max(0, (width - display_width(note)) // 2) + note)])
         return lines
     if period == "all":
         lines.extend(_all_lines(data, width))

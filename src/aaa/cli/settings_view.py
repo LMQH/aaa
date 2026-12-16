@@ -46,7 +46,7 @@ TABS: Tuple[Tuple[str, str, str], ...] = (
 TAB_LABEL = {name: label for name, label, _icon in TABS}
 TAB_ICON = {name: icon for name, _label, icon in TABS}
 GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
-    "ui": ("ui",),
+    "ui": ("ui", "aux", "recap", "prediction"),
     "model": ("model", "context", "images"),
     "memory": ("memory", "knowledge"),
     "tools": ("tools", "delegation"),

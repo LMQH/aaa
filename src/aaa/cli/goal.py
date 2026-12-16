@@ -19,6 +19,7 @@ from agno.models.message import Message
 from ..boundary.policy import PASSIVE_BUILTIN_TOOLS, READ_TOOLS, SHELL_TOOLS
 from ..config.paths import DB_FILE
 from ..model.provider import build_model
+from ..runtime.auxiliary import current_cwd, record_response_usage
 from ..runtime.prompt import goal_guidance
 from ..sessions import goals as goal_store
 from ..sessions.goals import (
@@ -526,6 +527,11 @@ def judge_blocker_clearance(
             )),
         ]
         response = client.response(messages)
+        record_response_usage(
+            response, channel=channel, model=model, model_type="judge",
+            purpose="blocker_judge", session_id=getattr(state, "session_id", None),
+            cwd=current_cwd(), db_file=DB_FILE,
+        )
         parsed = _parse_clearance(getattr(response, "content", response))
         return parsed[0] if parsed is not None else None
     except Exception as exc:
@@ -550,6 +556,11 @@ def judge_goal(state, goal: Goal, transcript: str) -> JudgeResult:
     for attempt in range(retries + 1):
         try:
             response = client.response(messages)
+            record_response_usage(
+                response, channel=channel, model=model, model_type="judge",
+                purpose="goal_judge", session_id=getattr(state, "session_id", None),
+                cwd=current_cwd(), db_file=DB_FILE,
+            )
             parsed = parse_verdict(getattr(response, "content", response))
             if parsed is not None:
                 return parsed

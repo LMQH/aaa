@@ -13,24 +13,33 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from .ui import FullScreenApplication, report_lines, style_for
 
 
-def show(title: str, lines, theme: str = "default", pages=None) -> None:
+def show(title: str, lines, theme: str = "default", pages=None, *, groups=None) -> None:
     """全屏显示一段只读文本；`Esc` 或 `Ctrl-C` 关闭。
 
-    多页按当前可用宽高生成内容，第一项为命令指定的起始页。
+    多页按当前可用宽高生成内容，第一项为命令指定的起始页。`groups` 提供两级页签：
+    `←/→` 在组内翻页，`Tab/Shift+Tab` 切换组。
     """
+    if groups:
+        pages = groups[0]
     if not pages and not lines:
         return
     page_index = [0]
+    group_index = [0]
     scroll = [0]
 
+    def page_list():
+        return groups[group_index[0]] if groups else pages
+
     def body_rows() -> int:
-        return max(1, get_app().output.get_size().rows - (2 if pages else 4))
+        count = len(page_list()) if page_list() else 0
+        return max(1, get_app().output.get_size().rows - (2 if count else 4))
 
     def content():
-        if not pages:
+        current = page_list()
+        if not current:
             return lines
         width = max(24, get_app().output.get_size().columns) - 4
-        return pages[page_index[0]](width, body_rows())
+        return current[page_index[0]](width, body_rows())
 
     def move(delta: int) -> None:
         limit = max(0, len(content()) - body_rows())
@@ -38,7 +47,17 @@ def show(title: str, lines, theme: str = "default", pages=None) -> None:
         get_app().invalidate()
 
     def switch(delta: int) -> None:
-        page_index[0] = (page_index[0] + delta) % len(pages)
+        current = page_list()
+        if not current:
+            return
+        page_index[0] = (page_index[0] + delta) % len(current)
+        scroll[0] = 0
+        get_app().invalidate()
+
+    def switch_group(delta: int) -> None:
+        if not groups:
+            return
+        group_index[0] = (group_index[0] + delta) % len(groups)
         scroll[0] = 0
         get_app().invalidate()
 
@@ -74,11 +93,21 @@ def show(title: str, lines, theme: str = "default", pages=None) -> None:
         def _(event) -> None:
             switch(1)
 
+    if groups:
+        @kb.add("tab", eager=True)
+        def _(event) -> None:
+            switch_group(1)
+
+        @kb.add("s-tab", eager=True)
+        def _(event) -> None:
+            switch_group(-1)
+
     def text() -> FormattedText:
         size = get_app().output.get_size()
         body = content()
         scroll[0] = min(scroll[0], max(0, len(body) - body_rows()))
-        rows = report_lines(title, body, scroll[0], size.columns, size.rows, footer_hint=not pages)
+        rows = report_lines(title, body, scroll[0], size.columns, size.rows,
+                            footer_hint=not page_list())
         fragments = []
         for index, row in enumerate(rows):
             fragments.extend(row)

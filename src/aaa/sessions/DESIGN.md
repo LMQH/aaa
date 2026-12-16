@@ -25,8 +25,9 @@
 - `latest_session_for_cwd(runnable, cwd, settings)`：仅续接 Agent。索引命中 Agent 则使用它；否则回落到 `metadata.cwd` 匹配的 Agent 记录。索引实现见 `sessions/index.py`。
 - `find_session(runnable, prefix, settings)`：完整 id 优先，其次前缀；多个前缀命中取最近的一个。
 - `session_label(session)`：标题 · id · 更新时间。
-- `generate_title(channel, model, text, max_length)`：经 `model.build_title_model` 构造不带重试的模型，一次非流式 `response`；输出清洗为 ASCII 起始、按配置截断。
-- `ensure_session_name(..., settings)`：首次发言后命名，所有失败静默返回。
+- `generate_title(channel, model, text, max_length, *, session_id=None, cwd=None)`：经宿主层裸请求辅助走 `build_title_model` 一次非流式 `response`，并把响应真实用量记入 `aaa_aux_usage`；输出清洗为 ASCII 起始、按配置截断。
+- `ensure_session_name(..., settings, *, cwd=None)`：首次发言后命名，所有失败静默返回。
+- `aux_usage`（`aaa_aux_usage` 表，与 sessions.db 同库）：记录宿主层裸模型调用（标题、回顾、预测、判定）的用途、模型类型、会话、渠道、模型与真实 token；由 `usage/ledger.py` 同步进 `usage.db`。
 - `fork.user_turns(runnable, session_id)`：已完成且带用户输入的轮次，按轮次顺序。
 - `fork.fork_before(runnable, session_id, run_id, user_id)`：返回新会话 id，新会话只保留 `run_id` 之前的轮次。
 - `goals.load(session_id, db_file)` / `save(session_id, goal, db_file)` / `delete` / `pause` / `copy`：目标契约持久化；`Goal.injection()` 只在进行中或暂停时返回 `<condition>` 段。

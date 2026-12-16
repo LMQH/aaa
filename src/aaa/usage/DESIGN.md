@@ -2,16 +2,20 @@
 
 ## 边界与目标
 
-把 Agno 已写好的 run metrics 换算成「渠道 × 模型」的 token 与美元，并用独立账本
-冻结历史花费。只读 `sessions.db` 与调用方显式传入的委派子任务库 `delegation-runs.db`，
-只写自己的 `usage.db`；不进入运行路径（`docs/architecture.md` 铁律 2）：不做预算拦截、
-不做在线估算。
+把 Agno 已写好的 run metrics 与宿主层辅助调用的真实用量换算成「模型类型 × 渠道 × 模型」的
+token 与美元，并用独立账本冻结历史花费。只读 `sessions.db`（`agno_runs` 与 AAA 自有
+`aaa_aux_usage`）与调用方显式传入的委派子任务库 `delegation-runs.db`，只写自己的 `usage.db`；
+不进入运行路径（`docs/architecture.md` 铁律 2）：不做预算拦截、不做在线估算。
 
 ## 拥有者与不变量
 
-- **tokens 不重记**。来源只有 `agno_runs.run_data['metrics']`：顶层是 run 汇总，
+- **tokens 不重记**。主 run 账本来源是 `agno_runs.run_data['metrics']`：顶层是 run 汇总，
   `details` 按 Agno 的 `ModelType`（`model` / `compaction_model` /
   `session_summary_model` / `memory_model` …）分组。没有 per-request 数据，也不去造。
+- **辅助调用独立记账**。标题、空闲回顾、输入预测与判定走宿主层裸模型请求，不产生 Agno run；
+  调用成功后把响应 `response_usage` 里的真实 token 写入 `sessions.db` 的 `aaa_aux_usage`，
+  由同步导入 `usage.db` 的独立表 `aux_usage_events`（主键 `request_id`），不混入
+  `usage_events` 的 run 同步。响应未上报用量或调用失败时不入账。
 - **单价归价目表，金额归账本**。价目表在 `secret.yaml` 的
   `providers.<id>.models[].cost`（美元 / 百万 token），是
   `(渠道, 模型)` 的属性；`usage` 通过注入的取价函数读取，不认识 `Catalog`。
@@ -49,6 +53,11 @@ Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型�
 `parent_session_id`（子任务 run 指向派出它的主会话，其余为空；旧账本在同步时自动补列）、
 `billable_input_tokens`（计费输入，即扣掉已含缓存读之后的输入；升级前入账的行为空）。
 
+`aux_usage_events`（主键 `request_id`）：从 `aaa_aux_usage` 同步的辅助调用用量，
+含 `occurred_at`、`session_id`、`cwd`、`model_type`（`tiny`/`judge` 等）、`purpose`（`title`/
+`recap`/`prediction`/`goal_judge`/`blocker_judge`）、渠道、模型、四类 token + reasoning、
+`billable_input_tokens` 与冻结的 `cost_total`；同样支持未定价补算。
+
 `usage_bases`（主键 `session_id`）：会话分叉那一刻继承自父会话的四类 token 与金额，
 只在回填该分叉会话时加上，不进周期报表。
 
@@ -63,17 +72,17 @@ Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型�
   输入已含缓存读的协议先扣掉缓存读。
 - `cost.multiplier(cost, at) -> float`：低谷窗口内返回 `off_peak.multiplier`。
 - `ledger.sync(price, sessions_db, usage_db, delegation_db=None) -> SyncResult`：
-  增量入账 + 补算；只重读账本里没有或入库后又更新过的 run。`delegation_db` 是委派
-  子任务库，由调用方显式传入。
+  增量入账 + 补算；只重读账本里没有或入库后又更新过的 run，并把 `sessions.db` 中新增的
+  `aaa_aux_usage` 记录导入辅助账本。`delegation_db` 是委派子任务库，由调用方显式传入。
 - `ledger.session_totals(session_id, usage_db) -> SessionTotals`：该会话及其派出子任务
-  的用量与金额合计，加上分叉时继承的累计；账本或记录不存在时全为零。
+  与辅助调用的用量和金额合计，加上分叉时继承的累计；账本或记录不存在时全为零。
 - `ledger.cost_events(events, price, at) -> float | None`：逐条
   `(渠道, 模型, 输入, 输出, 缓存读, 缓存写, 协议)` 计价求和，供状态条即时计入子任务花费；
   全部未定价返回 `None`。
 - `ledger.record_base(session_id, usage, cost, usage_db)`：记下分叉会话继承的累计，
   只供该会话回填，不进周期报表。
-- `report.report` 与 `report.series`：按本地自然日窗口读取明细，按 `输入 + 输出` 降序；时序桶和明细同源、同截止时刻。命中率分母为缓存读与计费输入之和；无命中信息或旧记录缺少计费输入时不估算。
-- `report.summary_all`：从账本读取累计明细、活跃日、日峰值和按主会话去重的会话数；使用记录数为 `(run_id, model_type)` 行数，不代表模型请求次数。
+- `report.report` 与 `report.series`：按本地自然日窗口读取明细，按 `输入 + 输出` 降序；时序桶和明细同源、同截止时刻。可选 `model_type` 过滤模型类型分组（`chat`/`memory`/`tiny`/`judge`/`knowledge_embed`/`memory_embed`），`None` 表示全部。命中率分母为缓存读与计费输入之和；无命中信息或旧记录缺少计费输入时不估算。
+- `report.summary_all`：从账本读取累计明细、活跃日、日峰值和按主会话去重的会话数；使用记录数为 run 行数与辅助记录数之和，不代表模型请求次数。同样接受 `model_type` 过滤。
 
 ## 已定口径
 
@@ -83,8 +92,9 @@ Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型�
 - **周期**：本地时区，今天、含今天的近 3 / 7 / 30 个自然日、累计，均截至打开时刻。
 - **峰谷价**：`cost.off_peak.{multiplier, windows}`，窗口写本地 `HH:MM`，允许跨午夜；
   窗口由用户按渠道声明，不内置任何厂商规则。
-- **角色**：不单独成行，合并进 `(渠道, 模型)`；`model_type` 留在账本里，将来要分
-  角色时不用重建表。
+- **模型类型分组**：`/usage` 按模型类型分页签——run 账本的 `memory_model` 归“记忆”，其余
+  运行内模型（主对话、压缩/摘要、委派）归“对话”；辅助账本按自身 `model_type` 归“基础功能”
+  （`tiny`）或“目标判定”（`judge`）。页签内部仍按 `(渠道, 模型)` 合并明细。
 
 ## 已知限制
 
@@ -95,3 +105,5 @@ Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型�
 - 2026-12-10 之前入账的行按旧算法计价：那时缓存读在输入单价之外又被收了一次。已有金额已冻结，
   不重算；这些行补价或因 run 更新被重读时也沿用旧算法（它们的计费输入一直留空，空就是旧算法的标记）。
 - 金额精度按 `REAL` 存，单条小到 1e-6 美元级；展示时按量级自适应小数位。
+- `knowledge_embed` 与 `memory_embed` 的调用当前不由任何账本来源上报，`/usage` 中这两个页签
+  暂为空状态；历史标题与判定调用当时未记录用量，无法补账，只从启用后开始记。

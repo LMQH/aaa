@@ -470,8 +470,10 @@ def build_model(
     return api_cls(**_resolve_kwargs(api_cls, kwargs))
 
 
-def build_title_model(channel: Channel, model: ChannelModel) -> Model:
-    """生成会话标题用的模型：不参与会话，不套重试策略。"""
+def build_title_model(channel: Channel, model: ChannelModel, *, timeout: Optional[float] = None) -> Model:
+    """宿主层裸调用的模型：不参与会话，不套重试策略；可显式指定单次超时。"""
     api_cls = API_CLASSES[channel.api_for(model)]()
     kwargs = dict(id=model.id, base_url=channel.base_url, api_key=channel.api_key)
+    if timeout is not None:
+        kwargs["timeout"] = timeout
     return api_cls(**_resolve_kwargs(api_cls, kwargs))

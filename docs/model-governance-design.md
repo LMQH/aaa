@@ -13,8 +13,8 @@
 | :--- | :--- | :--- |
 | 1 模型源 | 渠道连接、密钥、模型条目（含 `kind`：`llm`/`embedding`，嵌入模型附 `dimensions`）与能力/价目档案 | `~/.aaa/secret.yaml` · `/provide` |
 | 2 模型清单表 | 按种类分表：`llm` 三张（`fast` / `default` / `deep`）+ `embedding` 单张（`embedding`） | `~/.aaa/config.toml` `[model_tables.*]` · `/model list` |
-| 3 模型类型 | 7 类固定用途，显式标注服务类型（`Agent` / `AI 服务`）与种类；绑定清单表或具体模型 | `~/.aaa/config.toml` `[model_types]` · `/model types` |
-| 4 任务消费 | 主对话、判定、委派、记忆、标题、知识库与记忆向量化，由消费模块指定 | 零配置面 |
+| 3 模型类型 | 6 类固定用途，显式标注服务类型（`Agent` / `AI 服务`）与种类；绑定清单表或具体模型 | `~/.aaa/config.toml` `[model_types]` · `/model types` |
+| 4 任务消费 | 主对话（含委派执行，按角色或委派定义可覆盖模型）、判定、记忆、基础功能、知识库与记忆向量化，由消费模块指定 | 零配置面 |
 
 ## 二、清单表与种类不变量（第 2 层）
 
@@ -28,17 +28,18 @@
   - `embedding` 空/全失效 → 不造假默认，内置知识库降级关闭并提示。
 - **主备能力差与跨渠道同名审计**：主模型 `vision` 或 `context_window` 强于候选、或跨渠道存在同名 `model_id` 时输出可见告警，绝不阉割主模型能力。
 
-## 三、七类模型与消费边界（第 3 层）
+## 三、六类模型与消费边界（第 3 层）
 
 | 服务类型 | 种类 | 模型类型 | 默认绑定 | 生效方式 | 关键边界 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Agent | `llm` | `chat` | `default` 表 | `runtime` | `/model` 切换持久化更新 `chat`，跨会话生效且不改 `default` 表；`--model` 单次不写盘 |
-| Agent | `llm` | `subagent` | `default` 表 | `immediate` | 委派定义接受表名（优先引导以解耦持久化资产）或具体 `llm` 模型；每次调用实时读取已生效治理配置，无需重建主 Agent；子 `Agent` 继承表内 fallback |
+| Agent | `llm` | `chat` | `default` 表 | `runtime` | `/model` 切换持久化更新 `chat`，跨会话生效且不改 `default` 表；`--model` 单次不写盘；委派默认解析 `chat`，可由 Agent 角色或委派定义的 `model` 覆盖 |
 | AI 服务 | `llm` | `memory` | `fast` 表 | `runtime`（内置）/ `restart`（外置） | 仅取首位有效主模型，不自建重试循环 |
-| AI 服务 | `llm` | `tiny` | `fast` 表 | `immediate` | 会话标题生成，无重试，失败降级首句截断 |
+| AI 服务 | `llm` | `tiny` | `fast` 表 | `immediate` | 会话标题、空闲回顾与输入预测，无重试，失败静默降级 |
 | AI 服务 | `llm` | `judge` | `fast` 表 | `immediate` | 工作模式判定与阻塞解除判断，独立调用，不带工具 |
 | AI 服务 | `embedding` | `knowledge_embed` | `embedding` 表 | `restart` | 内置知识库索引按 `<provider>-<model>-<dimensions>-<身份哈希>` 无歧义隔离，仅支持 OpenAI 兼容端点 |
 | AI 服务 | `embedding` | `memory_embed` | `embedding` 表 | `restart` | 外置记忆语义向量化；`miniviking` 本地 GGUF 归插件自管，保持 `aaa` 本体轻量 |
+
+`subagent` 不再是模型类型：它是调用场景而不是模型能力，委派默认与主对话一样解析 `chat`；需要给委派换模型时用 Agent 角色或委派定义 `model` 指定表/具体模型。旧配置中的 `model_types.subagent` 读取时忽略并告警，不阻断启动。
 
 ## 四、外置记忆显式 Opt-In 交付
 

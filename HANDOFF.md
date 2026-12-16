@@ -71,3 +71,12 @@
 - 结果：两次退出码 0；对话返回 `正常`（tokens 6759，0.543s）；工具调用触发 `read_file` 并返回 `DEEPSEEK_TOOL_OK`（tokens 13625，0.817s）；输出已脱敏，无 Key 泄漏。
 - 证据位置：本轮隔离环境真实调用输出（临时目录已清理，未落盘）。
 - 未覆盖风险：未走 `/provide` 交互向导创建渠道，未测试 `deepseek-v4-pro` 模型与本渠道的模型探查/刷新路径。
+
+### 空闲回顾、输入预测与按模型类型分账（2026-12-17）
+
+- 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13），默认离线假模型；PTY 冒烟使用隔离临时 HOME 与假 `bare_response`。
+- 命令或人工步骤：`./tests/run.sh`；`uvx --offline ruff check <本次改动源码与测试>`；PTY 冒烟驱动真实 REPL：首轮后等待预测 ghost text，Tab 接受并 Enter 发送、右方向键接受并发送、空闲 2 秒后出现 `※ recap:` 弱化行且无 `?[` 转义残片；`/usage` 面板 Tab/Shift+Tab 切模型类型、`←→` 切周期。独立 `qa` 与 `code-review` 审查后修复其报出的阻断/高优问题并复核。
+- 预期依据：本轮设计决定：宿主层裸调用（标题、回顾、预测、goal/blocker judge）以 `sessions.db` 的 `aaa_aux_usage` 为源同步到 `usage.db` 的 `aux_usage_events`，计入会话累计与分叉基线；`/usage` 按全部/对话/记忆/基础功能/目标判定/知识向量/记忆向量分页签；`subagent` 不再是模型类型且委派默认解析 `chat`；空闲回顾仅在健康正常用户轮次后的真正空闲出口调度；输入预测单候选 ghost text、模型预测优先历史建议、Tab/行末右方向键填入不发送；配置键 `recap.*`、`prediction.*`、`aux.context_*` 带默认值与上下界。
+- 结果：最终全量离线回归 **1156 项 OK（skipped=1）**；ruff 全部通过；PTY 冒烟通过（预测 ghost text、Tab/右方向键接受、空闲回顾行、`/usage` 模型类型页签切换）。首轮独立 QA 报出 compaction/session_summary 渠道归因、预测覆盖历史建议、`turn_done` 早于 plan/队列/后台/goal 判定、`/agents` 残留 `subagent` 文案及其后代码审查报出的 HUD 刷新副作用、recap ANSI 输出、长 assistant 上下文裁剪、旧账本 `session_totals`、补算取价异常等问题均已修复并补回归测试；复核后无阻断缺陷。
+- 证据位置：`tests/test_aux_usage.py`、`tests/test_cli_controller.py`、`tests/test_model_governance.py`、`tests/test_instances_roles.py`、`src/aaa/runtime/auxiliary.py`、`src/aaa/sessions/aux_usage.py`、`src/aaa/usage/{ledger,report}.py`、`src/aaa/cli/{prediction,recap,app,controller,report}.py`、`src/aaa/cli/commands/usage.py`。
+- 未覆盖风险：真实网络渠道的预测/回顾请求未实测；`knowledge_embed` 与 `memory_embed` 仍未采集用量（页签显示空状态）；历史标题/判定调用无法补账；后台委派运行中仍允许正常用户轮次结束后的预测（回顾会对后台运行态跳过）；计划审查面板被不启动新轮的斜杠命令关闭时，本轮预测/回顾不补发；Windows 原生终端未实机验证。

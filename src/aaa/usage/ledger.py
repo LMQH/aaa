@@ -57,6 +57,26 @@ CREATE TABLE IF NOT EXISTS usage_bases (
     cache_write_tokens INTEGER NOT NULL,
     cost_total         REAL
 );
+CREATE TABLE IF NOT EXISTS aux_usage_events (
+    request_id         TEXT PRIMARY KEY,
+    occurred_at        INTEGER NOT NULL,
+    session_id         TEXT,
+    cwd                TEXT,
+    model_type         TEXT NOT NULL,
+    purpose            TEXT NOT NULL,
+    channel            TEXT,
+    model_id           TEXT NOT NULL,
+    input_tokens       INTEGER NOT NULL,
+    output_tokens      INTEGER NOT NULL,
+    cache_read_tokens  INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    reasoning_tokens   INTEGER NOT NULL,
+    billable_input_tokens INTEGER,
+    cost_total         REAL
+);
+CREATE INDEX IF NOT EXISTS idx_aux_created ON aux_usage_events(occurred_at);
+CREATE INDEX IF NOT EXISTS idx_aux_channel ON aux_usage_events(channel, model_id);
+CREATE INDEX IF NOT EXISTS idx_aux_session ON aux_usage_events(session_id);
 """
 
 INSERT = """
@@ -90,6 +110,23 @@ FROM usage_bases
 WHERE session_id = ?
 """
 
+AUX_SELECT = """
+SELECT request_id, occurred_at, session_id, cwd, model_type, purpose,
+       channel, model_id, provider, input_tokens, output_tokens,
+       cache_read_tokens, cache_write_tokens, reasoning_tokens
+FROM aaa_aux_usage
+ORDER BY occurred_at, request_id
+"""
+
+AUX_INSERT = """
+INSERT OR IGNORE INTO aux_usage_events (
+    request_id, occurred_at, session_id, cwd, model_type, purpose,
+    channel, model_id, input_tokens, output_tokens,
+    cache_read_tokens, cache_write_tokens, reasoning_tokens,
+    billable_input_tokens, cost_total
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
 INSERT_BASE = """
 INSERT OR REPLACE INTO usage_bases (
     session_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_total
@@ -99,11 +136,13 @@ INSERT OR REPLACE INTO usage_bases (
 
 @dataclass(frozen=True)
 class SyncResult:
-    """一次同步的结果：新增/更新几个 run，补算了几行未定价记录。"""
+    """一次同步的结果：新增/更新几个 run 与辅助记录，补算了几行未定价记录。"""
 
     added: int = 0
     updated: int = 0
     backfilled: int = 0
+    aux_added: int = 0
+    aux_backfilled: int = 0
 
     @property
     def touched(self) -> int:
@@ -133,20 +172,53 @@ def record_base(session_id: str, usage: Tuple[int, int, int, int], cost: Optiona
 
 
 def session_totals(session_id: str, usage_db: Path = USAGE_FILE) -> SessionTotals:
-    """账本里该会话及其子任务的用量合计，加上分叉时继承的累计；账本或记录不存在时全是零。"""
+    """账本里该会话及其子任务和辅助调用的用量合计，加上分叉时继承的累计；账本或记录不存在时全是零。"""
     if not Path(usage_db).exists():
         return SessionTotals()
     connection = sqlite3.connect(str(usage_db), timeout=10)
     try:
-        own = connection.execute(SESSION_TOTALS, (session_id, session_id)).fetchone()
-        base = connection.execute(SELECT_BASE, (session_id,)).fetchone()
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        columns = (
+            {row[1] for row in connection.execute("PRAGMA table_info(usage_events)")}
+            if "usage_events" in tables else set()
+        )
+        if columns:
+            if "parent_session_id" in columns:
+                own = connection.execute(SESSION_TOTALS, (session_id, session_id)).fetchone()
+            else:
+                own = connection.execute(
+                    "SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),"
+                    " SUM(cache_write_tokens), SUM(cost_total) FROM usage_events"
+                    " WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+        else:
+            own = (0, 0, 0, 0, None)
+        base = (
+            connection.execute(SELECT_BASE, (session_id,)).fetchone()
+            if "usage_bases" in tables else None
+        )
+        aux = (0, 0, 0, 0, None)
+        if "aux_usage_events" in tables:
+            aux = connection.execute(
+                "SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),"
+                " SUM(cache_write_tokens), SUM(cost_total)"
+                " FROM aux_usage_events WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
     except sqlite3.OperationalError:  # 表还没建出来
         return SessionTotals()
     finally:
         connection.close()
+    own = own or (0, 0, 0, 0, None)
+    aux = aux or (0, 0, 0, 0, None)
     inherited = base or (0, 0, 0, 0, None)
-    tokens = tuple(int(own[index] or 0) + inherited[index] for index in range(4))
-    costs = [value for value in (own[4], inherited[4]) if value is not None]
+    tokens = tuple(int(own[index] or 0) + int(aux[index] or 0) + inherited[index] for index in range(4))
+    costs = [value for value in (own[4], aux[4], inherited[4]) if value is not None]
     return SessionTotals(usage=tokens, cost=sum(costs) if costs else None)
 
 
@@ -226,11 +298,53 @@ def sync(
                 added += 1
         ledger.commit()
 
+        aux_added = _sync_aux(ledger, price, Path(sessions_db))
         backfilled = _backfill(ledger, price)
+        aux_backfilled = _backfill_aux(ledger, price)
         ledger.commit()
-        return SyncResult(added=added, updated=updated, backfilled=backfilled)
+        return SyncResult(
+            added=added, updated=updated, backfilled=backfilled,
+            aux_added=aux_added, aux_backfilled=aux_backfilled,
+        )
     finally:
         ledger.close()
+
+
+def _sync_aux(ledger: sqlite3.Connection, price: Optional[PriceSource], sessions_db: Path) -> int:
+    """把宿主层裸调用原始记录同步进辅助账本；主 run 账本表完全不动。"""
+    if not sessions_db.exists():
+        return 0
+    source = _open_readonly(sessions_db)
+    try:
+        try:
+            rows = source.execute(AUX_SELECT).fetchall()
+        except sqlite3.OperationalError:  # 还没记录过辅助调用
+            return 0
+    finally:
+        source.close()
+    known = {row[0] for row in ledger.execute("SELECT request_id FROM aux_usage_events")}
+    added = 0
+    for (request_id, occurred_at, session_id, cwd, model_type, purpose,
+         channel, model_id, provider, input_tokens, output_tokens,
+         cache_read, cache_write, reasoning) in rows:
+        if request_id in known:
+            continue
+        billable = billable_input(int(input_tokens or 0), int(cache_read or 0), provider)
+        cost = _cost(
+            price, channel, model_id, int(occurred_at),
+            billable, int(output_tokens or 0), int(cache_read or 0), int(cache_write or 0),
+        )
+        ledger.execute(
+            AUX_INSERT,
+            (
+                request_id, int(occurred_at), session_id, cwd, model_type, purpose,
+                channel, model_id, int(input_tokens or 0), int(output_tokens or 0),
+                int(cache_read or 0), int(cache_write or 0), int(reasoning or 0),
+                billable, cost,
+            ),
+        )
+        added += 1
+    return added
 
 
 def _open_readonly(path: Path) -> sqlite3.Connection:
@@ -311,6 +425,13 @@ def _resolve_event_channel(
     base_type = model_type.split(":", 1)[0]
 
     if base_type != "model":
+        if base_type in ("compaction_model", "session_summary_model"):
+            # 这两个内部角色复用主 Agent 的模型与 fallback 表，按 model_channels 归因。
+            if isinstance(model_channels, dict):
+                val = model_channels.get(model_id)
+                return val if isinstance(val, str) and val else None
+            fallback = metadata.get("channel")
+            return fallback if isinstance(fallback, str) and fallback else None
         if isinstance(role_channels, dict) and base_type in role_channels:
             val = role_channels[base_type]
             return val if isinstance(val, str) and val else None
@@ -406,7 +527,11 @@ def _backfill(ledger: sqlite3.Connection, price: Optional[PriceSource]) -> int:
     ).fetchall()
     filled = 0
     for run_id, model_type, channel, model_id, created_at, inp, out, read, write in rows:
-        cost = price(channel, model_id)
+        try:
+            cost = price(channel, model_id)
+        except Exception:
+            logger.exception("取价失败：%s/%s", channel, model_id)
+            continue
         if cost is None:
             continue
         value = cost_of(cost, inp, out, read, write, datetime.fromtimestamp(created_at))
@@ -415,6 +540,35 @@ def _backfill(ledger: sqlite3.Connection, price: Optional[PriceSource]) -> int:
         ledger.execute(
             "UPDATE usage_events SET cost_total = ? WHERE run_id = ? AND model_type = ?",
             (value, run_id, model_type),
+        )
+        filled += 1
+    return filled
+
+
+def _backfill_aux(ledger: sqlite3.Connection, price: Optional[PriceSource]) -> int:
+    """辅助账本同样只补未定价空值。"""
+    if price is None:
+        return 0
+    rows = ledger.execute(
+        "SELECT request_id, channel, model_id, occurred_at,"
+        " COALESCE(billable_input_tokens, input_tokens), output_tokens, cache_read_tokens, cache_write_tokens"
+        " FROM aux_usage_events WHERE cost_total IS NULL AND channel IS NOT NULL"
+    ).fetchall()
+    filled = 0
+    for request_id, channel, model_id, occurred_at, inp, out, read, write in rows:
+        try:
+            cost = price(channel, model_id)
+        except Exception:
+            logger.exception("取价失败：%s/%s", channel, model_id)
+            continue
+        if cost is None:
+            continue
+        value = cost_of(cost, inp, out, read, write, datetime.fromtimestamp(occurred_at))
+        if value is None:
+            continue
+        ledger.execute(
+            "UPDATE aux_usage_events SET cost_total = ? WHERE request_id = ?",
+            (value, request_id),
         )
         filled += 1
     return filled
