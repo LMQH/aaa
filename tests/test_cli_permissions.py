@@ -61,6 +61,7 @@ class PermissionsCommandTest(unittest.TestCase):
         self.assertIn("/permissions", names)
         self.assertNotIn("/mode", names)
         self.assertNotIn("/approval", names)
+        self.assertNotIn("/image", names)
 
         state = SimpleNamespace(mode=MODE_WRITE, approval=APPROVAL_ON_REQUEST)
         self.assertFalse(handle_command(state, "/mode workspace-write"))

@@ -141,7 +141,7 @@ def discover_commands(dirs) -> List[CustomCommand]:
 # 命令名与 cli.ui.COMMANDS 保持一致，测试钉住两者。
 BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
-    "export", "image", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork", "goal", "work",
+    "export", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork", "goal", "work",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
     "session", "new", "restart", "exit", "q", "agents", "roles",
 })

@@ -296,6 +296,38 @@ def load_images(paths: List[str]) -> Optional[List]:
     return out or None
 
 
+def pasted_file_reference(text: str) -> Optional[str]:
+    """粘贴单个本地图片或文本文件路径时转成 `@路径`；其他内容返回 None。"""
+    raw = text.strip()
+    if not raw or "\n" in raw or "\r" in raw:
+        return None
+    candidates = [raw]
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        candidates.insert(0, raw[1:-1])
+    candidates.extend(item.replace("\\ ", " ") for item in candidates if "\\ " in item)
+    for candidate in candidates:
+        path = Path(candidate).expanduser()
+        if not path.is_file() or not _attachable_file(path):
+            continue
+        if '"' in candidate:
+            return None
+        quoted = any(ch.isspace() or ch == "@" for ch in candidate)
+        return f'@"{candidate}"' if quoted else f"@{candidate}"
+    return None
+
+
+def _attachable_file(path: Path) -> bool:
+    """图片或可按 UTF-8 文本读取的文件；目录、二进制和不可读文件不自动附加。"""
+    if path.suffix.lower() in IMAGE_SUFFIXES:
+        return True
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            sample = handle.read(4096)
+    except (OSError, UnicodeError):
+        return False
+    return "\x00" not in sample
+
+
 AT_FILE_TOKEN = re.compile(r'(?<!\S)@(?:"([^"\n]+)"|([^\s"@]+))')
 AT_FILE_CHAR_CAP = 100_000
 # `$技能名` 显式调用：只匹配行首或空白之后的 `$<token>`（全角人民币符 ¥ 等价），未命中技能时静默原样保留。
@@ -1665,6 +1697,10 @@ def _run_application(
             if paste_ui["pending"] is not None:
                 print(f"{GLYPH['dot']} 请先处理当前粘贴选择。")
                 return
+            file_reference = pasted_file_reference(text)
+            if file_reference is not None:
+                paste_guard.buffer.insert_text(file_reference)
+                return
             lines_threshold = int(settings.get("ui.paste_trigger_lines"))
             chars_threshold = int(settings.get("ui.paste_trigger_chars"))
             if not paste_mod.is_large_paste(text, lines_threshold, chars_threshold):
@@ -1755,7 +1791,7 @@ def _run_application(
             elif controller.busy:
                 text = "Enter 插话 · Alt+Enter 排队 · Esc 打断" if session.default_buffer.text.strip() else "Esc 打断"
             else:
-                text = "⇧Tab 切换工作模式"
+                text = "Shift+Tab 切换工作模式"
             return FormattedText([("class:status.hint", " " + text)])
 
         def invalidate() -> None:
@@ -2810,15 +2846,6 @@ def _run_application(
                 _, _, argument = text.partition(" ")
                 prompt = state.plugin_commands[name].template.replace("$ARGUMENTS", argument.strip())
                 start_turn(prompt)
-                return
-            if text.startswith("/image "):
-                raw = text[len("/image "):].strip()
-                try:
-                    images = load_images([raw])
-                except SystemExit:
-                    return
-                show_images([Path(raw).expanduser()])
-                start_turn(f"（用户发来一张图片：{Path(raw).name}，请查看并回应。）", images)
                 return
             if text == "/fork" or text.startswith("/fork "):
                 fork_command(text)
