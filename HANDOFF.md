@@ -77,9 +77,9 @@
 - 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13），临时 Agent 目录与隔离 engine root，不联网。
 - 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest test_memory_migration test_miniviking test_cli_memory test_memory_services_external`；`uvx ruff==0.17.6 check src/aaa/memory/migration.py src/aaa/config/settings.py tests/test_memory_migration.py`。
 - 预期依据：`docs/memory-engine-design.md` 旧数据迁移与模型配置条款。
-- 结果：定向 81 项 OK，ruff 通过，完整 `./tests/run.sh` 运行 **1174 项 OK（skipped=1）**。新增覆盖默认 `inherit=true` 物化 `memory` 角色、Agent 直绑 `memory` 角色优先、`embedding.provider="host"` 物化 `memory_embed` 角色、host 嵌入缺失/非 OpenAI 兼容协议时停止迁移并保留旧目录、显式 `inherit=false` 配置原样保留、多 Agent 配置差异在复制前停止。
+- 结果：定向 81 项 OK，ruff 通过，完整 `./tests/run.sh` 运行 **1178 项 OK（skipped=1）**。新增覆盖默认 `inherit=true` 物化 `memory` 角色、Agent 直绑 `memory` 角色优先、`embedding.provider="host"` 物化 `memory_embed` 角色、host 嵌入缺失/非 OpenAI 兼容协议时停止迁移并保留旧目录、显式 `inherit=false` 配置原样保留、多 Agent 配置差异在复制前停止，以及交互式逐项选择统一值、取消保持旧数据、敏感值脱敏和统一配置落盘。
 - 证据位置：`tests/test_memory_migration.py`、`src/aaa/memory/migration.py`、`src/aaa/config/settings.py`。
-- 未覆盖风险：多 Agent 配置差异当前只报告差异并停止，交互式逐项选择统一值尚未提供；真实非 OpenAI 兼容渠道的迁移提示仅通过假 secret 验证。
+- 未覆盖风险：真实非 OpenAI 兼容渠道的迁移提示仅通过假 secret 验证；交互式统一选择通过 mock picker 验证，真实终端交互未实测。
 
 ### Agent 实例与角色体系（2026-12-16）
 

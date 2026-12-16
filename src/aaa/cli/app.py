@@ -1,6 +1,7 @@
 """REPL 入口与命令行分派：交互走 REPL，非交互单轮执行后退出。"""
 
 import asyncio
+import copy
 import io
 import json
 import logging
@@ -1165,9 +1166,61 @@ def _ensure_data_layout(*, interactive: bool, post_install: bool) -> None:
         raise SystemExit(EXIT_USAGE) from exc
 
 
+def _display_miniviking_value(path: str, value: object) -> str:
+    lowered = path.lower()
+    if any(token in lowered for token in ("api_key", "token", "secret", "password")):
+        return "***" if value else "（空）"
+    shown = json.dumps(value, ensure_ascii=False)
+    return shown if len(shown) <= 80 else shown[:77] + "…"
+
+
+def _set_miniviking_path(config: dict, path: str, value: object) -> None:
+    parts = path.split(".")
+    current = config
+    for part in parts[:-1]:
+        child = current.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            current[part] = child
+        current = child
+    current[parts[-1]] = value
+
+
+def _unify_miniviking_config(configs: Dict[str, dict]) -> Optional[dict]:
+    """逐项选择各 Agent 旧 miniviking 配置的统一值；取消返回 None。"""
+    from ..memory.migration import config_differences
+
+    differences = config_differences(configs)
+    if not differences:
+        return copy.deepcopy(next(iter(configs.values())))
+    print("检测到各 Agent 的旧 miniviking 配置不一致，请逐项选择统一值（Esc 取消迁移）：")
+    unified = copy.deepcopy(next(iter(configs.values())))
+    for path, present in differences:
+        grouped: list[tuple[object, list[str]]] = []
+        index: dict[str, int] = {}
+        for agent, value in present:
+            key = json.dumps(value, sort_keys=True, ensure_ascii=False)
+            if key not in index:
+                index[key] = len(grouped)
+                grouped.append((value, []))
+            grouped[index[key]][1].append(agent)
+        items = [
+            picker.Item(
+                value,
+                f"{', '.join(agents)}：{_display_miniviking_value(path, value)}",
+            )
+            for value, agents in grouped
+        ]
+        picked = picker.choose(f"{path} 统一为", items)
+        if picked in (picker.BACK, picker.ABORT):
+            return None
+        _set_miniviking_path(unified, path, picked)
+    return unified
+
+
 def _ensure_miniviking_migration(*, post_install: bool) -> None:
     """检查旧 per-Agent miniviking 数据；确认后迁移到共享引擎根。"""
-    from ..memory.migration import legacy_entries, migrate_all
+    from ..memory.migration import MigrationCancelled, legacy_entries, migrate_all
 
     try:
         entries = legacy_entries()
@@ -1188,7 +1241,10 @@ def _ensure_miniviking_migration(*, post_install: bool) -> None:
         print(f"{prefix}已取消迁移，未修改旧数据。", file=sys.stderr)
         return
     try:
-        migrated = migrate_all()
+        migrated = migrate_all(resolve_conflict=_unify_miniviking_config)
+    except MigrationCancelled:
+        print(f"{prefix}已取消迁移，未修改旧数据。", file=sys.stderr)
+        return
     except Exception as exc:
         print(f"{prefix}miniviking 迁移失败：{exc}", file=sys.stderr)
         if post_install:

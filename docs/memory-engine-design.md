@@ -230,7 +230,7 @@
 - 迁移内容：
   - `vault` 文件树（含 `memories/`、`sessions/`、`resources/`、`skills/`、`journal/` 等）从各 Agent 的 `<memory.data_root>/miniviking/...` 迁入共享引擎对应 `<account>/<user>/agents/<agent>/...`；旧记忆先按实例私有迁移，不因引入用户认知自动扩大可见范围，用户认知后续须由用户在 `/memory` 显式确认迁移或提炼；
   - 旧逻辑 URI `viking://<user>/<agent>/<kind>/<rel>` 及任务载荷、来源元数据中的 URI 按 URI 契约改写；旧历史引用通过 default 账号兼容别名解析；
-  - 各 Agent 旧 miniviking 配置收敛为引擎配置：旧 `[llm] inherit=true` 按该 Agent 自己的 `config.toml`/`secret.yaml` 解析 `memory` 角色（兼容既有 default 回落），转换为 `inherit=false` 与实际 `provider`/`model`/`base_url`/`api_key`；显式完整配置保留并关闭继承；旧 `embedding.provider="host"` 解析该 Agent 的 `memory_embed` 角色，转换为 `provider="api"` 与实际 `model`/`base_url`/`api_key`/`dimensions`；非 OpenAI 兼容协议、缺少 `secret.yaml`/模型或无法解析时在停止引擎和复制前停止迁移并明确报告，保留旧目录；多 Agent 配置不一致时在复制前列出差异字段（`api_key` 等敏感值脱敏），由用户统一后再迁移；切换 embedding 模型时引擎自动重建向量索引；
+  - 各 Agent 旧 miniviking 配置收敛为引擎配置：旧 `[llm] inherit=true` 按该 Agent 自己的 `config.toml`/`secret.yaml` 解析 `memory` 角色（兼容既有 default 回落），转换为 `inherit=false` 与实际 `provider`/`model`/`base_url`/`api_key`；显式完整配置保留并关闭继承；旧 `embedding.provider="host"` 解析该 Agent 的 `memory_embed` 角色，转换为 `provider="api"` 与实际 `model`/`base_url`/`api_key`/`dimensions`；非 OpenAI 兼容协议、缺少 `secret.yaml`/模型或无法解析时在停止引擎和复制前停止迁移并明确报告，保留旧目录；多 Agent 配置不一致时在复制前逐项列出差异字段（`api_key` 等敏感值脱敏），交互式让用户选择统一值，取消则保持旧数据不动，非交互调用仍停止并报告差异；切换 embedding 模型时引擎自动重建向量索引；
   - 检索索引由共享引擎重建；持久任务按所属命名空间保留并重新绑定身份 key，未完成任务须能继续处理且不重复提交结果，不能把任务表当索引丢弃；
   - 旧 `models/` 权重若共享目录缺失则迁一份到共享 `models/`，其余重复副本删除，避免重复下载；旧 `~/.aaa/memory_engines/miniviking.py` shim 作为旧运行时残留清理或忽略并告警。
 - 冲突与失败：目标命名空间已存在数据时停止并报告，不覆盖、不自动合并；多 Agent 共用同一旧数据根导致身份无法区分时停止并报告；部分 Agent 失败时只保留失败项的旧目录并报告；全部成功并确认后才删除旧 `<memory.data_root>/miniviking` 子树，不得删除同一 `memory.data_root` 下其他 in-process 外置引擎目录；取消或失败保持旧目录不动。

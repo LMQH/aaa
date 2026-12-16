@@ -17,7 +17,7 @@ import tomllib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Mapping, Optional
 
 from ..config import paths
 from .engine_config import load_engine_root
@@ -26,6 +26,10 @@ _OPENAI_COMPAT_APIS = frozenset({
     "openai", "openai-completions", "deepseek", "moonshot",
     "dashscope", "minimax", "openrouter", "siliconflow", "glm",
 })
+
+
+class MigrationCancelled(ValueError):
+    """用户在迁移配置差异选择中取消迁移。"""
 
 
 @dataclass(frozen=True)
@@ -291,23 +295,57 @@ def _flatten_config(value, prefix: str = "") -> dict[str, object]:
     return result
 
 
-def _config_diff_message(configs: dict[str, dict]) -> str:
+def config_differences(configs: Mapping[str, Mapping]) -> list[tuple[str, list[tuple[str, object]]]]:
+    """返回各 Agent 配置中值不同的字段及每个 Agent 的现有值。"""
     flattened = {agent: _flatten_config(config) for agent, config in configs.items()}
     paths = sorted({path for values in flattened.values() for path in values})
-    differences: list[str] = []
+    differences: list[tuple[str, list[tuple[str, object]]]] = []
     for path in paths:
-        values = [flattened[agent].get(path) for agent in sorted(configs)]
-        if len({json.dumps(value, sort_keys=True, ensure_ascii=False) for value in values}) <= 1:
+        present = [
+            (agent, flattened[agent][path])
+            for agent in sorted(configs)
+            if path in flattened[agent]
+        ]
+        values = [value for _, value in present]
+        serialized = {json.dumps(value, sort_keys=True, ensure_ascii=False) for value in values}
+        if len(serialized) <= 1 and len(present) == len(configs):
             continue
-        if any(token in path.lower() for token in ("api_key", "token", "secret", "password")):
-            shown = ["***" if value else "（空）" for value in values]
-        else:
-            shown = [json.dumps(value, ensure_ascii=False) for value in values]
-        detail = "；".join(f"{agent}={shown[i]}" for i, agent in enumerate(sorted(configs)))
-        differences.append(f"{path}（{detail}）")
+        differences.append((path, present))
+    return differences
+
+
+def _is_sensitive_path(path: str) -> bool:
+    lowered = path.lower()
+    return any(token in lowered for token in ("api_key", "token", "secret", "password"))
+
+
+def _config_diff_message(configs: dict[str, dict]) -> str:
+    differences = config_differences(configs)
     if not differences:
         return "各 Agent 的旧 miniviking 配置不一致，需用户确认后再迁移"
-    return "各 Agent 的旧 miniviking 配置不一致：" + "，".join(differences) + "；请先统一配置后再迁移"
+    parts: list[str] = []
+    for path, present in differences:
+        by_agent = dict(present)
+        if _is_sensitive_path(path):
+            shown = {
+                agent: ("***" if by_agent.get(agent) else "（空）")
+                if agent in by_agent else "（未设置）"
+                for agent in sorted(configs)
+            }
+        elif all(agent in by_agent for agent in configs):
+            shown = {
+                agent: json.dumps(by_agent[agent], ensure_ascii=False)
+                for agent in sorted(configs)
+            }
+        else:
+            shown = {
+                agent: json.dumps(by_agent[agent], ensure_ascii=False)
+                if agent in by_agent else "（未设置）"
+                for agent in sorted(configs)
+            }
+        detail = "；".join(f"{agent}={shown[agent]}" for agent in sorted(configs))
+        parts.append(f"{path}（{detail}）")
+    return "各 Agent 的旧 miniviking 配置不一致：" + "，".join(parts) + "；请先统一配置后再迁移"
 
 
 def _prepare_config(entry: LegacyMiniViking) -> tuple[str, dict]:
@@ -426,7 +464,10 @@ def migrate_entry(
 
 
 def migrate_all(
-    base_home: Optional[Path] = None, engine_root: Optional[Path] = None,
+    base_home: Optional[Path] = None,
+    engine_root: Optional[Path] = None,
+    *,
+    resolve_conflict: Optional[Callable[[dict[str, dict]], Optional[dict]]] = None,
 ) -> list[str]:
     entries = legacy_entries(base_home)
     if not entries:
@@ -439,7 +480,15 @@ def migrate_all(
     prepared = {entry.agent_id: _prepare_config(entry) for entry in entries}
     configs = {entry.agent_id: prepared[entry.agent_id][1] for entry in entries}
     if len({json.dumps(value, sort_keys=True, ensure_ascii=False) for value in configs.values()}) > 1:
-        raise ValueError(_config_diff_message(configs))
+        if resolve_conflict is None:
+            raise ValueError(_config_diff_message(configs))
+        unified = resolve_conflict(configs)
+        if unified is None:
+            raise MigrationCancelled("已取消迁移，未修改旧数据")
+        if not isinstance(unified, dict):
+            raise ValueError("统一后的 miniviking 配置必须是表对象")
+        text = _dump_config(unified)
+        prepared = {entry.agent_id: (text, unified) for entry in entries}
     if not shutdown_engine(root):
         raise RuntimeError("共享 miniviking 引擎仍在运行，无法安全迁移")
     # 先做冲突检查，再复制，避免部分写入。

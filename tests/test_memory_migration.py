@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import shutil
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from aaa.memory.migration import legacy_entries, migrate_all
+from aaa.memory.migration import MigrationCancelled, legacy_entries, migrate_all
 
 
 class MigrationTest(unittest.TestCase):
@@ -242,6 +245,86 @@ class MigrationTest(unittest.TestCase):
         self.assertTrue(self.old.is_dir())
         self.assertTrue(other_old.is_dir())
         self.assertFalse((self.engine_root / "vault").exists())
+
+    def _add_other_agent_with_different_model(self) -> Path:
+        other = self.home / "agent" / "agents" / "worker"
+        other.mkdir(parents=True)
+        (other / "secret.yaml").write_text(
+            "version: 2\n"
+            "default:\n  provider: test\n  model: test-memory\n"
+            "providers:\n  test:\n    api: openai\n"
+            "    base_url: https://api.example.test/v1\n    api_key: test-key\n"
+            "    models:\n      - id: test-chat\n        context_window: 128000\n"
+            "      - id: test-memory\n        context_window: 128000\n",
+            encoding="utf-8",
+        )
+        other_old = other / "memory" / "miniviking"
+        (other_old / "vault" / "alice" / "aaa-main" / "memories").mkdir(parents=True)
+        (other_old / "config.toml").write_text("[embedding]\nenable = false\n", encoding="utf-8")
+        return other_old
+
+    def test_conflict_resolver_can_unify_configs(self) -> None:
+        other_old = self._add_other_agent_with_different_model()
+        chosen = {}
+
+        def resolve(configs):
+            chosen.update(configs)
+            return configs["amaterasu"]
+
+        migrated = migrate_all(
+            base_home=self.home, engine_root=self.engine_root, resolve_conflict=resolve,
+        )
+        self.assertEqual(sorted(migrated), ["amaterasu", "worker"])
+        self.assertEqual(chosen["amaterasu"]["llm"]["model"], "test-chat")
+        self.assertEqual(chosen["worker"]["llm"]["model"], "test-memory")
+        config = __import__("miniviking.config", fromlist=["load"]).load(self.engine_root)
+        self.assertEqual(config.llm.model, "test-chat")
+        self.assertFalse(self.old.exists())
+        self.assertFalse(other_old.exists())
+
+    def test_conflict_resolver_cancel_keeps_old_data(self) -> None:
+        other_old = self._add_other_agent_with_different_model()
+        with self.assertRaises(MigrationCancelled):
+            migrate_all(
+                base_home=self.home, engine_root=self.engine_root,
+                resolve_conflict=lambda _configs: None,
+            )
+        self.assertTrue(self.old.is_dir())
+        self.assertTrue(other_old.is_dir())
+        self.assertFalse((self.engine_root / "vault").exists())
+
+    def test_cli_unify_config_prompts_each_difference_and_masks_secrets(self) -> None:
+        from aaa.cli import app as app_mod
+
+        configs = {
+            "amaterasu": {"llm": {"model": "a", "api_key": "key-a"}},
+            "worker": {"llm": {"model": "b", "api_key": "key-b"}},
+        }
+        seen_titles = []
+        seen_labels = []
+
+        def choose(title, items, **_kwargs):
+            seen_titles.append(title)
+            seen_labels.extend(item.label for item in items)
+            return items[0].value
+
+        buf = io.StringIO()
+        with mock.patch.object(app_mod.picker, "choose", side_effect=choose), \
+                contextlib.redirect_stdout(buf):
+            unified = app_mod._unify_miniviking_config(configs)
+        self.assertEqual(set(seen_titles), {"llm.api_key 统一为", "llm.model 统一为"})
+        self.assertEqual(unified["llm"], {"model": "a", "api_key": "key-a"})
+        self.assertNotIn("key-a", buf.getvalue())
+        self.assertNotIn("key-b", buf.getvalue())
+        self.assertIn("***", " ".join(seen_labels))
+
+    def test_cli_unify_config_cancel(self) -> None:
+        from aaa.cli import app as app_mod
+
+        configs = {"a": {"llm": {"model": "a"}}, "b": {"llm": {"model": "b"}}}
+        with mock.patch.object(app_mod.picker, "choose", return_value=app_mod.picker.BACK), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(app_mod._unify_miniviking_config(configs))
 
     def test_shared_old_data_root_between_agents_is_rejected(self) -> None:
         other = self.home / "agent" / "agents" / "worker"
