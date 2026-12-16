@@ -51,8 +51,6 @@ from ..boundary.policy import (
     APPROVAL_NEVER,
     APPROVAL_ON_REQUEST,
     MODE_FULL,
-    MODE_READ,
-    sandbox_policy,
 )
 from ..config import instances as instances_mod
 from ..config.loader import ConfigError, load_config
@@ -64,13 +62,12 @@ from ..config.migration import (
 from ..config.paths import ANIMATIONS_DIR, DELEGATION_RUNS_FILE, HISTORY_FILE
 from ..config.settings import load_settings
 from ..context.params import compact_threshold
-from ..memory import MemoryEngineError, MemoryHost
+from ..memory import MemoryEngineError
 from ..model.catalog import Ambiguous, Resolved, max_images_of, vision_of
 from ..runtime.logging_setup import setup_logging, strip_agno_terminal_handlers
-from ..sessions import goals as goal_store
 from ..sessions import work_modes as mode_store
 from ..sessions.fork import fork_before, user_turns
-from ..sessions.goals import PAUSE_NEEDS_USER, STATUS_ACTIVE, STATUS_PAUSED
+from ..sessions.goals import STATUS_ACTIVE, STATUS_PAUSED
 from ..sessions.query import (
     ensure_session_name,
     find_session,
@@ -105,12 +102,10 @@ from .controller import Controller
 from .errors import display_message, identify_exc
 from .git_status import read_status
 from .goal import (
-    advance_session_goal,
     build_clarification_prompt,
     build_continue_prompt,
     format_elapsed,
     goal_kickoff_message,
-    invalidated_acceptance,
 )
 from .goal_contract import contract_card_lines
 from .key_input import (
@@ -134,6 +129,8 @@ from .run import (
 )
 from .state import AppState
 from .tool_details import ToolDetails
+from .turn import TurnContext, user_id
+from .turn_lifecycle import TurnLifecycle, finalize_turn
 from .ui import (
     COMMANDS,
     EDITOR_PROMPT,
@@ -152,11 +149,7 @@ from .ui import (
 )
 from .update import run_update
 from .usage_stats import note_used
-from .work_mode_runtime import (
-    advance_work_mode_runtime,
-    notify_work_mode_switch,
-    prepare_work_mode_turn,
-)
+from .work_mode_runtime import notify_work_mode_switch
 
 # 退出码：0 成功，1 运行失败/会话不存在，2 用法/配置问题，130 被中断。
 logger = logging.getLogger(__name__)
@@ -227,20 +220,6 @@ def apply_options(state: AppState, options: Options) -> None:
         if session is None:
             _fail(f"没有匹配的会话：{options.resume}", options)
         state.select_session(session)
-
-
-def _user_id(state: AppState) -> str:
-    return str(state.settings.get("memory.user_id"))
-
-
-def _judge_scope(state: AppState) -> tuple:
-    """拦截判定的相对路径起点、当前权限模式、交互偏好、沙箱可用性与策略值对象。"""
-    mode = getattr(state, "mode", MODE_READ)
-    base = Path.cwd().resolve()
-    approval = getattr(state, "approval", APPROVAL_ON_REQUEST)
-    sb = getattr(state, "sandbox", None)
-    sandbox_available = bool(sb.probe().available) if sb is not None else True
-    return base, mode, approval, sandbox_available, sandbox_policy(mode, base)
 
 
 def _fail(
@@ -536,20 +515,13 @@ def run_once(
         vision=vision_of(state.catalog, state.provider, state.model_id),
         limit=max_images_of(state.catalog, state.provider, state.model_id, state.settings),
     )
-    judge_base, judge_mode, _, sandbox_available, policy_obj = _judge_scope(state)
+    ctx = TurnContext.from_state(state, approval=APPROVAL_NEVER)
 
     def run_turn(text, *, files=None, results=None):
-        attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
         return stream_run(
-            state.runnable, text, state.session_id, state.approved, emitter,
-            user_id=_user_id(state), judge_base=judge_base, judge_mode=judge_mode,
-            confirm_detail=bool(state.settings.get("cli.confirm_detail")),
-            channel=state.provider, attribution=attribution, images=files,
-            memory=state.memory if isinstance(state.memory, MemoryHost) else None,
-            tool_allows=getattr(state, "tool_allows", None),
+            ctx.agent, text, ctx.session_id, state.approved, emitter,
+            **ctx.kwargs(), images=files,
             delegation_results=results, background_wake=results is not None,
-            approval=APPROVAL_NEVER, sandbox_available=sandbox_available,
-            sandbox_policy_obj=policy_obj,
         )
 
     background = getattr(state, "background_delegation", None)
@@ -2421,66 +2393,32 @@ def _run_application(
                 hud["items"] = normalize((state_data or {}).get("todos"))
             except Exception:
                 logger.exception("loading session todos failed")
-            goal_info = summary.get("goal")
-            cancelled = controller.handle["cancel_requested"]
-            if isinstance(goal_info, dict):
-                goal = goal_info.get("goal")
-                if cancelled and goal and state.goal and state.goal.status == STATUS_PAUSED:
-                    # Esc 可发生在工作线程落库与 UI 消费结果之间。
-                    if goal.status != STATUS_PAUSED or goal.pause_kind != state.goal.pause_kind:
-                        goal = replace(
-                            state.goal, tokens_used=goal.tokens_used, turns=goal.turns,
-                            turns_total=goal.turns_total, elapsed_ms=goal.elapsed_ms,
-                            acceptance=invalidated_acceptance(state.goal, summary),
-                        )
-                        goal_store.save(state.session_id, goal)
-                    goal_info = {}
-                if goal is not None:
-                    try:
-                        state.apply_goal(goal)
-                    except Exception as exc:
-                        logger.exception("applying goal state failed")
-                        print(f"{GLYPH['fail']} 更新目标执行体失败：{exc}")
-                notice = goal_info.get("notice")
-                if notice:
-                    print(f"{GLYPH['dot']} {notice}")
-                next_prompt = goal_info.get("next")
-                if next_prompt and controller is not None:
-                    controller.goal_next = (state.session_id, "goal", next_prompt)
-                    delay = goal_info.get("delay")
-                    if delay:
-                        controller.goal_delay_seconds = float(delay)
-            contract = summary.get("goal_contract")
-            if contract is not None:
-                for line in contract_card_lines(contract):
+            result = finalize_turn(state, summary, cancelled=controller.handle["cancel_requested"])
+            for notice in result.notices:
+                print(f"{GLYPH[notice.kind]} {notice.text}")
+            if result.contract is not None:
+                for line in contract_card_lines(result.contract):
                     print(sanitize(line))
                 print(f"{GLYPH['dot']} 契约草案已生成，输入 /goal 打开批准面板。")
-            mode_info = summary.get("work_mode_runtime")
-            if isinstance(mode_info, dict) and not cancelled:
-                notice = mode_info.get("notice")
-                if notice:
-                    print(f"{GLYPH['dot']} {sanitize(notice)}")
-                next_prompt = mode_info.get("next")
-                if next_prompt:
-                    controller.goal_next = (state.session_id, state.work_mode, next_prompt)
+            if result.next_prompt and controller is not None:
+                controller.goal_next = (state.session_id, result.next_mode, result.next_prompt)
+                if result.delay:
+                    controller.goal_delay_seconds = float(result.delay)
 
         def start_turn(text: str, images: Optional[List] = None, *, background_results=None,
                        auto_goal: bool = False) -> None:
             background_wake = background_results is not None
             user_text = "" if (background_wake or auto_goal) else text
-            prepared = prepare_work_mode_turn(state, state.session_id, user_text)
-            if prepared is not None:
-                item = prepared["state"]
-                if prepared.get("notice"):
-                    print(f"{GLYPH['dot']} {sanitize(prepared['notice'])}")
-                if item.status != STATUS_ACTIVE or not item.run_authorized or item.blockers:
-                    if item.data.get("_pending_contract"):
-                        print(f"{GLYPH['dot']} 输入 /work 审阅契约，批准后才会开始。")
-                    elif not prepared.get("notice"):
-                        print(f"{GLYPH['dot']} 模式任务未运行，请用 /work 管理。")
-                    return
-                if prepared.get("next"):
-                    text = f"{text}\n\n{prepared['next']}"
+            lifecycle = TurnLifecycle(
+                state, state.session_id, user_text=user_text,
+                auto_goal=auto_goal, background_wake=background_wake,
+            )
+            prepared_turn = lifecycle.prepare(text)
+            for notice in prepared_turn.notices:
+                print(f"{GLYPH[notice.kind]} {notice.text}")
+            if not prepared_turn.allowed:
+                return
+            text = prepared_turn.text
             if not background_wake:
                 background_results = controller.background_on_input()
             # needs_user 暂停后的用户回复先走普通对话；回合结束后由 judge 判断阻塞是否解除，
@@ -2490,64 +2428,22 @@ def _run_application(
                 vision=vision_of(state.catalog, state.provider, state.model_id),
                 limit=max_images_of(state.catalog, state.provider, state.model_id, state.settings),
             )
-            goal_turn = state.work_mode == "goal" and not state.goal_clarifying and state.goal is not None
-            goal_was_active = goal_turn and state.goal.status == STATUS_ACTIVE
-            goal_reply_turn = bool(
-                goal_turn and not auto_goal and not background_wake and user_text
-                and state.goal.status == STATUS_PAUSED and state.goal.pause_kind == PAUSE_NEEDS_USER
-            )
-            agent, session_id = state.runnable, state.session_id
-            user_id = _user_id(state)
-            judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
-            confirm_detail = bool(state.settings.get("cli.confirm_detail"))
-            channel = state.provider
-            attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
+            ctx = TurnContext.from_state(state)
+            session_id = ctx.session_id
             on_usage = usage_reporter()
 
             def worker(emitter, handle):
                 remember_session(str(Path.cwd()), session_id)
-                resume_run_id = (
-                    getattr(state.goal, "resume_run_id", "")
-                    if auto_goal and goal_was_active else ""
-                )
                 summary = stream_run(
-                    agent, text, session_id, state.approved, emitter=emitter,
-                    user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
-                    confirm_detail=confirm_detail, channel=channel, attribution=attribution,
-                    handle=handle, images=images,
-                    memory=state.memory if isinstance(state.memory, MemoryHost) else None,
-                    tool_allows=getattr(state, "tool_allows", None),
+                    ctx.agent, text, session_id, state.approved, emitter=emitter,
+                    **ctx.kwargs(), handle=handle, images=images,
                     delegation_results=background_results, background_wake=background_wake,
-                    approval=approval, sandbox_available=sandbox_available,
-                    sandbox_policy_obj=policy_obj, on_usage=on_usage,
-                    continue_run_id=resume_run_id or None,
+                    on_usage=on_usage, continue_run_id=lifecycle.resume_run_id(),
                 )
-                if state.work_mode == "goal" and state.goal_clarifying and not summary.get("error") \
-                        and not summary.get("cancelled") and not summary.get("interrupted"):
-                    contract = state.receive_goal_clarification(str(summary.get("content") or ""))
-                    if contract is not None:
-                        summary["goal_contract"] = contract
-                try:
-                    goal_info = advance_session_goal(
-                        state, session_id, summary, user_text, was_active=goal_was_active,
-                        started_at=(
-                            controller.work_started_at if goal_was_active or goal_reply_turn else None
-                        ),
-                    ) if goal_turn else None
-                except Exception as exc:
-                    logger.exception("advancing goal failed")
-                    goal_info = {"notice": f"目标状态处理失败：{exc}"}
-                if goal_info is not None:
-                    summary["goal"] = goal_info
-                try:
-                    mode_info = advance_work_mode_runtime(
-                        state, session_id, summary, user_text,
-                    ) if prepared is not None and not handle["cancel_requested"] else None
-                except Exception as exc:
-                    logger.exception("advancing work mode runtime failed")
-                    mode_info = {"notice": f"工作模式运行处理失败：{exc}", "next": None}
-                if mode_info is not None:
-                    summary["work_mode_runtime"] = mode_info
+                lifecycle.advance(
+                    summary, started_at=controller.work_started_at,
+                    cancelled=bool(handle["cancel_requested"]),
+                )
                 if (not background_wake and not auto_goal and not summary.get("error")
                         and not summary.get("cancelled") and not handle["cancel_requested"]):
                     if hasattr(state, "resolved_tiny_target"):
@@ -2559,7 +2455,7 @@ def _run_application(
                     # 不占收尾窗口（busy）；防重靠 named 与函数内 get_session_name 双检。
                     threading.Thread(
                         target=ensure_session_name,
-                        args=(agent, selected_channel, model, session_id, text, named,
+                        args=(ctx.agent, selected_channel, model, session_id, text, named,
                               GLYPH["title"], state.settings),
                         name="aaa-title", daemon=True,
                     ).start()
@@ -2573,25 +2469,15 @@ def _run_application(
             )
 
         def start_continue(kwargs: Dict) -> None:
-            agent, session_id = state.runnable, state.session_id
-            user_id = _user_id(state)
-            judge_base, judge_mode, approval, sandbox_available, policy_obj = _judge_scope(state)
-            confirm_detail = bool(state.settings.get("cli.confirm_detail"))
-            attribution = state.run_attribution() if hasattr(state, "run_attribution") else None
+            ctx = TurnContext.from_state(state)
             on_usage = usage_reporter()
 
             def worker(emitter, handle):
                 return stream_continue(
-                    agent, session_id, kwargs["run_id"],
+                    ctx.agent, ctx.session_id, kwargs["run_id"],
                     input=kwargs.get("input"), fork=kwargs.get("fork", False),
                     regenerate=kwargs.get("regenerate", False), approved=state.approved,
-                    emitter=emitter, user_id=user_id, judge_base=judge_base, judge_mode=judge_mode,
-                    confirm_detail=confirm_detail, handle=handle, channel=state.provider,
-                    attribution=attribution,
-                    memory=state.memory if isinstance(state.memory, MemoryHost) else None,
-                    tool_allows=getattr(state, "tool_allows", None),
-                    approval=approval, sandbox_available=sandbox_available,
-                    sandbox_policy_obj=policy_obj, on_usage=on_usage,
+                    emitter=emitter, **ctx.kwargs(), handle=handle, on_usage=on_usage,
                 )
 
             tool_details.clear()
@@ -2666,7 +2552,7 @@ def _run_application(
                 clear_terminal()
                 print(f"{GLYPH['ok']} 已新建会话 {state.session_id}，回到第 1 轮之前。")
             else:
-                new_id = fork_before(state.runnable, state.session_id, turn.run_id, user_id=_user_id(state))
+                new_id = fork_before(state.runnable, state.session_id, turn.run_id, user_id=user_id(state))
                 hud["carry_over"] = True
                 state.select_session(find_session(state.runnable, new_id, state.settings), keep_work_mode=True)
                 # 继承值落账一次：之后切走再切回或重启续接，都能从账本回填出同样的继承值。
