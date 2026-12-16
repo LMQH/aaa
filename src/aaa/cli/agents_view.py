@@ -20,6 +20,7 @@ from .. import roles as role_lib
 from ..config import instances
 from ..roles import AgentRole, RoleError
 from .commands import roles as role_ops
+from .form import LineEdit, ScrollBar, fit_fragments, input_fragments, page_start
 from .ui import FullScreenApplication, display_width, ellipsize, pad, style_for, wrap
 
 TABS: Tuple[Tuple[str, str, str], ...] = (
@@ -41,9 +42,7 @@ class _View:
     menu_index: int = 0
     text_title: str = ""
     text_hint: str = ""
-    text: str = ""
-    text_cursor: int = 0
-    text_error: str = ""
+    text_edit: LineEdit = field(default_factory=LineEdit)
     text_action: Optional[Callable[[str], None]] = None
     choice_title: str = ""
     choice_items: List[Tuple[str, str, str]] = field(default_factory=list)
@@ -63,71 +62,27 @@ class _View:
     role_original: Optional[AgentRole] = None
 
 
-def _fit(fragments: List[tuple], width: int) -> List[tuple]:
-    out: List[tuple] = []
-    used = 0
-    for style, text in fragments:
-        if used >= width:
-            break
-        remaining = width - used
-        w = display_width(text)
-        if w <= remaining:
-            out.append((style, text))
-            used += w
-        else:
-            cut = ellipsize(text, remaining)
-            out.append((style, cut))
-            used += display_width(cut)
-            break
-    if used < width:
-        out.append(("", " " * (width - used)))
-    return out
-
-
 def _paged(rows: List[List[tuple]], selected: int, height: int, width: int) -> List[List[tuple]]:
     total = len(rows)
     if total == 0:
-        out = [_fit([("class:picker.hint", "  暂无内容")], width)]
-        out.extend([_fit([], width) for _ in range(max(0, height - 1))])
+        out = [fit_fragments([("class:picker.hint", "  暂无内容")], width)]
+        out.extend([fit_fragments([], width) for _ in range(max(0, height - 1))])
         return out[:height]
-    overflow = total > height
-    start = 0 if not overflow else max(0, min(total - height, selected - height // 2))
-    thumb = max(1, round(height * height / max(1, total)))
-    thumb_start = 0 if not overflow else round(start * (height - thumb) / max(1, total - height))
+    start = page_start(total, selected, height)
+    bar = ScrollBar.of(total, start, height)
     out: List[List[tuple]] = []
-    content_width = width - (1 if overflow else 0)
+    content_width = width - (1 if bar.overflow else 0)
     for offset in range(height):
         index = start + offset
         if index >= total:
-            out.append(_fit([], width))
+            out.append(fit_fragments([], width))
             continue
-        line = _fit(rows[index], content_width)
-        if overflow:
-            bar = "█" if thumb_start <= offset < thumb_start + thumb else "│"
-            line.append(("class:completion-icon" if bar == "█" else "class:status.sep", bar))
+        line = fit_fragments(rows[index], content_width)
+        if bar.overflow:
+            ch = bar.char(offset)
+            line.append(("class:completion-icon" if ch == "█" else "class:status.sep", ch))
         out.append(line)
     return out
-
-
-def _input_fragments(text: str, cursor: int, width: int) -> List[tuple]:
-    prompt = "  ❯ "
-    room = max(4, width - display_width(prompt))
-    pos = max(0, min(cursor, len(text)))
-    shown = text + " " if pos == len(text) else text
-    start = 0
-    while start < pos and display_width(shown[start:pos + 1]) > room:
-        start += 1
-    before = shown[start:pos]
-    under = shown[pos]
-    after = shown[pos + 1:]
-    used = display_width(before) + display_width(under)
-    tail = ellipsize(after, max(0, room - used)) if display_width(after) > max(0, room - used) else after
-    return _fit([
-        ("class:picker.pointer", prompt),
-        ("", before),
-        ("reverse", under),
-        ("", tail),
-    ], width)
 
 
 class _Panel:
@@ -171,7 +126,7 @@ class _Panel:
         v.message = message
         v.role_draft = None
         v.role_original = None
-        v.text_error = ""
+        v.text_edit.error = ""
         v.back_mode = "list"
 
     def _text(
@@ -188,9 +143,8 @@ class _Panel:
         v.mode = "text"
         v.text_title = title
         v.text_hint = hint
-        v.text = str(default)
-        v.text_cursor = len(v.text)
-        v.text_error = error
+        v.text_edit.reset(str(default))
+        v.text_edit.error = error
         v.text_action = action
         v.back_mode = back
         v.message = ""
@@ -328,8 +282,8 @@ class _Panel:
     def submit_text(self) -> None:
         v = self.view
         if v.mode == "text" and v.text_action is not None:
-            v.text_error = ""
-            v.text_action(v.text)
+            v.text_edit.error = ""
+            v.text_action(v.text_edit.text)
 
     def submit_choice(self) -> None:
         v = self.view
@@ -944,18 +898,18 @@ class _Panel:
                     second = " 配置与启动入口；新建后可用 aaa --agent {0} 启动。".format(info.id)
                     if v.message:
                         second = f" {v.message}"
-                return [_fit([("class:picker.description", first)], width), _fit([("class:picker.hint", second)], width)]
+                return [fit_fragments([("class:picker.description", first)], width), fit_fragments([("class:picker.hint", second)], width)]
             role = self.selected_role()
             if role is None:
                 return [
-                    _fit([("class:picker.description", " 还没有角色。")], width),
-                    _fit([("class:picker.hint", " 按 n 新建。")], width),
+                    fit_fragments([("class:picker.description", " 还没有角色。")], width),
+                    fit_fragments([("class:picker.hint", " 按 n 新建。")], width),
                 ]
             first = f"角色：{role.id}（{role.name}）" + (" · 内置" if role.builtin else "") + f" · 模型：{role.model}"
             second = f" 描述：{role.description or '—'} · 工具：{role.tools_display} · 技能：{role.skills_display}"
             if v.message:
                 second = f" {v.message}"
-            return [_fit([("class:picker.description", first)], width), _fit([("class:picker.hint", second)], width)]
+            return [fit_fragments([("class:picker.description", first)], width), fit_fragments([("class:picker.hint", second)], width)]
         if v.mode == "menu":
             if v.menu_kind == "role_fields" and v.role_draft is not None:
                 draft = v.role_draft
@@ -963,7 +917,7 @@ class _Panel:
                 second = f" 身份角色用于 Agent：{'、'.join(role_ops.role_refs(draft.id)) or '无'}"
                 if v.message:
                     second = f" {v.message}"
-                return [_fit([("class:picker.description", first)], width), _fit([("class:picker.hint", second)], width)]
+                return [fit_fragments([("class:picker.description", first)], width), fit_fragments([("class:picker.hint", second)], width)]
             if v.menu_kind == "agent_actions":
                 info = self.selected_agent()
                 first = (
@@ -976,17 +930,17 @@ class _Panel:
             else:
                 first = ""
             second = f" {v.message}" if v.message else ""
-            return [_fit([("class:picker.description", first)], width), _fit([("class:picker.hint", second)], width)]
+            return [fit_fragments([("class:picker.description", first)], width), fit_fragments([("class:picker.hint", second)], width)]
         if v.mode == "text":
-            first = v.text_error and f"错误：{v.text_error}" or f" {v.text_hint}"
-            style = "class:transcript.error" if v.text_error else "class:picker.hint"
-            return [_fit([(style, first)], width), _fit([("class:picker.hint", f" {v.message}" if v.message else "")], width)]
+            first = v.text_edit.error and f"错误：{v.text_edit.error}" or f" {v.text_hint}"
+            style = "class:transcript.error" if v.text_edit.error else "class:picker.hint"
+            return [fit_fragments([(style, first)], width), fit_fragments([("class:picker.hint", f" {v.message}" if v.message else "")], width)]
         if v.mode == "confirm":
-            return [_fit([("class:picker.description", " " + (v.message or "请确认此操作"))], width), _fit([], width)]
+            return [fit_fragments([("class:picker.description", " " + (v.message or "请确认此操作"))], width), fit_fragments([], width)]
         if v.mode in ("choice", "multi"):
             hint = " 输入即筛选不适用；↑↓ 选择，Enter 确认" if v.mode == "choice" else " Space 勾选，Enter 确认；不勾选表示跟随默认"
-            return [_fit([("class:picker.hint", hint)], width), _fit([("class:picker.hint", f" {v.message}" if v.message else "")], width)]
-        return [_fit([], width), _fit([], width)]
+            return [fit_fragments([("class:picker.hint", hint)], width), fit_fragments([("class:picker.hint", f" {v.message}" if v.message else "")], width)]
+        return [fit_fragments([], width), fit_fragments([], width)]
 
     def footer_text(self) -> str:
         v = self.view
@@ -1029,7 +983,7 @@ class _Panel:
                 tabs_frags.append(("class:picker.title", f"{icon} {label}"))
             else:
                 tabs_frags.append(("class:picker.hint", f"  {icon} {label}"))
-        out.append([("class:status.sep", "│ "), *_fit(tabs_frags, inner), ("class:status.sep", " │")])
+        out.append([("class:status.sep", "│ "), *fit_fragments(tabs_frags, inner), ("class:status.sep", " │")])
         out.append([("class:status.sep", "├" + "─" * (width - 2) + "┤")])
 
         body: List[List[tuple]]
@@ -1082,22 +1036,22 @@ class _Panel:
                 for i, (_value, label, desc) in enumerate(v.menu_items)
             ]
             body = [
-                _fit([("class:picker.title", f" {v.menu_title}")], inner),
+                fit_fragments([("class:picker.title", f" {v.menu_title}")], inner),
                 *_paged(rows, v.menu_index, max(1, body_height - 1), inner),
             ]
             body = body[:body_height]
         elif v.mode == "text":
             lines = [
-                _fit([("class:picker.title", f" {v.text_title}")], inner),
-                _fit([("class:picker.description", f" {v.text_hint}")], inner),
-                _fit([], inner),
-                _input_fragments(v.text, v.text_cursor, inner),
+                fit_fragments([("class:picker.title", f" {v.text_title}")], inner),
+                fit_fragments([("class:picker.description", f" {v.text_hint}")], inner),
+                fit_fragments([], inner),
+                input_fragments(v.text_edit.text, v.text_edit.cursor, inner),
             ]
-            if v.text_error:
-                for chunk in wrap(f"错误：{v.text_error}", max(12, inner - 4))[:2]:
-                    lines.append(_fit([("class:transcript.error", f"  {chunk}")], inner))
+            if v.text_edit.error:
+                for chunk in wrap(f"错误：{v.text_edit.error}", max(12, inner - 4))[:2]:
+                    lines.append(fit_fragments([("class:transcript.error", f"  {chunk}")], inner))
             while len(lines) < body_height:
-                lines.append(_fit([], inner))
+                lines.append(fit_fragments([], inner))
             body = lines[:body_height]
         elif v.mode == "choice":
             rows = [
@@ -1109,7 +1063,7 @@ class _Panel:
                 for i, (_value, label, desc) in enumerate(v.choice_items)
             ]
             body = [
-                _fit([("class:picker.title", f" {v.choice_title}")], inner),
+                fit_fragments([("class:picker.title", f" {v.choice_title}")], inner),
                 *_paged(rows, v.choice_index, max(1, body_height - 1), inner),
             ]
             body = body[:body_height]
@@ -1122,24 +1076,24 @@ class _Panel:
                     ("class:picker.title" if i == v.multi_index else "", f"{mark} {label}"),
                 ])
             body = [
-                _fit([("class:picker.title", f" {v.multi_title}")], inner),
+                fit_fragments([("class:picker.title", f" {v.multi_title}")], inner),
                 *_paged(rows, v.multi_index, max(1, body_height - 1), inner),
             ]
             body = body[:body_height]
         else:  # confirm
-            lines = [_fit([("class:picker.title", f" {v.confirm_title}")], inner)]
+            lines = [fit_fragments([("class:picker.title", f" {v.confirm_title}")], inner)]
             for desc in v.confirm_desc:
                 for chunk in wrap(desc, max(12, inner - 4))[:2]:
-                    lines.append(_fit([("class:picker.description", f"  {chunk}")], inner))
-            lines.append(_fit([], inner))
+                    lines.append(fit_fragments([("class:picker.description", f"  {chunk}")], inner))
+            lines.append(fit_fragments([], inner))
             for i, label in enumerate(("是", "否")):
                 is_sel = i == v.confirm_index
-                lines.append(_fit([
+                lines.append(fit_fragments([
                     ("class:picker.pointer" if is_sel else "", "  ❯ " if is_sel else "    "),
                     ("class:picker.title" if is_sel else "", label),
                 ], inner))
             while len(lines) < body_height:
-                lines.append(_fit([], inner))
+                lines.append(fit_fragments([], inner))
             body = lines[:body_height]
 
         for line in body:
@@ -1167,12 +1121,8 @@ def run(state: Any, *, theme: Optional[str] = None) -> None:
         get_app().invalidate()
 
     def insert(data: str) -> None:
-        if view.mode != "text":
-            return
-        pos = max(0, min(view.text_cursor, len(view.text)))
-        view.text = view.text[:pos] + data + view.text[pos:]
-        view.text_cursor = pos + len(data)
-        view.text_error = ""
+        if view.mode == "text":
+            view.text_edit.insert(data)
 
     @kb.add("escape", eager=True)
     def _(event) -> None:
@@ -1191,7 +1141,7 @@ def run(state: Any, *, theme: Optional[str] = None) -> None:
     def _(event) -> None:
         delta = -1 if event.key_sequence[-1].key == "left" else 1
         if view.mode == "text":
-            view.text_cursor = max(0, min(len(view.text), view.text_cursor + delta))
+            view.text_edit.move(delta)
             refresh()
             return
         if view.mode == "list":
@@ -1218,22 +1168,20 @@ def run(state: Any, *, theme: Optional[str] = None) -> None:
     @kb.add("c-a", eager=True)
     def _(event) -> None:
         if view.mode == "text":
-            view.text_cursor = 0
+            view.text_edit.home()
             refresh()
 
     @kb.add("end", eager=True)
     @kb.add("c-e", eager=True)
     def _(event) -> None:
         if view.mode == "text":
-            view.text_cursor = len(view.text)
+            view.text_edit.end()
             refresh()
 
     @kb.add("c-u", eager=True)
     def _(event) -> None:
         if view.mode == "text":
-            view.text = ""
-            view.text_cursor = 0
-            view.text_error = ""
+            view.text_edit.clear()
             refresh()
 
     @kb.add("enter", eager=True)
@@ -1265,30 +1213,20 @@ def run(state: Any, *, theme: Optional[str] = None) -> None:
     def _(event) -> None:
         if view.mode != "text":
             return
-        pos = max(0, min(view.text_cursor, len(view.text)))
-        if pos > 0:
-            view.text = view.text[:pos - 1] + view.text[pos:]
-            view.text_cursor = pos - 1
-            view.text_error = ""
-            refresh()
+        view.text_edit.backspace()
+        refresh()
 
     @kb.add("delete", eager=True)
     def _(event) -> None:
         if view.mode != "text":
             return
-        pos = max(0, min(view.text_cursor, len(view.text)))
-        if pos < len(view.text):
-            view.text = view.text[:pos] + view.text[pos + 1:]
-            view.text_error = ""
-            refresh()
+        view.text_edit.delete()
+        refresh()
 
     @kb.add(Keys.BracketedPaste)
     def _(event) -> None:
-        if view.mode == "text":
-            pasted = (event.data or "").replace("\r", "").replace("\n", "")
-            if pasted:
-                insert(pasted)
-                refresh()
+        if view.mode == "text" and view.text_edit.paste(event.data or ""):
+            refresh()
 
     @kb.add(Keys.Any)
     def _(event) -> None:

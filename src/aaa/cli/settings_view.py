@@ -20,6 +20,7 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import DynamicStyle
 
 from ..config.settings import BY_PATH, KEYS
+from .form import LineEdit, ScrollBar, fit_fragments, input_fragments, page_start
 from .ui import (
     FullScreenApplication,
     display_width,
@@ -491,28 +492,6 @@ def _tab_line(settings, view: View, rows: List[Row], columns: int) -> List[tuple
     return fragments
 
 
-def _fit_fragments(fragments: List[tuple], width: int) -> List[tuple]:
-    """把多段 (style, text) 裁剪并右侧补齐到精确列宽 `width`。"""
-    out: List[tuple] = []
-    used = 0
-    for style, text in fragments:
-        if used >= width:
-            break
-        remaining = width - used
-        w = display_width(text)
-        if w <= remaining:
-            out.append((style, text))
-            used += w
-        else:
-            cut = ellipsize(text, remaining)
-            out.append((style, cut))
-            used += display_width(cut)
-            break
-    if used < width:
-        out.append(("", " " * (width - used)))
-    return out
-
-
 def _preview_fragments(settings, state, width: int) -> List[tuple]:
     """外观页的真实着色状态行预览（保留主题样式片段，不再剥成纯文本）。"""
     if width < 16:
@@ -535,7 +514,7 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
             bar_max=int(settings.get("ui.bar_max_width")),
             mode=state.mode,
         )
-        return _fit_fragments(prefix + body, width)
+        return fit_fragments(prefix + body, width)
     except Exception:
         return []
 
@@ -561,17 +540,15 @@ def _body_list(settings, view: View, rows: List[Row], width: int, height: int) -
         inner_list - 2 - title_width - (2 + path_width if show_path else 0) - 2,
     )
 
-    overflow = len(rows) > height
-    thumb = max(1, round(height * height / max(1, len(rows))))
-    thumb_start = 0 if not overflow else round(view.scroll * (height - thumb) / max(1, len(rows) - height))
+    bar = ScrollBar.of(len(rows), view.scroll, height)
 
     out: List[List[tuple]] = []
     if not rows:
-        out.append(_fit_fragments([("class:picker.description", "  无匹配配置项")], width))
+        out.append(fit_fragments([("class:picker.description", "  无匹配配置项")], width))
     for offset, row in enumerate(visible):
         selected = row.path == view.selected
-        bar_char = " " if not overflow else ("█" if thumb_start <= offset < thumb_start + thumb else "│")
-        bar_style = "class:completion-icon" if overflow and bar_char == "█" else "class:status.sep"
+        bar_char = bar.char(offset)
+        bar_style = "class:completion-icon" if bar_char == "█" else "class:status.sep"
         if row.kind == "header":
             line_frags = [("class:table.header", pad(ellipsize(row.label, inner_list), inner_list))]
         elif row.kind == "toggle":
@@ -601,9 +578,9 @@ def _body_list(settings, view: View, rows: List[Row], width: int, height: int) -
             if show_path:
                 line_frags.append(("class:status.sep", "  " + pad(ellipsize(row.path or "", path_width), path_width)))
             line_frags.append((val_style, "  " + pad(ellipsize(val_text, value_width), value_width)))
-        out.append([*_fit_fragments(line_frags, inner_list), (bar_style, bar_char)])
+        out.append([*fit_fragments(line_frags, inner_list), (bar_style, bar_char)])
     while len(out) < height:
-        out.append([("", " " * inner_list), ("class:status.sep", "│" if overflow else " ")])
+        out.append([("", " " * inner_list), ("class:status.sep", "│" if bar.overflow else " ")])
     return out
 
 
@@ -615,13 +592,13 @@ def _body_choice_editor(settings, state, view: View, width: int, height: int) ->
     lines: List[List[tuple]] = []
 
     tag = "重启生效" if str(getattr(key, "apply", "")) == "restart" else "立即生效"
-    lines.append(_fit_fragments([
+    lines.append(fit_fragments([
         ("class:picker.title", f"  {short_title(key)}"),
         ("class:status.sep", f"  {key.path}  "),
         ("class:picker.hint", f"[{tag}]"),
     ], width))
     for chunk in wrap(key.label, max(12, width - 4))[:2]:
-        lines.append(_fit_fragments([("class:picker.description", f"  {chunk}")], width))
+        lines.append(fit_fragments([("class:picker.description", f"  {chunk}")], width))
     lines.append([("", " " * width)])
 
     preview_rows: List[List[tuple]] = []
@@ -630,17 +607,15 @@ def _body_choice_editor(settings, state, view: View, width: int, height: int) ->
         if prev:
             preview_rows = [
                 [("", " " * width)],
-                _fit_fragments([("", "  "), *prev], width),
+                fit_fragments([("", "  "), *prev], width),
             ]
 
     list_budget = max(3, height - len(lines) - len(preview_rows))
-    start = max(0, min(len(options) - list_budget, selected_idx - list_budget // 2))
+    start = page_start(len(options), selected_idx, list_budget)
     shown = options[start:start + list_budget]
     opt_width = min(max((display_width(o) for o in shown), default=8), max(10, width // 3))
-    overflow = len(options) > list_budget
-    inner_list = width - (1 if overflow else 0)
-    thumb = max(1, round(list_budget * list_budget / max(1, len(options))))
-    thumb_start = 0 if not overflow else round(start * (list_budget - thumb) / max(1, len(options) - list_budget))
+    bar = ScrollBar.of(len(options), start, list_budget)
+    inner_list = width - (1 if bar.overflow else 0)
 
     for offset, opt in enumerate(shown):
         idx = start + offset
@@ -653,9 +628,9 @@ def _body_choice_editor(settings, state, view: View, width: int, height: int) ->
         ]
         if desc:
             row_frags.append(("class:picker.description", "  " + desc))
-        fitted = _fit_fragments(row_frags, inner_list)
-        if overflow:
-            bar_char = "█" if thumb_start <= offset < thumb_start + thumb else "│"
+        fitted = fit_fragments(row_frags, inner_list)
+        if bar.overflow:
+            bar_char = bar.char(offset)
             bar_style = "class:completion-icon" if bar_char == "█" else "class:status.sep"
             fitted.append((bar_style, bar_char))
         lines.append(fitted)
@@ -666,36 +641,12 @@ def _body_choice_editor(settings, state, view: View, width: int, height: int) ->
     return lines[:height]
 
 
-def _input_fragments(text: str, cursor: int, width: int) -> List[tuple]:
-    """带反色光标的单行输入框。"""
-    prompt = "  ❯ "
-    room = max(4, width - display_width(prompt))
-    pos = max(0, min(cursor, len(text)))
-    shown = text + " " if pos == len(text) else text
-    # 若光标超出可见宽，从左侧裁出包含光标的窗口。
-    start = 0
-    while start < pos and display_width(shown[start:pos + 1]) > room:
-        start += 1
-    before = shown[start:pos]
-    under = shown[pos]
-    after = shown[pos + 1:]
-    used = display_width(before) + display_width(under)
-    tail = ellipsize(after, max(0, room - used)) if display_width(after) > max(0, room - used) else after
-    frags = [
-        ("class:picker.pointer", prompt),
-        ("", before),
-        ("reverse", under),
-        ("", tail),
-    ]
-    return _fit_fragments(frags, width)
-
-
 def _body_text_editor(view: View, width: int, height: int) -> List[List[tuple]]:
     ed = view.editing
     key = ed["key"]
     tag = "重启生效" if str(getattr(key, "apply", "")) == "restart" else "立即生效"
     lines: List[List[tuple]] = []
-    lines.append(_fit_fragments([
+    lines.append(fit_fragments([
         ("class:picker.title", f"  {short_title(key)}"),
         ("class:status.sep", f"  {key.path}  "),
         ("class:picker.hint", f"[{tag}]"),
@@ -709,13 +660,14 @@ def _body_text_editor(view: View, width: int, height: int) -> List[List[tuple]]:
     else:
         desc += f"（默认：{_raw_format(key.default)}）"
     for chunk in wrap(desc, max(12, width - 4))[:3]:
-        lines.append(_fit_fragments([("class:picker.description", f"  {chunk}")], width))
+        lines.append(fit_fragments([("class:picker.description", f"  {chunk}")], width))
     lines.append([("", " " * width)])
-    lines.append(_input_fragments(ed["text"], ed["cursor"], width))
-    if ed.get("error"):
+    edit = ed["edit"]
+    lines.append(input_fragments(edit.text, edit.cursor, width))
+    if edit.error:
         lines.append([("", " " * width)])
-        for chunk in wrap(f"错误：{ed['error']}", max(12, width - 4))[:2]:
-            lines.append(_fit_fragments([("class:transcript.error", f"  {chunk}")], width))
+        for chunk in wrap(f"错误：{edit.error}", max(12, width - 4))[:2]:
+            lines.append(fit_fragments([("class:transcript.error", f"  {chunk}")], width))
     while len(lines) < height:
         lines.append([("", " " * width)])
     return lines[:height]
@@ -726,10 +678,10 @@ def description_lines(settings, view: View, rows: List[Row], width: int) -> List
     row = next((r for r in rows if r.path == view.selected), None)
     if row is None:
         msg = view.message or "没有匹配项；按 Esc 清空搜索"
-        return [_fit_fragments([("class:picker.hint", msg)], width), [("", " " * width)]]
+        return [fit_fragments([("class:picker.hint", msg)], width), [("", " " * width)]]
     if row.kind == "toggle":
         hint = "按 Enter 展开或收起本页高级调优项；直接输入文字可全局搜索全部配置"
-        return [_fit_fragments([("class:picker.hint", hint)], width), [("", " " * width)]]
+        return [fit_fragments([("class:picker.hint", hint)], width), [("", " " * width)]]
 
     key = row.key
     tag = "重启生效" if str(getattr(key, "apply", "")) == "restart" else "立即生效"
@@ -749,7 +701,7 @@ def description_lines(settings, view: View, rows: List[Row], width: int) -> List
         ("class:picker.title", tag),
     ]
     desc_text = readonly if readonly else key.label
-    row2 = _fit_fragments([("class:picker.description", desc_text)], width)
+    row2 = fit_fragments([("class:picker.description", desc_text)], width)
     return [row1, row2]
 
 
@@ -784,12 +736,12 @@ def render(settings, state, view: View, columns: int, rows_total: int) -> List[L
         ("class:picker.title", head),
         ("class:status.sep", "─" * max(0, width - 3 - display_width(head)) + "╮"),
     ]]
-    tabs = _fit_fragments(_tab_line(settings, view, rows, inner), inner)
+    tabs = fit_fragments(_tab_line(settings, view, rows, inner), inner)
     out.append([("class:status.sep", "│ "), *tabs, ("class:status.sep", " │")])
     out.append([("class:status.sep", "├" + "─" * (width - 2) + "┤")])
 
     if show_search_bar:
-        search_frags = _fit_fragments([
+        search_frags = fit_fragments([
             ("class:picker.title", "搜索："),
             ("class:picker.query", view.query),
             ("class:picker.hint", f"   （命中 {view.matches} 项）"),
@@ -876,7 +828,7 @@ def run(
                 view.preview_theme = opts[idx]
             return
         initial = _raw_format(state.settings.get(row.path))
-        view.editing = {"kind": "text", "key": key, "text": initial, "cursor": len(initial), "error": ""}
+        view.editing = {"kind": "text", "key": key, "edit": LineEdit(initial)}
         view.message = ""
 
     def exit_search_to_selection() -> None:
@@ -935,8 +887,7 @@ def run(
         step = -1 if event.key_sequence[-1].key == "left" else 1
         if view.editing is not None:
             if view.editing["kind"] == "text":
-                ed = view.editing
-                ed["cursor"] = max(0, min(len(ed["text"]), ed["cursor"] + step))
+                view.editing["edit"].move(step)
                 refresh()
             return
         if view.query:
@@ -989,22 +940,20 @@ def run(
     @kb.add("c-a", eager=True)
     def _(event) -> None:
         if view.editing is not None and view.editing["kind"] == "text":
-            view.editing["cursor"] = 0
+            view.editing["edit"].home()
             refresh()
 
     @kb.add("end", eager=True)
     @kb.add("c-e", eager=True)
     def _(event) -> None:
         if view.editing is not None and view.editing["kind"] == "text":
-            view.editing["cursor"] = len(view.editing["text"])
+            view.editing["edit"].end()
             refresh()
 
     @kb.add("c-u", eager=True)
     def _(event) -> None:
         if view.editing is not None and view.editing["kind"] == "text":
-            view.editing["text"] = ""
-            view.editing["cursor"] = 0
-            view.editing["error"] = ""
+            view.editing["edit"].clear()
             refresh()
 
     @kb.add("enter", eager=True)
@@ -1019,7 +968,8 @@ def run(
                 save_change(key.path, chosen)
                 refresh()
                 return
-            raw = ed["text"].strip()
+            edit = ed["edit"]
+            raw = edit.text.strip()
             target = _raw_format(key.default) if raw == "" else raw
             ok, message = save_change(key.path, target)
             if ok:
@@ -1027,7 +977,7 @@ def run(
                     view.message = f"{key.path} 已恢复默认（{target}）"
                 view.editing = None
             else:
-                ed["error"] = message
+                edit.error = message
             refresh()
             return
         rows = current_rows()
@@ -1040,11 +990,7 @@ def run(
     def _(event) -> None:
         if view.editing is not None:
             if view.editing["kind"] == "text":
-                ed = view.editing
-                pos = ed["cursor"]
-                ed["text"] = ed["text"][:pos] + " " + ed["text"][pos:]
-                ed["cursor"] = pos + 1
-                ed["error"] = ""
+                view.editing["edit"].insert(" ")
                 refresh()
             return
         if view.query:
@@ -1061,12 +1007,7 @@ def run(
     def _(event) -> None:
         if view.editing is not None:
             if view.editing["kind"] == "text":
-                ed = view.editing
-                pos = ed["cursor"]
-                if pos > 0:
-                    ed["text"] = ed["text"][:pos - 1] + ed["text"][pos:]
-                    ed["cursor"] = pos - 1
-                    ed["error"] = ""
+                view.editing["edit"].backspace()
                 refresh()
             return
         if view.query:
@@ -1076,11 +1017,7 @@ def run(
     @kb.add("delete", eager=True)
     def _(event) -> None:
         if view.editing is not None and view.editing["kind"] == "text":
-            ed = view.editing
-            pos = ed["cursor"]
-            if pos < len(ed["text"]):
-                ed["text"] = ed["text"][:pos] + ed["text"][pos + 1:]
-                ed["error"] = ""
+            view.editing["edit"].delete()
             refresh()
 
     @kb.add(Keys.BracketedPaste)
@@ -1090,11 +1027,7 @@ def run(
             return
         if view.editing is not None:
             if view.editing["kind"] == "text":
-                ed = view.editing
-                pos = ed["cursor"]
-                ed["text"] = ed["text"][:pos] + pasted + ed["text"][pos:]
-                ed["cursor"] = pos + len(pasted)
-                ed["error"] = ""
+                view.editing["edit"].insert(pasted)
                 refresh()
             return
         view.query += pasted
@@ -1107,11 +1040,7 @@ def run(
             return
         if view.editing is not None:
             if view.editing["kind"] == "text":
-                ed = view.editing
-                pos = ed["cursor"]
-                ed["text"] = ed["text"][:pos] + data + ed["text"][pos:]
-                ed["cursor"] = pos + len(data)
-                ed["error"] = ""
+                view.editing["edit"].insert(data)
                 refresh()
             return
         view.query += data
