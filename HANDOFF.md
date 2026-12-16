@@ -5,6 +5,14 @@
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`，项目级开发技能为 `.aaa/skills/dev/SKILL.md`；已发 v0.1.0、v0.1.1、v0.1.2 与 v0.1.3，PyPI 渠道可用（`amaterasu-agno-agent`）。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
+## 更新器修复与真实 uv 升级验收（待下次发版）
+
+- **问题**：按 README 的 `uv tool install amaterasu-agno-agent` 安装时，uv 记录精确版本锁定（如 `==0.1.3`）；旧 `aaa update` 的按包名路径调用 `uv tool upgrade`，只能同步依赖，无法越过锁定升级 AAA 本身，并因版本号未变误报「已是最新版本」。用安装脚本（URL wheel 来源）安装的副本走重新运行安装脚本路径，因此此前可以升级。
+- **修复**：按包名来源改为 `uv tool install PACKAGE@latest`；`src/aaa/cli/update.py`、`src/aaa/cli/DESIGN.md`、`docs/release.md` 已同步。
+- **验收测试**：`tests/test_cli_update.py` 新增 `RealUvUpgradeTest`，在隔离的 `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` 中使用本地最小 wheel 实际安装 `0.1.3` 精确锁定包，再执行真实 `upgrade_via_uv()` 并验证 `aaa` 输出变为 `0.2.0`；不走网络，随 `./tests/run.sh` 离线回归执行。
+- **验证（2026-12-16，macOS arm64，Python 3.13）**：命令 `PYTHONPATH=src .venv/bin/python -m unittest tests.test_cli_update -v`；预期依据：旧 `uv tool upgrade` 在精确锁定下应失败于升级断言，新命令应完成真实包替换；结果：22 项全部通过，其中 `test_upgrades_exact_version_pinned_install` 通过；另在隔离 uv 临时环境实测 `uv tool install amaterasu-agno-agent@latest` 将 `0.1.3` 升级到 `0.2.0` 并解除精确锁定；证据位置：`tests/test_cli_update.py` 与本次终端验证记录。
+- **未覆盖风险**：已安装 `0.1.3` 或 `0.2.0` 旧更新器的用户无法靠旧代码取得本次修复，仍需手动执行一次 `uv tool install amaterasu-agno-agent@latest`；修复随下一版本发布生效。
+
 ## 待下次发版携带：Windows 安装脚本（2026-12-15）
 
 - `scripts/install.ps1`（PowerShell 5.1+ / 7）与 `scripts/install.cmd`（CMD 入口）自举 `uv`，从 GitHub Release 下载 wheel 与 `SHA256SUMS` 并校验，支持 `-Version` / `-Wheel` / `-Mirror` / `-IndexUrl`，安装后由新版确认数据迁移；Windows 原生无 OS 沙箱，受限模式命令逐条确认。

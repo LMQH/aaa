@@ -1,7 +1,8 @@
 """`aaa update` 升级子命令：升级已安装的 aaa，不进入会话。
 
 升级机制按 uv receipt 判定安装来源后分派：
-- 按包名安装：`uv tool upgrade`；
+- 按包名安装：`uv tool install PACKAGE@latest`；uv tool install 会记录精确版本锁定，
+  普通 `uv tool upgrade` 无法越过该锁定，显式安装 @latest 才会升级包本身；
 - Release wheel（install.sh / install.ps1）安装：重新运行安装脚本——uv 对 URL 安装源的
   `tool upgrade` 是无更新的空操作，不能盲用；
 - 找不到 uv：走安装脚本自举。
@@ -90,7 +91,10 @@ def _post_install(uv: str) -> int:
 
 
 def upgrade_via_uv(uv: str, old: str) -> int:
-    proc = subprocess.run([uv, "tool", "upgrade", PACKAGE], stdin=subprocess.DEVNULL)
+    # 精确版本锁定下 uv tool upgrade 只会同步依赖、不会升级包本身。
+    proc = subprocess.run(
+        [uv, "tool", "install", f"{PACKAGE}@latest"], stdin=subprocess.DEVNULL
+    )
     if proc.returncode != 0:
         print(f"{GLYPH['fail']} 升级失败（uv 退出码 {proc.returncode}）。")
         print(f"可手动重跑安装命令：curl -fsSL {INSTALLER_URL} | sh")

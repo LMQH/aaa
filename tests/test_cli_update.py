@@ -1,8 +1,14 @@
 """`aaa update` 子命令：解析、来源分派与两条升级路径。"""
 
+import base64
+import hashlib
 import io
 import os
+import shutil
+import subprocess
+import sys
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +17,41 @@ from unittest import mock
 
 from aaa.cli import update as upd
 from aaa.cli.args import parse_args
+
+
+def write_wheel(directory: Path, version: str) -> Path:
+    """构造可被真实 uv 安装的最小本地 wheel，用于离线升级验收。"""
+    dist = f"amaterasu_agno_agent-{version}.dist-info"
+    wheel = directory / f"amaterasu_agno_agent-{version}-py3-none-any.whl"
+    files = {
+        "amaterasu_agno_agent/__init__.py": (
+            f'__version__ = "{version}"\n'
+            "def main():\n"
+            "    import sys\n"
+            '    if "--post-install" in sys.argv:\n'
+            "        return\n"
+            f'    print("{version}")\n'
+        ),
+        f"{dist}/METADATA": (
+            "Metadata-Version: 2.1\n"
+            f"Name: amaterasu-agno-agent\nVersion: {version}\n"
+        ),
+        f"{dist}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: tests\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+        f"{dist}/entry_points.txt": "[console_scripts]\naaa = amaterasu_agno_agent:main\n",
+    }
+    records = []
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path, content in files.items():
+            data = content.encode()
+            archive.writestr(path, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            records.append(f"{path},sha256={digest},{len(data)}")
+        records.append(f"{dist}/RECORD,,")
+        archive.writestr(f"{dist}/RECORD", "\n".join(records) + "\n")
+    return wheel
 
 
 def parse(argv):
@@ -46,6 +87,16 @@ class ReceiptSourceTest(unittest.TestCase):
             root = Path(tmp)
             self.assertEqual(
                 upd.receipt_source(self._write(root, '{ name = "amaterasu-agno-agent" }')),
+                "name",
+            )
+
+    def test_exact_version_pin_is_name_source(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                upd.receipt_source(
+                    self._write(root, '{ name = "amaterasu-agno-agent", specifier = "==0.1.3" }')
+                ),
                 "name",
             )
 
@@ -110,7 +161,9 @@ class UpgradeViaUvTest(unittest.TestCase):
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(upd.upgrade_via_uv("uv", "0.1.0"), 0)
-        run.assert_called_once_with(["uv", "tool", "upgrade", upd.PACKAGE], stdin=mock.ANY)
+        run.assert_called_once_with(
+            ["uv", "tool", "install", f"{upd.PACKAGE}@latest"], stdin=mock.ANY
+        )
         self.assertIn("0.1.1", out.getvalue())
         self.assertIn("重启 aaa", out.getvalue())
 
@@ -160,7 +213,54 @@ class UpgradeViaUvTest(unittest.TestCase):
             with redirect_stdout(out):
                 self.assertEqual(upd.upgrade_via_uv("uv", "0.1.1"), 1)
         self.assertIn("curl -fsSL", out.getvalue())
+        self.assertNotIn("已是最新", out.getvalue())
         self.assertNotIn("迁移", out.getvalue())
+
+
+@unittest.skipUnless(shutil.which("uv"), "需要真实 uv")
+class RealUvUpgradeTest(unittest.TestCase):
+    def test_upgrades_exact_version_pinned_install(self):
+        uv = shutil.which("uv")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wheels = root / "wheels"
+            wheels.mkdir()
+            write_wheel(wheels, "0.1.3")
+            write_wheel(wheels, "0.2.0")
+            tools = root / "tools"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            env = {
+                "UV_NO_INDEX": "1",
+                "UV_FIND_LINKS": str(wheels),
+                "UV_TOOL_DIR": str(tools),
+                "UV_TOOL_BIN_DIR": str(bin_dir),
+                "UV_PYTHON": sys.executable,
+            }
+            with mock.patch.dict(os.environ, env):
+                install = subprocess.run(
+                    [uv, "tool", "install", f"{upd.PACKAGE}==0.1.3"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(install.returncode, 0, install.stderr)
+                exe = bin_dir / ("aaa.exe" if os.name == "nt" else "aaa")
+
+                def installed_version() -> str:
+                    return subprocess.run(
+                        [str(exe)], capture_output=True, text=True, check=True, timeout=10
+                    ).stdout.strip()
+
+                self.assertEqual(installed_version(), "0.1.3")
+                out = io.StringIO()
+                with (
+                    mock.patch.object(upd, "_package_version", return_value="0.2.0"),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(upd.upgrade_via_uv(uv, "0.1.3"), 0)
+                self.assertEqual(out.getvalue().count("已从 0.1.3 升级到 0.2.0"), 1)
+                self.assertEqual(installed_version(), "0.2.0")
 
 
 @unittest.skipUnless(os.name == "posix", "安装脚本仅支持 POSIX")

@@ -64,7 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 | 指定版本用 `--version vX.Y.Z`（Windows 安装脚本为 `-Version vX.Y.Z`），默认最新稳定版 | 复现旧版本、回滚 |
 | 数据与代码分离（`~/.aaa/`）；旧布局迁移必须单独明确同意，仅保留凭据和配置 | 未经确认删除用户数据 |
 | 安装脚本在数据检查通过后打印 `aaa --version` 验证结果 | 数据未迁移就报告完成 |
-| `aaa update` 按包名走 `uv tool upgrade`、Release wheel 重跑 `install.sh` / `install.ps1`。安装后由新版 `aaa --post-install` 检查并确认迁移，成功才报完成；已发布的旧更新器直接调用 uv 时没有交接步骤，由新版启动兜底 | 安装成功但数据布局仍不可用 |
+| `aaa update` 按包名走 `uv tool install PACKAGE@latest`（处理精确版本锁定）、Release wheel 重跑 `install.sh` / `install.ps1`。安装后由新版 `aaa --post-install` 检查并确认迁移，成功才报完成；真实 uv 环境升级验收由 `tests/test_cli_update.py` 的 `RealUvUpgradeTest` 覆盖 | 安装成功但程序未升级或数据布局仍不可用 |
 | 重装指定版本的 wheel 只回退程序，不恢复已删除的旧数据 | 误以为重装能恢复数据 |
 | `--mirror cn`（阿里主、清华回退）/ `--mirror tuna` / `--index-url URL` 换依赖源（Windows 为 `-Mirror` / `-IndexUrl`）；失败时提示换源并可用 `UV_HTTP_TIMEOUT` 延长 | 依赖源访问慢或不可达 |
 
