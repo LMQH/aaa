@@ -117,7 +117,7 @@ ICONS = {
     "/config": "≡",
     "/provide": "⚙",
     "/model": "◆",
-    "/agents": "☰",
+    "/agents": "⊞",
     "/roles": "◈",
     "/permissions": "▣",
     "/default": "◇",
