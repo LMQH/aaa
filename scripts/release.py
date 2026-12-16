@@ -170,7 +170,7 @@ def verify(tag: str) -> None:
         data = json.loads(out)
         names = {asset["name"] for asset in data.get("assets", [])}
         expected = {p.name for p in [*wheels, *sdists]} | {"install.sh", "SHA256SUMS"}
-        for script in ("install.ps1", "install.cmd"):
+        for script in ("uninstall.sh", "install.ps1", "uninstall.ps1", "install.cmd", "uninstall.cmd"):
             if git_ok("cat-file", "-e", f"{tag}:scripts/{script}"):
                 expected.add(script)
         missing = expected - names

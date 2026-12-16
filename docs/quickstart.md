@@ -59,6 +59,10 @@ uv tool install amaterasu-agno-agent
 
 以后升级运行 `aaa update`。遇到旧版数据布局，新版会请你确认迁移。**确认后只保留模型凭据和配置，旧会话、记忆、技能等其余数据会永久删除。** 需要留存请先选“否”，把数据备份到 `~/.aaa/` 之外，再运行 `aaa --post-install` 继续。若旧版升级后没有出现确认，运行 `aaa` 时也会检查。
 
+### 以后想卸载
+
+在终端运行 `aaa uninstall`（非交互环境加 `--yes`）。它会先列出要删除的内容并请你确认，确认后移除程序并彻底清理 `~/.aaa` 里的配置、会话、日志等数据，无法恢复。如果 `aaa` 命令已不可用，也可直接运行卸载脚本：macOS / Linux / WSL 用 `curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/uninstall.sh | sh`，Windows 用 `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/LMQH/aaa/releases/latest/download/uninstall.ps1 | iex"`。
+
 ## 第二步：启动并填入模型密钥
 
 模型密钥（API Key）是你使用的 AI 平台给你的访问凭证，相当于密码，只保存在你自己的电脑上。

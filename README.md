@@ -46,6 +46,8 @@ uv tool install amaterasu-agno-agent
 
 升级：`aaa update`（或重新运行安装命令），配置、会话与已保存流程保留。镜像加速、Linux 沙箱组件与首次配置向导见 [快速开始教程](docs/quickstart.md)。
 
+卸载：`aaa uninstall` 移除程序并彻底清理 `~/.aaa` 数据目录（需确认，`--yes` 跳过）；macOS / Linux / WSL 也可运行 `curl -fsSL https://github.com/LMQH/aaa/releases/latest/download/uninstall.sh | sh`，Windows 运行 `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/LMQH/aaa/releases/latest/download/uninstall.ps1 | iex"`（或 `uninstall.cmd`，交互确认，非交互环境加 `-Yes`）。
+
 ## 支持范围与安全边界
 
 | 维度 | 当前版本实际情况 |

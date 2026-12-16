@@ -158,4 +158,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$TAG" --draft --title "$TAG" --generate-notes \
-            dist/*.whl dist/*.tar.gz scripts/install.sh scripts/install.ps1 scripts/install.cmd dist/SHA256SUMS
+            dist/*.whl dist/*.tar.gz scripts/install.sh scripts/uninstall.sh scripts/install.ps1 scripts/uninstall.ps1 scripts/install.cmd scripts/uninstall.cmd dist/SHA256SUMS

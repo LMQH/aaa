@@ -41,6 +41,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | 参数 | 作用 |
 |---|---|
 | `update` | 子命令：升级已安装的 aaa；安装后由新版确认旧布局迁移，完成后退出，不进入会话 |
+| `uninstall [-y\|--yes]` | 子命令：卸载 aaa 并清理数据，不进入会话；列出删除范围并确认，`--yes` 跳过确认 |
 | `--post-install` | 只检查安装后的数据布局，按需确认迁移后退出；可在升级中断后单独运行，不进入会话 |
 | `message` | 位置参数，首条消息；非交互模式省略则从 stdin 读 |
 | `-p`、`--print` | 单轮执行，只把助手正文写到 stdout 后退出 |
@@ -55,6 +56,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 - `--model` 只影响本次运行，不改写默认模型。
 - `-c` 与 `-r` 互斥。
 - `aaa update` 不进入会话、不要求已配置渠道：按包名安装的副本执行 `uv tool upgrade`，Release wheel 副本重跑安装脚本；安装后由新版立即检查数据。旧布局确认后仅保留 `secret.yaml`、`config.toml` 到 `agent/agents/amaterasu/`，其余旧数据删除；取消或无法交互时升级未完成，可在终端运行 `aaa --post-install` 继续。普通启动也保留兜底检查。
+- `aaa uninstall` 不进入会话、不要求已配置渠道：先列出删除范围并确认（非交互环境必须加 `--yes`），删除 `BASE_HOME_DIR`（默认 `~/.aaa`，尊重 `AAA_BASE_HOME`）整棵目录、配置中位于其外的自定义记忆/知识数据根目录与临时渲染缓存 `aaa-render`，再经 `uv tool uninstall amaterasu-agno-agent` 移除程序与命令。取消、无终端或删除失败不报卸载完成；共享的 uv、uv 缓存、系统包 bubblewrap 与仓库内项目级 `.aaa/` 不删除。
 - 退出码：`0` 成功，`1` 运行失败或被中断，`2` 用法/配置问题，`130` 本轮被取消（Ctrl-C）。
 
 ### JSON 事件

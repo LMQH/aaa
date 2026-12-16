@@ -147,6 +147,7 @@ from .ui import (
     token_ansi,
     wrap,
 )
+from .uninstall import run_uninstall
 from .update import run_update
 from .usage_stats import note_used
 from .work_mode_runtime import notify_work_mode_switch
@@ -1191,6 +1192,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         return
     if pre_options.update:
         raise SystemExit(run_update())
+    if pre_options.uninstall:
+        raise SystemExit(run_uninstall(yes=pre_options.yes))
     _ensure_data_layout(interactive=pre_options.interactive, post_install=False)
     try:
         instances_mod.get_instance(current_instance)
