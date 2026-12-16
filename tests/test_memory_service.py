@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from aaa.memory import MemoryIdentity, engine_ids, get_engine
 from aaa.memory import registry as registry_mod
-from aaa.memory.local_ipc import EngineLock, endpoint_path
+from aaa.memory.local_ipc import EngineLock, connect
 from aaa.memory.migration import shutdown_engine
 from aaa.memory.protocol import RecallQuery
 from aaa.memory.service_client import ServiceClient
@@ -34,9 +36,14 @@ class ServiceCase(unittest.TestCase):
         return MemoryIdentity(user_id=user, agent_id=agent)
 
     def tearDown(self) -> None:
-        if endpoint_path(self.root).exists():
-            try:
+        try:
+            if getattr(self.client, "_process", None) is not None:
                 self.client.shutdown()
+            else:
+                shutdown_engine(self.root, timeout=3.0)
+        except Exception:
+            try:
+                shutdown_engine(self.root, timeout=3.0)
             except Exception:
                 pass
 
@@ -79,6 +86,33 @@ class ServiceProtocolTest(ServiceCase):
         self.assertFalse(self.client.access_get("default", "alice", "worker")["read"])
         self.client.shutdown()
         # 损坏的策略文件不会阻止服务启动，但用户认知按拒绝访问处理。
+
+    def test_idle_service_exits_and_releases_lock(self) -> None:
+        service = EngineService(self.root, idle_timeout=0.3)
+        thread = threading.Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5.0
+            last = None
+            while time.monotonic() < deadline:
+                try:
+                    stream = connect(self.root, timeout=0.2)
+                    stream.close()
+                    break
+                except Exception as exc:
+                    last = exc
+                    time.sleep(0.05)
+            else:
+                self.fail(f"服务未在超时内启动：{last}")
+            thread.join(timeout=5.0)
+            self.assertFalse(thread.is_alive())
+            lock = EngineLock(self.root)
+            self.assertTrue(lock.acquire())
+            lock.release()
+        finally:
+            if thread.is_alive():
+                service.close()
+                thread.join(timeout=2.0)
 
     def test_registry_routes_miniviking_to_shared_client(self) -> None:
         self.assertIn("miniviking", engine_ids())

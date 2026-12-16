@@ -109,6 +109,16 @@ jobs:
           echo "exit=$?" >> logs/encoding.txt
           cat logs/encoding.txt
 
+      - name: 记忆服务命名管道回归
+        run: |
+          set +e
+          mkdir -p logs
+          export PYTHONPATH="$GITHUB_WORKSPACE/src;$GITHUB_WORKSPACE/tests"
+          timeout 600 uv run python -m unittest test_memory_service test_memory_services_external test_cli_uninstall > logs/memory_pipe.txt 2>&1
+          echo "exit=$?" >> logs/memory_pipe.txt
+          grep -E "^(Ran |OK|FAILED|exit=)" logs/memory_pipe.txt
+          tail -40 logs/memory_pipe.txt
+
       - name: 单元测试
         run: |
           set +e
@@ -358,7 +368,7 @@ jobs:
         run: |
           set +e
           fail=0
-          for entry in unit.txt smoke.txt build.txt installer.txt; do
+          for entry in unit.txt memory_pipe.txt smoke.txt build.txt installer.txt; do
             last=$(grep -o '^exit=[0-9]*' "logs/$entry" | tail -1 | cut -d= -f2)
             if [ "$last" != "0" ]; then
               echo "::error::$entry 最后一个退出码是 ${last:-缺失}"
@@ -375,6 +385,10 @@ jobs:
           done < <(grep '^exit=' logs/tools.txt)
           if ! grep -qE '^(Ran [0-9]+ tests?|OK)' logs/unit.txt; then
             echo "::error::unit.txt 里没有测试汇总行"
+            fail=1
+          fi
+          if ! grep -qE '^(Ran [0-9]+ tests?|OK)' logs/memory_pipe.txt; then
+            echo "::error::memory_pipe.txt 里没有测试汇总行"
             fail=1
           fi
           exit $fail

@@ -81,6 +81,15 @@
 - 证据位置：`tests/test_memory_migration.py`、`src/aaa/memory/migration.py`、`src/aaa/config/settings.py`。
 - 未覆盖风险：真实非 OpenAI 兼容渠道的迁移提示仅通过假 secret 验证；交互式统一选择通过 mock picker 验证，真实终端交互未实测。
 
+### Windows named pipe 测试与 CI（2026-12-17）
+
+- 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13）；Windows 专用测试在本机跳过，由 `.github/workflows/ci.yml` 的 `windows-latest` 任务执行。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest test_memory_service test_memory_services_external`；`uvx ruff==0.17.6 check src/aaa/memory/local_ipc.py tests/test_memory_service.py tests/test_memory_services_external.py`；`python -c 'yaml.safe_load(open(".github/workflows/ci.yml"))'`。
+- 预期依据：`docs/memory-engine-design.md` 与 `docs/memory-service-protocol-design.md` 的本机 IPC / Windows named pipe 契约。
+- 结果：本机定向 28 项 OK（skipped=1，Windows 专用管道测试按条件跳过）；ruff 通过；CI YAML 解析通过。新增 Windows 命名管道回归步骤（`test_memory_service`、`test_memory_services_external`、`test_cli_uninstall`）并纳入 Windows 汇总退出码检查；修复 `ServiceCase.tearDown` 在 Windows 下因 `endpoint_path` 不存在而不停止服务的问题；新增跨平台空闲退出与锁释放测试、Windows 命名管道第三方服务握手/召回测试。
+- 证据位置：`.github/workflows/ci.yml`、`tests/test_memory_service.py`、`tests/test_memory_services_external.py`、`src/aaa/memory/local_ipc.py`。
+- 未覆盖风险：Windows 命名管道测试尚未在本机 macOS 执行，实际结果待 `windows-latest` CI 或 Windows 实机跑出；Windows 上 `msvcrt` 锁与 named pipe 的服务停止/重连行为仍以 CI 结果为准。
+
 ### Agent 实例与角色体系（2026-12-16）
 
 - 日期与环境：2026-12-16，macOS arm64，项目 `.venv`（Python 3.13）；离线假模型与临时目录隔离 HOME/实例根。

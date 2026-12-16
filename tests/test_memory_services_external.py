@@ -12,6 +12,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -206,6 +207,62 @@ class ExternalClientTest(unittest.TestCase):
             service_config.validate_service_record(
                 "svc", {"endpoint": "unix:///tmp/a.sock", "auth": "bearer", "token": "t"},
             )
+
+    @unittest.skipUnless(os.name == "nt", "Windows named pipe test")
+    def test_windows_named_pipe_service(self):
+        from multiprocessing.connection import Listener
+
+        name = f"aaa-mem-test-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        address = rf"\\.\pipe\{name}"
+        listener = Listener(address, family="AF_PIPE", authkey=None)
+        seen = []
+        stop = threading.Event()
+
+        def serve():
+            try:
+                conn = listener.accept()
+                with conn:
+                    while not stop.is_set():
+                        try:
+                            payload = conn.recv_bytes()
+                        except EOFError:
+                            break
+                        req = json.loads(payload.decode("utf-8"))
+                        seen.append(req["method"])
+                        if req["method"] == "handshake":
+                            result = {
+                                "protocol": "aaa-memory-service", "protocol_version": 1,
+                                "server": {"name": "pipe-mock", "version": "1"},
+                                "capabilities": ["recall"],
+                            }
+                        else:
+                            result = [{"memory": "pipe-hit", "memory_id": "p1"}]
+                        conn.send_bytes(json.dumps(
+                            {"jsonrpc": "2.0", "id": req.get("id"), "result": result},
+                            ensure_ascii=False,
+                        ).encode("utf-8"))
+            except (OSError, EOFError):
+                pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        client = None
+        try:
+            client = ThirdPartyServiceClient(
+                "local", {"endpoint": f"npipe://./pipe/{name}"},
+            )
+            hits = client.recall(RecallQuery("x", MemoryIdentity("alice", "worker"), 1))
+            self.assertEqual([h.memory for h in hits], ["pipe-hit"])
+            self.assertEqual(seen, ["handshake", "recall"])
+        finally:
+            if client is not None:
+                client.close()
+            stop.set()
+            try:
+                listener.close()
+            except OSError:
+                pass
+            thread.join(timeout=2.0)
 
     @unittest.skipIf(os.name == "nt", "POSIX unix socket test")
     def test_local_ipc_service(self):
