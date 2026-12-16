@@ -5,6 +5,7 @@ import zlib
 from functools import cache
 from typing import Callable, Iterator
 
+from ...version import version_label
 from . import Frame, FrameContext
 
 RESET = "\x1b[0m"
@@ -419,7 +420,7 @@ def _brand(t: float, version: str) -> list[str]:
             cells.append(_light(lit, brightness[x]) + glyph)
         rows.append("".join(cells) + RESET)
     rows.append("")
-    for start, color, label in ((1.38, (147, 151, 165), f"v{version}"),
+    for start, color, label in ((1.38, (147, 151, 165), version_label(version)),
                                 (1.49, (202, 205, 215), "Amaterasu-Agno-Agent")):
         rows.append(_light(color, _ease((t - start) / 0.34)) + label + RESET if t > start else "")
     return rows

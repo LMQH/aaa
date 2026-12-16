@@ -7,7 +7,9 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
+from unittest import mock
 
 from prompt_toolkit.utils import get_cwidth
 
@@ -37,6 +39,18 @@ def eye_pixels(frame, width=28):
 
 
 class BannerTest(unittest.TestCase):
+    def test_version_reads_installed_distribution_and_dev_fallback(self) -> None:
+        from aaa.cli import args as args_mod
+
+        with mock.patch("aaa.version.version", return_value="1.2.3"):
+            self.assertEqual(animations.version(), "1.2.3")
+            self.assertEqual(args_mod._package_version(), "1.2.3")
+        with mock.patch("aaa.version.version", side_effect=PackageNotFoundError):
+            self.assertEqual(animations.version(), "DEV 0.0.0")
+            self.assertEqual(args_mod._package_version(), "DEV 0.0.0")
+            self.assertEqual(banner._plain_title("DEV 0.0.0"), "AAA  DEV 0.0.0")
+            self.assertEqual(banner._plain_title("1.2.3"), "AAA  v1.2.3")
+
     def test_sharingan_resting_layout_is_centered_and_matches_animation(self) -> None:
         ctx = animations.FrameContext(columns=100, rows=24, duration=2, version="1.2.3")
         animation = sharingan.ANIMATION

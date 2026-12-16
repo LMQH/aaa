@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional, Protocol, Tuple, Union
 
 from ...config.paths import ANIMATIONS_DIR
+from ...version import package_version
 
 DEFAULT = "default"
 PACKAGE_DIR = Path(__file__).parent
@@ -63,12 +64,7 @@ class _Function:
 
 
 def version() -> str:
-    try:
-        from importlib.metadata import version as dist_version
-
-        return dist_version("aaa")
-    except Exception:
-        return "0.0.0"
+    return package_version()
 
 
 def paint(content: Renderable, columns: int) -> str:

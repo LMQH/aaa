@@ -112,7 +112,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 |---|---|---|
 | `preflight` | — | 校验 annotated tag、`main` 祖先链；`uv sync --frozen --extra embedding` 与 `./tests/run.sh` |
 | `build` | preflight | `environment: release` 审批；`uv build`；版本等于 tag；生成 `SHA256SUMS`；ubuntu 安装冒烟 |
-| `smoke` | build | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel`（调用 `install.ps1`）校验并安装，断言 `aaa --version` |
+| `smoke` | build | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel`（调用 `install.ps1`）校验并安装，断言 `aaa --version` 输出等于 tag 派生版本 |
 | `draft-release` | smoke | 建草稿 Release 上传资产；不自动发布 |
 首版 `testPyPI` 彩排与正式 `PyPI` 上传均由本机对草稿 Release 产物执行 `uv publish`，暂不固化进 `release.yml`；CI 自动 OIDC 发布（Trusted Publishing）与自动 e2e job 留待后续批次。
 

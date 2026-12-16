@@ -4,6 +4,7 @@
 
 from functools import partial
 
+from ...version import version_label
 from . import Frame, FrameContext
 
 _WIDTH = 38
@@ -105,7 +106,7 @@ def _render(version: str, progress: float, columns: int) -> str:
         row = "".join(_half(a, b) for a, b in zip(tiles[y], tiles[y + 1]))
         lines.append(margin + row.rstrip())
     lines.append("")
-    label = f"v{version}"
+    label = version_label(version)
     if progress > 0.85 and len(label) <= _WIDTH:
         gray = round(144 * (progress - 0.85) / 0.15)
         indent = " " * ((_WIDTH - len(label)) // 2)

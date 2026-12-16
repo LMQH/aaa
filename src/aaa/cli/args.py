@@ -3,10 +3,10 @@
 import argparse
 import sys
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, version
 from typing import List, Optional
 
 from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES
+from ..version import package_version
 
 # 输出形态：interactive 进入 REPL，print 只打印正文，json 每行一个事件。
 OUTPUT_MODES = ["interactive", "print", "json"]
@@ -14,10 +14,7 @@ OUTPUT_MODES = ["interactive", "print", "json"]
 
 def _package_version() -> str:
     """安装后取发行版本；源码运行回落开发版本。"""
-    try:
-        return version("amaterasu-agno-agent")
-    except PackageNotFoundError:
-        return "0.0.0+dev"
+    return package_version()
 
 
 @dataclass(frozen=True)

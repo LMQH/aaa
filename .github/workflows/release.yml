@@ -78,7 +78,8 @@ jobs:
       - name: Install smoke (ubuntu)
         run: |
           uv tool install --force dist/*.whl
-          PATH="$(uv tool dir --bin):$PATH" aaa --version
+          version=$(PATH="$(uv tool dir --bin):$PATH" aaa --version)
+          test "$version" = "aaa ${TAG#v}" || { echo "CLI 版本 $version 与 tag $TAG 不一致"; exit 1; }
 
   smoke:
     needs: build
@@ -89,6 +90,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    env:
+      TAG: ${{ github.event.inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,7 +113,8 @@ jobs:
           fi
           cd ..
           sh scripts/install.sh --wheel dist/*.whl
-          PATH="$(uv tool dir --bin):$PATH" aaa --version
+          version=$(PATH="$(uv tool dir --bin):$PATH" aaa --version)
+          test "$version" = "aaa ${TAG#v}" || { echo "CLI 版本 $version 与 tag $TAG 不一致"; exit 1; }
       - name: Build and install (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -130,8 +134,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $bin = (uv tool dir --bin).Trim()
           $env:Path = "$bin;$env:Path"
-          aaa --version
+          $actual = aaa --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = "aaa " + "$env:TAG".TrimStart('v')
+          if ($actual -ne $expected) {
+            Write-Error "CLI 版本 $actual 与 tag $env:TAG 不一致"
+            exit 1
+          }
 
   draft-release:
     needs: smoke

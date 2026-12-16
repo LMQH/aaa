@@ -2,6 +2,7 @@
 
 from typing import Callable, Iterator
 
+from ...version import version_label
 from . import Frame, FrameContext
 
 _GAP = "   "
@@ -114,7 +115,7 @@ def _render(version: str, columns: int, phase: float, shine: float = 0.0, shine_
             # 只有图标走渐变，字标用加粗的终端前景色。
             right = f"{_BOLD}{_WORDMARK[row - _WORDMARK_TOP]}{_RESET}"
         elif row == _VERSION_ROW:
-            right = f"{_DIM}v{version}{_RESET}"
+            right = f"{_DIM}{version_label(version)}{_RESET}"
         lines.append(margin + left + (_GAP + right if right else ""))
     return "\n".join(lines)
 

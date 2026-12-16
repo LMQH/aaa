@@ -26,6 +26,7 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
 
+from ..version import version_label
 from .animations import (
     DEFAULT,
     AnimationError,
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 
 def _plain_title(version: str, columns: Optional[int] = None) -> str:
-    title = f"AAA  v{version}"
+    title = f"AAA  {version_label(version)}"
     if columns is None:
         return title
     title = title[:max(1, columns - 1)]
