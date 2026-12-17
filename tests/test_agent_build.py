@@ -165,6 +165,17 @@ class BuildAgentTest(unittest.TestCase):
             self.assertIn("get_skill_instructions", tools, mode)
             self.assertIn("get_skill_reference", tools, mode)
 
+    def test_model_tool_count_matches_actual_request_tools(self) -> None:
+        for memory in (None, "builtin"):
+            agent = self._build(script=[text("好")], memory=memory)
+            expected = agent_mod.model_tool_count(agent, "startup")
+            agent.run("你好")
+            actual = {
+                item["function"]["name"]
+                for item in agent.model.invocations[0]["tools"]
+            }
+            self.assertEqual(expected, len(actual), memory)
+
     def test_manager_uses_original_model_and_db(self) -> None:
         agent = self._build(memory="builtin")
         manager = agent.memory_manager

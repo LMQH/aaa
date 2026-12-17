@@ -66,7 +66,7 @@ from ..model.governance import (
     build_channel_attribution,
 )
 from ..model.provider import MODEL_KIND_LLM, Channel, ChannelModel
-from ..runtime.agent import build_agent
+from ..runtime.agent import build_agent, model_tool_count
 from ..runtime.delegation_background import BackgroundDelegation
 from ..runtime.delegation_registry import DelegationRegistry
 from ..runtime.roles import resolve_role_target
@@ -1033,8 +1033,8 @@ class AppState:
             memory_label = "未启用"
         lines.append(f"记忆（memory）：{memory_label}")
         lines.append(f"技能（skills）：{len(self.skill_sources)}")
-        # agent.tools 是 Agno 实际收到的工具；Agno 自补的记忆/技能读取工具不计。
-        lines.append(f"工具（tools）：{len(getattr(self.runnable, 'tools', None) or ())}")
+        # 按模型实际可见的唯一函数名计数；Toolkit 容器不算一个工具。
+        lines.append(f"工具（tools）：{model_tool_count(self.runnable, getattr(self, 'session_id', None))}")
         plugins = sum(1 for ext in self.plugin_extensions if getattr(ext, "enabled", False))
         lines.append(f"插件（plugins）：{plugins + len(self.extension_registry.loaded)}")
         return lines

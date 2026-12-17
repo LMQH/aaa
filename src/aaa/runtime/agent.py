@@ -9,6 +9,9 @@ from agno.compaction import Compaction
 from agno.db.sqlite import SqliteDb
 from agno.memory import MemoryManager
 from agno.models.base import Model
+from agno.run import RunContext
+from agno.run.agent import RunOutput
+from agno.session import AgentSession
 from agno.skills import Skills
 from agno.tools.function import Function
 
@@ -44,6 +47,47 @@ class SettingsLike(Protocol):
 
 
 logger = logging.getLogger("aaa.runtime")
+
+
+def _tool_function_names(tools: Sequence[Any]) -> set[str]:
+    """展开工具对象为唯一函数名；同一 Toolkit 的同步/异步同名入口只计一次。"""
+    names: set[str] = set()
+    for tool in tools or ():
+        functions = getattr(tool, "functions", None)
+        async_functions = getattr(tool, "async_functions", None)
+        has_group = False
+        for group in (functions, async_functions):
+            if isinstance(group, dict) and group:
+                names.update(name for name in group if isinstance(name, str) and name)
+                has_group = True
+        if not has_group:
+            name = getattr(tool, "name", None) or getattr(tool, "__name__", None)
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names
+
+
+def model_tool_count(runnable: Any, session_id: Optional[str] = None) -> int:
+    """返回模型实际可见的唯一工具函数数。
+
+    启动状态块使用该口径，避免把 Toolkit/Function 容器数误报为工具数；
+    Agno 原生追加的技能读取、记忆更新和结果回读工具也计入模型可见工具。
+    """
+    provided = getattr(runnable, "tools", None) or ()
+    resolved = None
+    if isinstance(runnable, Agent):
+        try:
+            if getattr(runnable, "offload_tool_results", False):
+                _ = runnable.result_store
+            sid = session_id or "startup"
+            resolved = runnable.get_tools(
+                RunOutput(),
+                RunContext(run_id="startup", session_id=sid),
+                AgentSession(session_id=sid),
+            )
+        except Exception:
+            logger.debug("解析模型可见工具失败，回退到已装配工具", exc_info=True)
+    return len(_tool_function_names(resolved if resolved is not None else provided))
 
 
 def tools_for_policy(

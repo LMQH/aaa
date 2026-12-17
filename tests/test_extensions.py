@@ -558,7 +558,12 @@ class LoadFailureVisibilityTest(unittest.TestCase):
             mcp_status={"obsidian": "已加载", "legacy": "已停用", "broken": "连接失败"},
             memory="builtin",
             skill_sources={"a": "user", "b": "builtin"},
-            runnable=SimpleNamespace(tools=[object()] * 3),
+            runnable=SimpleNamespace(
+                tools=[
+                    SimpleNamespace(functions={"read_file": object(), "write_file": object()}),
+                    SimpleNamespace(name="run_shell_command"),
+                ]
+            ),
             plugin_extensions=[SimpleNamespace(enabled=True), SimpleNamespace(enabled=False)],
             extension_registry=SimpleNamespace(loaded=["ext"]),
         )
