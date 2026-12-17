@@ -98,7 +98,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 
 ## 六、CI 设计（两级）
 
-状态：`ci.yml` / `release.yml` 已落地（2026-11-23）；第三方 action 固定到 commit SHA；发版 tag 由 `scripts/release.py` 创建，CI 不创建 tag；release 只构建并生成草稿，发布由 owner 决定；PyPI / testPyPI job 后续批次启用。
+状态：`ci.yml` / `release.yml` 已落地（2026-11-23）；第三方 action 固定到 commit SHA；发版 tag 由 `scripts/release.py` 创建，CI 不创建 tag；release 只构建并生成草稿，发布由 owner 决定；testPyPI / PyPI 上传由本机 `uv publish` 完成（`v0.2.1` 已验证），CI OIDC 自动发布留待后续批次。
 
 **`ci.yml`（push / PR）**
 
@@ -114,7 +114,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 | `build` | preflight | `environment: release` 审批；`uv build`；版本等于 tag；生成 `SHA256SUMS`；ubuntu 安装冒烟 |
 | `smoke` | build | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel`（调用 `install.ps1`）校验并安装，断言 `aaa --version` 输出等于 tag 派生版本 |
 | `draft-release` | smoke | 建草稿 Release 上传资产；不自动发布 |
-首版 `testPyPI` 彩排与正式 `PyPI` 上传均由本机对草稿 Release 产物执行 `uv publish`，暂不固化进 `release.yml`；CI 自动 OIDC 发布（Trusted Publishing）与自动 e2e job 留待后续批次。
+`testPyPI` 彩排与正式 `PyPI` 上传均由本机对草稿 Release 产物执行 `uv publish`（`v0.2.1` 已执行并验证安装），暂不固化进 `release.yml`；CI 自动 OIDC 发布（Trusted Publishing）与自动 e2e job 留待后续批次。
 
 通用约束：`permissions: {}` 起步按需授予；第三方 action pin 到 commit SHA；并发按 tag 去重且不取消；所有 checkout `persist-credentials: false`。
 
@@ -145,20 +145,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 | 2 | `uv build` + 隔离 HOME 安装冒烟 | wheel 含 `aaa`/`miniviking` 双包与入口点；`aaa --version` 等于 tag |
 | 3 | `scripts/install.sh`（POSIX） | 临时 `HOME` 下从 Release wheel 装出可运行命令；重复执行幂等 |
 | 4 | GitHub Release 草稿 + `SHA256SUMS` | 资产齐全且校验一致 |
-| 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 待首次发版验证；dependabot 仅保留 `github-actions` 常规更新，Python 依赖仅由 GitHub 原生 Dependabot security updates 响应安全漏洞 |
-| 6 | testPyPI 彩排 + PyPI 首版正式发布 | 下载草稿 Release 产物，本机 `uv publish` 经 testPyPI 彩排通过后直接发正式 PyPI，验证 `uv tool install amaterasu-agno-agent` 可用；CI OIDC 自动发布留待后续批次 |
+| 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 已随 `v0.2.1` 通过 preflight、三平台冒烟、草稿 Release 与汇总；dependabot 仅保留 `github-actions` 常规更新，Python 依赖仅由 GitHub 原生 Dependabot security updates 响应安全漏洞 |
+| 6 | testPyPI 彩排 + PyPI 发布 | `v0.2.1` 已下载草稿 Release 产物，经 `uv publish` 上传 testPyPI 与正式 PyPI，并用 `uv tool install amaterasu-agno-agent==0.2.1` 验证安装；CI OIDC 自动发布留待后续批次 |
 
 ## 十、风险与取舍
 
 - **需要网络自举**：安装依赖 `astral.sh` 与 GitHub/PyPI 可达；离线环境不支持（首版不解决）。
-- **Windows 卸载脚本待下次发版实跑**：`scripts/install.ps1` / `install.cmd` 已随 `v0.2.0` 进入发布资产；`scripts/uninstall.ps1` / `uninstall.cmd` 已落地并接入 `release.yml`，待下次发版在 Windows CI 实跑验收。
+- **Windows 卸载脚本已随 `v0.2.1` 发布**：`scripts/uninstall.ps1` / `uninstall.cmd` 已进入 Release 资产；Windows CI 的 `test_cli_uninstall` 运行 PowerShell 脚本分支并通过，原生 CMD 入口与延迟批处理分支未单独实机验证。
 - **无版本文件**：非 git 环境（下载 sdist 手工安装）版本由构建时注入，不回落 `0.0.0`。
-- **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；正式发版前需完成 PyPI 账号与 2FA/Token 准备。
+- **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；PyPI 账号与 2FA/Token 已就绪，后续发布按本机 `uv publish` 流程执行。
 - **tag 不可变**：版本一旦发布不复用；错误只能由下一版本修正。
 
 ## 十一、发布说明：已知限制（随 Release notes 发布）
 
 - **OS 沙箱边界**：OS 级子进程写隔离仅覆盖 macOS（Seatbelt）与 Linux（`bubblewrap`），专注文件写隔离，不拦截读与网络；Windows OS 沙箱为后置专项（当前显式降级为逐条审批或非交互硬拒）。
-- **平台范围**：核心支持 POSIX（macOS / Linux / WSL）；Windows 提供 PowerShell / CMD 安装脚本（待下次发版随 Release 资产发布并在 Windows CI 实跑），真实终端按键、呈现走查与 OS 沙箱未覆盖。
-- **外置记忆引擎（`miniviking`）**：记忆功能默认关闭；`miniviking` 保留既有随包构建不拆包（默认安装不引入可选 `embedding` 重依赖），暂不纳入 `v0.1.0` 主推、必测与独立插件分发范围，待 `aaa` 核心发版后专项验收或评估拆包。
+- **平台范围**：核心支持 POSIX（macOS / Linux / WSL）；Windows 提供 PowerShell / CMD 安装与卸载脚本（已随 `v0.2.1` 发布，Windows CI 安装冒烟与 `test_cli_uninstall` 通过），真实终端按键、呈现走查与 OS 沙箱未覆盖。
+- **外置记忆引擎（`miniviking`）**：记忆功能默认关闭；`miniviking` 保留随包构建不拆包（默认安装不引入可选 `embedding` 重依赖），已随 `v0.2.1` 提供共享服务与 aaa 客户端；独立插件分发与拆包仍待后续评估。
 - **委派与后台任务边界**：委派支持单会话内原生后台并发执行，但后台状态仅驻留进程内存、退出即清理，暂不支持跨重启恢复、工作树写隔离或中途干预；子代理固定不转发交互审批，需确认动作一律拒绝并回传原因。

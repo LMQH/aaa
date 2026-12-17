@@ -2,31 +2,31 @@
 
 - 更新日期：2026-12-17
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.0，PyPI 渠道可用（`amaterasu-agno-agent`）。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派统一用原生后台执行；`wait_agent` 可在本轮领取结果，未领取的结果在回合边界交还。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.1，GitHub Release、PyPI 与 testPyPI 渠道可用（`amaterasu-agno-agent`）。
 - 当前布局：Agent 家目录 `~/.aaa/agent/agents/<标识>/`（默认 Main Agent `amaterasu`），共享角色库 `~/.aaa/agent/roles/`，注册表 `~/.aaa/agent/agents.json`；用户技能默认只读当前 Agent 的 `skills/`（`skills.user_dirs = "self"`），项目级开发技能 `.aaa/skills/dev/SKILL.md` 需仓库 `skills` 信任。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
-## 待下次发版
+## v0.2.1 已发布内容（2026-12-17）
 
 ### 卸载命令与卸载脚本
 
 - **交付**：`aaa uninstall [-y|--yes]`、`scripts/uninstall.sh`、`scripts/uninstall.ps1` 与 `scripts/uninstall.cmd`。`aaa uninstall` 不进入会话、不触发数据迁移：先列出删除范围并确认（非交互环境必须 `--yes`），删除 `BASE_HOME_DIR`（默认 `~/.aaa`，尊重 `AAA_BASE_HOME`）整棵目录、配置中位于其外的自定义记忆/知识数据根目录与临时渲染缓存 `aaa-render`，再经 `uv tool uninstall amaterasu-agno-agent` 移除程序与命令；取消退出 1，无终端/用法问题退出 2。POSIX 与 Windows 脚本确认后优先委托新版 `aaa uninstall --yes`，旧版无该子命令时兜底执行 uv 移除与目录删除；Windows 脚本为 UTF-8 BOM，CMD 入口为 CRLF 并按需下载 `uninstall.ps1`。`release.yml`、`scripts/release.py`、`README.md`、`docs/commands.md`、`docs/release.md`、`src/aaa/cli/DESIGN.md` 已同步。
 - **验证（2026-12-16，macOS arm64，Python 3.13）**：命令 `PYTHONPATH=src:tests .venv/bin/python -m unittest test_cli_uninstall test_cli_update -v` 与 `uvx ruff==0.17.6 check src/aaa/cli/uninstall.py src/aaa/cli/args.py src/aaa/cli/app.py scripts/release.py tests/test_cli_uninstall.py`；预期依据：解析与分派、取消/无终端保留数据、符号链接清理、外部不安全目录保护、自定义数据根清理、uv 卸载失败非零退出、真实 uv 隔离环境移除工具与数据、POSIX 与 PowerShell 脚本确认/兜底/委托分支均应覆盖；结果：卸载测试 21 项（含 PowerShell 脚本在 macOS pwsh 下）与更新测试 24 项全部通过，ruff 无错误；证据位置：`tests/test_cli_uninstall.py` 与本次终端验证记录。
-- **未覆盖风险**：Windows 原生 PowerShell 5.1 / CMD 实机未运行（脚本分支在 macOS PowerShell 7 与隔离环境下验证）；Windows 上从 uv 工具环境运行时的延迟移除批处理分支未在 Windows 实机验证。
+- **未覆盖风险**：Windows CI 已运行 `test_cli_uninstall` 的 PowerShell 分支并通过；原生 CMD 入口与 Windows 上从 uv 工具环境运行时的延迟移除批处理分支未单独实机验证。
 
 ### 更新器修复与真实 uv 升级验收
 
 - **修复**：按包名来源改为 `uv tool install PACKAGE@latest`；Release wheel 来源识别同时接受 `url` 与安装脚本使用的本地 `path`；`src/aaa/cli/update.py`、`src/aaa/cli/DESIGN.md`、`docs/release.md` 已同步。
 - **验收测试**：`tests/test_cli_update.py` 的 `RealUvUpgradeTest` 在隔离 `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` 中验证：本地最小 wheel 的 `0.1.3` 精确锁定安装经真实 `upgrade_via_uv()` 升级到 `0.2.0`；安装脚本式本地 wheel 安装的 receipt 被识别为 Release wheel 来源；不走网络，随 `./tests/run.sh` 离线回归执行。
 - **验证（2026-12-16，macOS arm64，Python 3.13）**：命令 `PYTHONPATH=src .venv/bin/python -m unittest tests.test_cli_update -v`；结果 24 项全部通过；另在隔离 uv 临时环境实测 `uv tool install amaterasu-agno-agent@latest` 将 `0.1.3` 升级到 `0.2.0` 并解除精确锁定；证据位置：`tests/test_cli_update.py` 与本次终端验证记录。
-- **未覆盖风险**：已安装 `0.1.3` 或 `0.2.0` 旧更新器的用户无法靠旧代码取得本次修复，仍需手动执行一次 `uv tool install amaterasu-agno-agent@latest`；修复随下一版本发布生效。
+- **未覆盖风险**：已安装 `0.1.3` 或 `0.2.0` 旧更新器的用户无法靠旧代码取得本次修复，仍需手动执行一次 `uv tool install amaterasu-agno-agent@latest`；修复已随 `v0.2.1` 发布生效。
 
 ### Windows 安装脚本（2026-12-15）
 
 - `scripts/install.ps1`（PowerShell 5.1+ / 7）与 `scripts/install.cmd`（CMD 入口）自举 `uv`，从 GitHub Release 下载 wheel 与 `SHA256SUMS` 并校验，支持 `-Version` / `-Wheel` / `-Mirror` / `-IndexUrl`，安装后由新版确认数据迁移；Windows 原生无 OS 沙箱，受限模式命令逐条确认。
 - `src/aaa/cli/update.py`：`aaa update` 在 Release wheel 来源下按平台重跑 `install.sh` / `install.ps1`；`tests/test_cli_update.py` 覆盖 Windows 下载与运行 PowerShell 安装脚本。
 - `.github/workflows/release.yml`：`smoke` 矩阵加入 `windows-latest`，通过 `install.cmd -Wheel` 走 `install.ps1` 安装并断言 `aaa --version`；`draft-release` 上传 `install.ps1` / `install.cmd`。`scripts/release.py verify` 按 tag 是否包含这两个脚本要求对应 Release 资产。
-- `README.md`、`docs/release.md` 已同步 Windows 安装说明。安装脚本已随 `v0.2.0` 发布；卸载脚本待下次发版。
+- `README.md`、`docs/release.md` 已同步 Windows 安装与卸载说明。安装与卸载脚本均已随 `v0.2.1` 发布。
 
 ## 当前待定与后续
 
@@ -38,7 +38,7 @@
 - **Team 任务依赖（上游）**：Agno 3.1.12 的 `execute_task` 完成后不自动刷新已阻塞的依赖；领队在确认前置任务成功后用 Agno 原生 `update_task_status` 刷新依赖。
 - **真实渠道覆盖**：P0 闭环与真实工具已通过 2026-11-24 真实渠道验收；压缩与归档检索 2026-11-25 重跑（P1.7、P1.8 PASS）；内置记忆写入→新会话注入以 2026-11-23 为准未重跑；miniviking BGE 语义检索真实端到端已通过；外部引擎经真实渠道的召回注入与 `cached_tokens` 上报仍未整体实测。
 - **物理终端**：iTerm2 扩展键已实测；Terminal.app 不支持扩展键；本机 tmux 3.6a 需 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"`；其余终端（WezTerm、ghostty、VS Code、Warp、Windows Terminal）未真机验证。
-- **发布**：`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再正式 PyPI；已发 v0.1.0–v0.2.0；CI OIDC 自动发布（Trusted Publishing）留后续批次。
+- **发布**：`scripts/release.py` 人建 tag、手动 dispatch、`environment: release` 审批、草稿 Release、本机 `uv publish` 先 testPyPI 彩排再正式 PyPI；已发 v0.1.0–v0.2.1；`v0.2.1` 已发布 GitHub Release/testPyPI/PyPI 并完成隔离安装验证；CI OIDC 自动发布（Trusted Publishing）留后续批次。
 - **平台**：Windows 脚本与 CI 冒烟已补；此前 Windows 实测启动、中文输出、文件/命令工具、后台任务、假模型对话与打包正常。剩余真实终端按键、Windows Terminal/conhost 呈现、按程序指定输出编码。
 - **下一步**：终端键位 iTerm2+tmux 真机合测（SSH 远端 Shift+Enter 不修，已在 `docs/commands.md` 说明）；PyPI Trusted Publishing（机制见 `docs/release.md`）；外部引擎（miniviking）真实召回与 `cached_tokens` 核实。
 - **待办方向（owner 2026-11-25 列入，动工前先出方案）**：1. 补齐算力模型渠道协议（剩余国际站预置、云 IAM、分协议探测待拆）；2. 按真实需求增强工具能力；3. 内置技能当前 16 个（5 个 `create-*` 创建向导与工程/pstack 技能已补齐），后续按使用场景补充；4. 产品语义对齐 [`docs/product-design.md`](docs/product-design.md)，可选 Router 技术层见 [`docs/router-design.md`](docs/router-design.md)；5. Agent 路径架构与角色体系已实施（[`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）；6. `/team` 与 `/workflow` 命令后续单开讨论，当前不实现。
@@ -143,3 +143,12 @@
 - 结果：最终全量离线回归 **1156 项 OK（skipped=1）**；ruff 全部通过；PTY 冒烟通过（预测 ghost text、Tab/右方向键接受、空闲回顾行、`/usage` 模型类型页签切换）。首轮独立 QA 报出 compaction/session_summary 渠道归因、预测覆盖历史建议、`turn_done` 早于 plan/队列/后台/goal 判定、`/agents` 残留 `subagent` 文案及其后代码审查报出的 HUD 刷新副作用、recap ANSI 输出、长 assistant 上下文裁剪、旧账本 `session_totals`、补算取价异常等问题均已修复并补回归测试；复核后无阻断缺陷。
 - 证据位置：`tests/test_aux_usage.py`、`tests/test_cli_controller.py`、`tests/test_model_governance.py`、`tests/test_instances_roles.py`、`src/aaa/runtime/auxiliary.py`、`src/aaa/sessions/aux_usage.py`、`src/aaa/usage/{ledger,report}.py`、`src/aaa/cli/{prediction,recap,app,controller,report}.py`、`src/aaa/cli/commands/usage.py`。
 - 未覆盖风险：真实网络渠道的预测/回顾请求未实测；`knowledge_embed` 与 `memory_embed` 仍未采集用量（页签显示空状态）；历史标题/判定调用无法补账；后台委派运行中仍允许正常用户轮次结束后的预测（回顾会对后台运行态跳过）；计划审查面板被不启动新轮的斜杠命令关闭时，本轮预测/回顾不补发；Windows 原生终端未实机验证。
+
+### v0.2.1 发布验证（2026-12-17）
+
+- 日期与环境：2026-12-17，macOS arm64，项目 `.venv`（Python 3.13），GitHub Actions、PyPI、testPyPI；隔离 `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR`。
+- 命令或人工步骤：创建并推送 `v0.2.1` tag；dispatch `release` workflow；`python scripts/release.py verify v0.2.1`；用本机 token 执行 `uv publish` 上传 testPyPI 与正式 PyPI；隔离环境执行 `uv tool install amaterasu-agno-agent==0.2.1` 并运行 `aaa --version`；比对 GitHub latest `SHA256SUMS` 与本地校验文件。
+- 预期依据：`docs/release.md` 发布流程；tag 为版本唯一事实源；三平台冒烟、Release 资产、PyPI/testPyPI 版本与 CLI 版本一致。
+- 结果：GitHub Actions 运行 `49872640249` 全部成功（preflight、build、ubuntu/macos/windows smoke、draft-release）；草稿 Release 已正式发布为 `v0.2.1`，包含 wheel、sdist、`SHA256SUMS`、`install.{sh,ps1,cmd}`、`uninstall.{sh,ps1,cmd}`；`scripts/release.py verify v0.2.1` 通过（`draft=False`）；PyPI/testPyPI 均可查到 `0.2.1`；隔离安装输出 `aaa 0.2.1`；latest `SHA256SUMS` 与本地哈希一致。
+- 证据位置：https://github.com/LMQH/aaa/releases/tag/v0.2.1；GitHub Actions run `49872640249`；PyPI / testPyPI JSON；本地 `dist/SHA256SUMS`。
+- 未覆盖风险：CI OIDC 自动发布未启用，后续版本仍由本机 `uv publish` 执行；Windows CMD 卸载入口与延迟批处理分支未单独实机验证。
