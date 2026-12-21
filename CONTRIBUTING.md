@@ -1,6 +1,6 @@
 # 贡献指南
 
-aaa 是 Apache-2.0 开源项目。提交 Issue 或 PR 前先读本页；本页是开发者的唯一入口。测试细节见 [tests/README.md](tests/README.md)，系统结构与设计边界见 [docs/architecture.md](docs/architecture.md)。
+aaa 采用 MITNC-1.0 许可证（source-available，非 OSI 开源）。提交 Issue 或 PR 前先读本页；本页是开发者的唯一入口。测试细节见 [tests/README.md](tests/README.md)，系统结构与设计边界见 [docs/architecture.md](docs/architecture.md)。
 
 ## 开发环境
 

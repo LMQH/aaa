@@ -133,7 +133,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 
 ## 八、合规
 
-- 许可证：**Apache-2.0**（与 agno 同族，含专利授权）。依赖许可：agno Apache-2.0，tiktoken / questionary / PyYAML MIT，prompt_toolkit BSD-3，兼容。
+- 许可证：**MITNC-1.0**（MIT + NO CLAUDE，SPDX `LicenseRef-MITNC-1.0`，source-available，非 OSI 开源；排除 Anthropic, PBC 及其关联方）。依赖保留各自许可：agno Apache-2.0，tiktoken / questionary / PyYAML MIT，prompt_toolkit BSD-3。
 - 发布包声明 `requires-python = ">=3.11,<3.14"`；安装脚本安装固定 3.13 版本，避免落到未验证解释器。
 - 安装脚本不自行修改用户数据；交给新版确认，取消或失败不报升级完成。已安装的程序不自动回退。
 

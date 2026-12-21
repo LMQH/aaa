@@ -1,6 +1,6 @@
 # aaa
 
-[![ci](https://img.shields.io/github/check-runs/LMQH/aaa/main?label=ci)](https://github.com/LMQH/aaa/actions/workflows/ci.yml) [![pypi](https://img.shields.io/pypi/v/amaterasu-agno-agent?label=pypi)](https://pypi.org/project/amaterasu-agno-agent/) ![python](https://img.shields.io/badge/python-3.11--3.13-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
+[![ci](https://img.shields.io/github/check-runs/LMQH/aaa/main?label=ci)](https://github.com/LMQH/aaa/actions/workflows/ci.yml) [![pypi](https://img.shields.io/pypi/v/amaterasu-agno-agent?label=pypi)](https://pypi.org/project/amaterasu-agno-agent/) ![python](https://img.shields.io/badge/python-3.11--3.13-blue) [![license](https://img.shields.io/badge/license-MITNC--1.0-red)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
 <p align="center">
   <img src="docs/assets/aaa-symbol.svg" alt="AAA 写轮眼三色像素字标" width="460">
@@ -84,9 +84,9 @@ Windows 原生（PowerShell / CMD）前置步骤相同，最后一步换成 `scr
 
 ## 声明与致谢
 
-- 本项目为独立社区开源项目，基于 [Agno](https://github.com/agno-agi/agno) SDK 构建，与 Agno 官方无隶属、赞助或背书关系。
+- 本项目为独立社区项目，基于 [Agno](https://github.com/agno-agi/agno) SDK 构建，与 Agno 官方无隶属、赞助或背书关系。
 - 内置模型能力目录数据源自 [models.dev](https://models.dev) 公开目录；智能指数与输出速度来自 [Artificial Analysis](https://artificialanalysis.ai)。
 
 ## 许可证
 
-本项目基于 [Apache-2.0](LICENSE) 许可证开源。
+本项目基于 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE）许可证提供，属于 source-available（非 OSI 开源）。

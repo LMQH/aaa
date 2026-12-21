@@ -3,7 +3,7 @@ name = "amaterasu-agno-agent"
 dynamic = ["version"]
 description = "终端里的 Agno agent harness（aaa）"
 readme = "README.md"
-license = "Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11.5,<3.14"
 authors = [{ name = "LMQH" }]
@@ -12,7 +12,6 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: Apache Software License",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3.11",
