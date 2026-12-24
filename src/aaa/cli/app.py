@@ -106,6 +106,14 @@ from .commands.goal import (
 )
 from .commands.passthrough import attach_outputs, neutralize_tag
 from .commands.work import work_command
+from .compaction import (
+    COMPACTION_LABEL,
+    STAGE_LABELS,
+    TOOL_FALLBACK_LABEL,
+    format_compaction_result,
+    record_result_usage,
+    should_auto_compact,
+)
 from .controller import Controller
 from .errors import display_message, identify_exc
 from .git_status import read_status
@@ -1867,19 +1875,20 @@ def _run_application(
                 return ""
             motion = "none" if os.environ.get("NO_COLOR") else str(settings.get("ui.motion"))
             parts = []
-            if controller.phase == "stopping":
+            if controller.compacting:
+                parts.append(
+                    f"{_motion_glyph(motion)} {COMPACTION_LABEL} · "
+                    f"{controller.compaction_elapsed_seconds()}s"
+                )
+            elif controller.phase == "stopping":
                 parts.append(f"{_motion_glyph(motion)} 正在停止… · {controller.elapsed_seconds()}s")
             elif controller.busy and controller.approval is None:
                 # stage 由事件显式迁移（controller._track_tools），这里只做状态名到文案的映射。
-                stage_labels = {
-                    "starting": "启动中…", "prefill": "等待模型响应…", "thinking": "思考中…",
-                    "streaming": "流式输出中…", "wrapping": "正在收尾…",
-                }
-                label = stage_labels.get(controller.stage)
+                label = STAGE_LABELS.get(controller.stage)
                 if controller.stage == "tooling":
-                    label = controller.current_tool or "执行工具…"
+                    label = controller.current_tool or TOOL_FALLBACK_LABEL
                 elif controller.stage == "activity":
-                    # 轮末活动标签（会话消息压缩中 / 记忆整理记录中 / 钩子名）
+                    # 轮末活动标签（压缩上下文 / 整理记忆 / 压缩工具结果 / 钩子名）
                     label = controller.current_activity or "正在收尾…"
                 elif label == "思考中…" and str(settings.get("ui.thinking_detail")) == "summary":
                     tokens = int(getattr(controller, "thinking_tokens", 0) or 0)
@@ -1914,7 +1923,7 @@ def _run_application(
                 motion_state["task"] = asyncio.ensure_future(_motion_tick())
 
         def editor_hint() -> FormattedText:
-            if is_done() or controller is None or controller.phase == "stopping":
+            if is_done() or controller is None or controller.phase == "stopping" or controller.compacting:
                 return FormattedText([])
             if paste_ui["pending"] is not None:
                 return FormattedText([])
@@ -2009,6 +2018,9 @@ def _run_application(
             elif tool_details.expanded:
                 tool_details.toggle()
                 event.app.invalidate()
+            elif controller.compacting:
+                # 压缩任务不可中断：不打断、不停目标、不提示假取消。
+                return
             elif controller.busy:
                 # Esc 只打断：草稿原样留在编辑器，绝不读取或清空；温和插话挂起时升级为立即打断。
                 if state.goal is not None and state.goal.status == STATUS_ACTIVE:
@@ -2715,8 +2727,96 @@ def _run_application(
                 if result.delay:
                     controller.goal_delay_seconds = float(result.delay)
 
+        preflight_marker: List[Optional[tuple]] = [None]
+
+        def start_host_compaction(*, on_done_after=None) -> bool:
+            """后台执行 Agno 原生 compact()，显示「正在压缩上下文…」并输出中文结果。"""
+            if controller is None or controller.shutdown or controller.busy:
+                return False
+            agent = state.runnable
+            session_id = state.session_id
+
+            def work():
+                return agent.compact(session_id=session_id)
+
+            def done(result, error) -> None:
+                try:
+                    if error is not None:
+                        print(f"{GLYPH['fail']} 压缩失败：{sanitize(str(error))}")
+                    elif result is not None:
+                        record_result_usage(state, result)
+                        mark = GLYPH["ok"] if getattr(result, "compacted", False) else GLYPH["dot"]
+                        print(f"{mark} {format_compaction_result(result)}")
+                        if getattr(result, "compacted", False) and state.session_id == session_id:
+                            state.context_tokens = None
+                    if state.session_id == session_id:
+                        try:
+                            refresh_session_usage()
+                        except Exception:
+                            logger.exception("refreshing usage after compaction failed")
+                finally:
+                    if on_done_after is not None:
+                        on_done_after()
+
+            return controller.start_compaction(work, done)
+
+        def handoff_snapshot() -> Dict:
+            return {
+                "session_id": state.session_id,
+                "provider": state.provider,
+                "model_id": state.model_id,
+                "tokens": state.context_tokens,
+            }
+
+        def latest_session_tokens(session_id: str) -> Optional[int]:
+            tokens, _model_id = usage_ledger.latest_session_request(session_id)
+            return tokens
+
+        def maybe_start_handoff(snapshot: Dict, *, session_changed: bool = False) -> bool:
+            """主模型或会话切换后，按目标窗口阈值决定是否触发 Agno handoff 压缩。"""
+            if controller is None or controller.shutdown or controller.busy:
+                return False
+            if not getattr(state, "interactive", False):
+                return False
+            model_changed = (
+                (state.provider, state.model_id)
+                != (snapshot.get("provider"), snapshot.get("model_id"))
+            )
+            if session_changed:
+                tokens = latest_session_tokens(state.session_id)
+            elif model_changed:
+                tokens = snapshot.get("tokens")
+                if tokens is None:
+                    tokens = latest_session_tokens(snapshot.get("session_id") or state.session_id)
+            else:
+                return False
+            if not should_auto_compact(tokens, state.window(), settings):
+                return False
+            return start_host_compaction()
+
+        def maybe_start_preflight(start_after) -> bool:
+            """轮前预检：上一轮真实 input_tokens 达到阈值时先压缩，再继续本轮。"""
+            if controller is None or controller.shutdown or controller.busy:
+                return False
+            if not getattr(state, "interactive", False):
+                return False
+            tokens = state.context_tokens
+            if not should_auto_compact(tokens, state.window(), settings):
+                return False
+            key = (state.session_id, int(tokens), state.window())
+            if preflight_marker[0] == key:
+                return False
+            preflight_marker[0] = key
+            return start_host_compaction(on_done_after=start_after)
+
         def start_turn(text: str, images: Optional[List] = None, *, background_results=None,
                        auto_goal: bool = False) -> None:
+            if maybe_start_preflight(
+                lambda: start_turn(
+                    text, images, background_results=background_results, auto_goal=auto_goal,
+                )
+            ):
+                return
             reset_aux_interactions()
             ui_loop = asyncio.get_running_loop()
             background_wake = background_results is not None
@@ -2791,6 +2891,8 @@ def _run_application(
             )
 
         def start_continue(kwargs: Dict) -> None:
+            if maybe_start_preflight(lambda: start_continue(kwargs)):
+                return
             ctx = TurnContext.from_state(state)
             on_usage = usage_reporter()
 
@@ -2845,6 +2947,7 @@ def _run_application(
         def fork_command(text: str) -> None:
             """/fork：回到某一轮之前，当前会话分叉成新会话并切过去。"""
             refresh_usage_if_idle()
+            source_tokens = state.context_tokens
             argument = text[len("/fork"):].strip()
             number, message = None, ""
             if argument:
@@ -2887,10 +2990,17 @@ def _run_application(
                     logger.exception("recording inherited usage failed")
                 clear_terminal()
                 print(f"{GLYPH['ok']} 已分叉到会话 {state.session_id}，回到第 {turn.number} 轮之前；原会话保持不变。")
-            if message:
-                start_turn(message)
-            else:
-                prefill.append(turn.text)
+
+            def finish_fork() -> None:
+                if message:
+                    start_turn(message)
+                else:
+                    prefill.append(turn.text)
+
+            if turn.number > 1 and should_auto_compact(source_tokens, state.window(), settings):
+                if start_host_compaction(on_done_after=finish_fork):
+                    return
+            finish_fork()
 
         def close_plan_panel() -> None:
             """关闭计划审查面板：面板一关，本次内存中的待确认计划立即清除失效。"""
@@ -2958,15 +3068,15 @@ def _run_application(
             # 正文不再按命令解析，保留 @ 与 $ 展开后直发；回合结束停留在新模式。
             send_user_message(body)
 
-        def dispatch(text: str, from_queue: bool = False, queue_only: bool = False,
-                     submission: Optional[paste_mod.PasteSubmission] = None) -> None:
+        def _dispatch_impl(text: str, from_queue: bool = False, queue_only: bool = False,
+                           submission: Optional[paste_mod.PasteSubmission] = None) -> None:
             if getattr(text, "plain_message", False):
                 message = str(text)
                 if not from_queue and controller.plan_proposal is not None:
                     close_plan_panel()
                 if controller.busy:
                     outgoing = paste_mod.PlainMessage(message)
-                    if queue_only:
+                    if queue_only or controller.compacting:
                         controller.enqueue(outgoing)
                     else:
                         controller.stop_and_send(outgoing)
@@ -3037,7 +3147,7 @@ def _run_application(
                     # 普通消息保留“纯消息”身份，重放时不会再被当成命令或透传；
                     # 插件命令只发用户自己输入的正文，不带粘贴展开内容，且保持命令文本身份。
                     outgoing = text if plugin else paste_mod.PlainMessage(message)
-                    if queue_only:
+                    if queue_only or controller.compacting:
                         controller.enqueue(outgoing)
                     else:
                         # 运行中提交消息 = 温和插话：等当前工具结束后打断并发送。
@@ -3068,6 +3178,9 @@ def _run_application(
                     prompt = build_continue_prompt(state.goal) if state.work_mode == "goal" else action
                     start_turn(prompt, auto_goal=True)
                 return
+            if text == "/compact":
+                if start_host_compaction():
+                    return
             handled = False
             if text:
                 handled = run_report(text) if is_report(text) else handle_command(state, text)
@@ -3134,6 +3247,13 @@ def _run_application(
                                else {"run_id": last, "input": new_text, "fork": True})
                 return
             send_user_message(message)
+
+        def dispatch(text: str, from_queue: bool = False, queue_only: bool = False,
+                     submission: Optional[paste_mod.PasteSubmission] = None) -> None:
+            snapshot = handoff_snapshot()
+            _dispatch_impl(text, from_queue=from_queue, queue_only=queue_only, submission=submission)
+            if state.session_id == snapshot["session_id"]:
+                maybe_start_handoff(snapshot)
 
         protocol = images_mod.detect_protocol()
         image_max_bytes = int(settings.get("ui.image_max_kb")) * 1024
@@ -3398,6 +3518,11 @@ def _run_application(
                 return
 
         git_task = asyncio.create_task(git_loop())
+        if options.continue_session or options.resume:
+            tokens, previous_model = usage_ledger.latest_session_request(state.session_id)
+            if (previous_model and previous_model != state.model_id
+                    and should_auto_compact(tokens, state.window(), settings)):
+                start_host_compaction()
         pending = options.message
         draft = ""
         turn_ran = False
@@ -3436,6 +3561,7 @@ def _run_application(
                     accepted_submission["value"] = None
                 before_owner = state.delegation_owner
                 before_session = state.session_id
+                before_handoff = handoff_snapshot()
                 had_plan = controller is not None and controller.plan_proposal is not None
                 try:
                     if from_startup and text.lstrip().startswith(">"):
@@ -3451,6 +3577,7 @@ def _run_application(
                 if state.session_id != before_session:
                     tool_details.clear()
                     reload_session_hud()
+                    maybe_start_handoff(before_handoff, session_changed=True)
                 elif had_plan and controller is not None and controller.plan_proposal is None:
                     start_idle_aux()
                 if text.strip():

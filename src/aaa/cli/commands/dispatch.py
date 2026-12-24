@@ -1,6 +1,7 @@
 """命令分派：把 `/x` 路由到各命令族，行首 `>` 透传给用户 shell；路由本身保持薄。"""
 
 from ...config.loader import SECRET_FILE
+from ..compaction import format_compaction_result, record_result_usage
 from ..state import AppState, PartialConfigSaveError
 from ..ui import GLYPH, clear_terminal, print_help
 from .agents import _agents_command
@@ -101,8 +102,9 @@ def handle_command(state: AppState, text: str) -> bool:
         except Exception as exc:
             print(f"{GLYPH['fail']} {exc}")
             return True
+        record_result_usage(state, result)
         mark = GLYPH["ok"] if getattr(result, "compacted", False) else GLYPH["dot"]
-        print(f"{mark} {getattr(result, 'message', result)}")
+        print(f"{mark} {format_compaction_result(result)}")
         if getattr(result, "compacted", False):
             state.context_tokens = None
         return True

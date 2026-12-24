@@ -4,6 +4,13 @@
 
 上下文压缩的参数与派生规则。只提供构造 Agno `Compaction` 所需的取值与函数，不持有会话、不执行压缩——压缩触发与折叠由 Agno 完成。
 
+## 自动压缩与 handoff
+
+- 上下文压缩始终由 Agno `Compaction` / `Agent.compact()` 执行；本模块只提供阈值与参数，不持有会话、不执行压缩。
+- 宿主触发点（模型/会话/角色/续接/分叉切换 handoff、轮前预检、手动 `/compact`）由 `cli` 经 Agno 公开入口调用并显示进度与中文结果，设计见 [`docs/compaction-design.md`](../../../docs/compaction-design.md)。
+- `context.auto_compact` 只控制宿主自动触发（切换 handoff 与轮前预检），不关闭 Agno 原生阈值压缩、溢出恢复与手动 `/compact`。
+- 手动/宿主触发压缩的摘要用量经 `cli.compaction.record_result_usage` 写入 `aaa_aux_usage`（`model_type=chat`、`purpose=compaction`），由账本同步到 `/usage`，与运行内 `compaction_model` 同归 `chat` 分组；活动行与结果映射在 `cli/compaction.py`。
+
 ## 拥有者与不变量
 
 - 所有取值来自 `config.toml`：`context.history_runs`、`context.compaction_budget`、`context.threshold_ratio`、`context.threshold_reserve`。

@@ -52,6 +52,7 @@ from ..runtime.workflow_tools import (
     workflow_save_approvals,
 )
 from . import picker
+from .compaction import ACTIVITY_LABELS, format_compacted_detail
 from .errors import display_message, identify_event, identify_exc
 from .render import MarkdownStream, render_diff, sanitize
 from .ui import (
@@ -651,13 +652,15 @@ class HumanEmitter:
                 return
             category = str(data.get("category") or "")
             if category == "compaction":
-                parts: List[str] = ["已压缩上下文"]
-                if data.get("messages_compacted"):
-                    parts.append(f"{data['messages_compacted']} 条消息")
-                before, after = data.get("tokens_before"), data.get("tokens_after")
-                if before is not None and after is not None:
-                    parts.append(f"{_fmt_tokens(before)} → {_fmt_tokens(after)} tokens")
-                self._guide_line("  ", GLYPH["dot"], " · ".join(parts), text_token="muted")
+                self._guide_line(
+                    "  ", GLYPH["dot"],
+                    format_compacted_detail(
+                        data.get("messages_compacted"),
+                        data.get("tokens_before"),
+                        data.get("tokens_after"),
+                    ),
+                    text_token="muted",
+                )
             elif category == "memory":
                 items = list(data.get("items") or ())
                 count = int(data.get("count") or len(items))
@@ -1486,7 +1489,7 @@ def _drain(
                 elif isinstance(event, agent_events.CompactionStartedEvent):
                     _close_reasoning()
                     if interactive_render:
-                        render.event("activity_start", category="compaction", label="会话消息压缩中…")
+                        render.event("activity_start", category="compaction", label=ACTIVITY_LABELS["compaction"])
                 elif isinstance(event, agent_events.CompactionCompletedEvent):
                     if interactive_render:
                         render.event(
@@ -1500,7 +1503,7 @@ def _drain(
                 elif isinstance(event, agent_events.MemoryUpdateStartedEvent):
                     _close_reasoning()
                     if interactive_render:
-                        render.event("activity_start", category="memory", label="记忆整理记录中…")
+                        render.event("activity_start", category="memory", label=ACTIVITY_LABELS["memory"])
                 elif isinstance(event, agent_events.MemoryUpdateCompletedEvent):
                     if interactive_render:
                         memories = getattr(event, "memories", None) or []
@@ -1541,7 +1544,7 @@ def _drain(
                         render.event("activity_done", category="hook", phase="post", name=name, duration=dur)
                 elif isinstance(event, agent_events.CompressionStartedEvent):
                     if interactive_render:
-                        render.event("activity_start", category="compression", label="压缩工具结果中…")
+                        render.event("activity_start", category="compression", label=ACTIVITY_LABELS["compression"])
                 elif isinstance(event, agent_events.CompressionCompletedEvent):
                     if interactive_render:
                         render.event(
@@ -1553,7 +1556,7 @@ def _drain(
                         )
                 elif isinstance(event, agent_events.SessionSummaryStartedEvent):
                     if interactive_render:
-                        render.event("activity_start", category="session_summary", label="生成会话摘要中…")
+                        render.event("activity_start", category="session_summary", label=ACTIVITY_LABELS["session_summary"])
                 elif isinstance(event, agent_events.SessionSummaryCompletedEvent):
                     if interactive_render:
                         render.event("activity_done", category="session_summary")

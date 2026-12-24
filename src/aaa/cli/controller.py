@@ -111,12 +111,21 @@ class Controller:
         self.goal_delay_seconds = 0.0
         # 轮次结束回调（刷新 HUD 后、回到空闲时）：供输入预测与空闲回顾在 UI 线程调度。
         self.turn_done = None
+        # 宿主发起的上下文压缩（切模型 handoff / 轮前预检 / 手动 /compact）：不可取消的
+        # 前台后台任务；期间 busy 为真、活动行显示压缩文案、普通输入排队。
+        self.compaction_started_at: Optional[float] = None
 
     def elapsed_seconds(self) -> int:
         """本轮已耗时的整数秒；空闲为 0。"""
-        if self.started_at is None or not self.busy:
+        if self.started_at is None or self.handle is None:
             return 0
         return int(time.monotonic() - self.started_at)
+
+    def compaction_elapsed_seconds(self) -> int:
+        """当前宿主压缩任务已耗时的整数秒；未压缩为 0。"""
+        if self.compaction_started_at is None:
+            return 0
+        return int(time.monotonic() - self.compaction_started_at)
 
     def background_counts(self) -> Optional[dict]:
         """后台委派快照：运行中数与已完成待领取数；无后台时返回 None。"""
@@ -171,8 +180,12 @@ class Controller:
         self.background_paused = False
 
     @property
+    def compacting(self) -> bool:
+        return self.compaction_started_at is not None
+
+    @property
     def busy(self):
-        return self.handle is not None
+        return self.handle is not None or self.compacting
 
     def redraw(self):
         try:
@@ -205,6 +218,49 @@ class Controller:
         emitter = InteractiveEmitter(self.loop, self.deliver, token, self.session_id)
         self.loop.create_task(self._run(worker, emitter, handle, token, user_turn))
         self.redraw()
+
+    def start_compaction(self, worker, on_done):
+        """在后台线程执行一次不可取消的宿主压缩任务。
+
+        `worker()` 返回 Agno `CompactionResult`；`on_done(result, error)` 在 UI 线程调用，
+        排在压缩任务结束之后、自动派发排队消息之前（可在此启动预检延后的本轮）。
+        """
+        if self.busy or self.shutdown:
+            return False
+        self.compaction_started_at = time.monotonic()
+        self.phase = "compacting"
+        self.done.clear()
+        self.redraw()
+
+        async def _run_compaction() -> None:
+            result = None
+            error = None
+            try:
+                result = await asyncio.to_thread(worker)
+            except Exception as exc:
+                error = exc
+                logger.exception("foreground compaction failed")
+            self.compaction_started_at = None
+            if self.phase == "compacting":
+                self.phase = "idle"
+            if self.shutdown:
+                self.done.set()
+                self.redraw()
+                return
+            try:
+                on_done(result, error)
+            except Exception:
+                logger.exception("compaction completion callback failed")
+            if not self.shutdown and not self.busy and not self.queue_paused and self.queue:
+                self._dispatch_queue_head()
+            if not self.shutdown and not self.busy:
+                self._wake_background()
+            if not self.busy:
+                self.done.set()
+            self.redraw()
+
+        self.loop.create_task(_run_compaction())
+        return True
 
     async def _run(self, worker, emitter, handle, token, user_turn):
         summary = {"error": True}
@@ -421,7 +477,7 @@ class Controller:
 
     def cancel(self):
         """立即打断：直接请求原生取消；温和插话挂起时升级为立即打断。"""
-        if not self.busy:
+        if not self.busy or self.compacting:
             return
         if self.background is not None:
             self.background.interrupt_wait()
@@ -517,10 +573,13 @@ class Controller:
     def stop_and_send(self, text):
         """温和插话：登记「停止后发送」，等当前工具结束后打断，随即带着现场发出。
 
-        已有插话挂起时转为排队；空闲或退出流程返回 False。
+        已有插话挂起时转为排队；压缩任务期间改为普通排队；空闲或退出流程返回 False。
         """
         if not self.busy or self.shutdown:
             return False
+        if self.compacting:
+            self.enqueue(text)
+            return True
         if self.background is not None:
             self.background.interrupt_wait()
         if self.handle["cancel_requested"] and self.handle.get("cancel_gentle"):

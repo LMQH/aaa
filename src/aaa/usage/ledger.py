@@ -110,6 +110,14 @@ FROM usage_bases
 WHERE session_id = ?
 """
 
+SELECT_LATEST_SESSION_REQUEST = """
+SELECT input_tokens, model_id
+FROM usage_events
+WHERE session_id = ? AND (model_type = 'model' OR model_type LIKE 'model:%')
+ORDER BY created_at DESC, run_updated_at DESC
+LIMIT 1
+"""
+
 AUX_SELECT = """
 SELECT request_id, occurred_at, session_id, cwd, model_type, purpose,
        channel, model_id, provider, input_tokens, output_tokens,
@@ -169,6 +177,31 @@ def record_base(session_id: str, usage: Tuple[int, int, int, int], cost: Optiona
         connection.commit()
     finally:
         connection.close()
+
+
+def latest_session_request(
+    session_id: str, usage_db: Optional[Path] = None,
+) -> Tuple[Optional[int], Optional[str]]:
+    """该会话账本里最近一次主模型请求的 `(input_tokens, model_id)`；只读。
+
+    只用于宿主切换会话时的压缩阈值判断；账本缺失、表未建或无记录一律返回 `(None, None)`，
+    不触发猜测。
+    """
+    path = Path(usage_db) if usage_db is not None else Path(USAGE_FILE)
+    if not path.exists():
+        return None, None
+    connection = None
+    try:
+        connection = _open_readonly(path)
+        row = connection.execute(SELECT_LATEST_SESSION_REQUEST, (session_id,)).fetchone()
+        if row is None:
+            return None, None
+        return int(row[0] or 0), (str(row[1]) if row[1] else None)
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return None, None
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def session_totals(session_id: str, usage_db: Path = USAGE_FILE) -> SessionTotals:

@@ -73,6 +73,7 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
         "ui.token_counters",
     ),
     "model": (
+        "context.auto_compact",
         "context.history_runs",
         "context.threshold_ratio",
         "context.compaction_budget",
@@ -211,6 +212,7 @@ SHORT_LABELS: Dict[str, str] = {
     "context.compaction_budget": "压缩保留预算",
     "context.threshold_ratio": "压缩触发比例",
     "context.threshold_reserve": "压缩预留余量",
+    "context.auto_compact": "自动压缩上下文",
     "images.max_per_request": "单轮图片预算",
     "model.timeout": "模型请求超时",
     "model.retries": "模型重试次数",

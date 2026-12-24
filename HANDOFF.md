@@ -161,3 +161,12 @@
 - 结果：GitHub Actions 运行 `49872640249` 全部成功（preflight、build、ubuntu/macos/windows smoke、draft-release）；草稿 Release 已正式发布为 `v0.2.1`，包含 wheel、sdist、`SHA256SUMS`、`install.{sh,ps1,cmd}`、`uninstall.{sh,ps1,cmd}`；`scripts/release.py verify v0.2.1` 通过（`draft=False`）；PyPI/testPyPI 均可查到 `0.2.1`；隔离安装输出 `aaa 0.2.1`；latest `SHA256SUMS` 与本地哈希一致。
 - 证据位置：https://github.com/LMQH/aaa/releases/tag/v0.2.1；GitHub Actions run `49872640249`；PyPI / testPyPI JSON；本地 `dist/SHA256SUMS`。
 - 未覆盖风险：CI OIDC 自动发布未启用，后续版本仍由本机 `uv publish` 执行；Windows CMD 卸载入口与延迟批处理分支未单独实机验证。
+
+### 上下文自动 handoff、压缩可见性与提示文案（2026-12-24）
+
+- 日期与环境：2026-12-24，macOS arm64，项目 `.venv`（Python 3.13）；离线单元、PTY 假模型走查与真实 subprocess 测试（不联网业务 API）。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_compaction tests.test_cli_controller tests.test_cli_disclosure tests.test_cli_settings tests.test_cli_run_lifecycle tests.test_aux_usage`；`uvx --offline ruff==0.17.6 check`；`tests/e2e.py --pty --only P2.14`；另用隔离 PTY 假模型走查 `/compact`（含中文状态结果）、达到阈值后提交新一轮出现「正在压缩上下文…」并继续本轮、`/model` 切模型触发 handoff 并输出中文结果。
+- 预期依据：`docs/compaction-design.md` 与 `src/aaa/{context,config,cli}/DESIGN.md` 中自动压缩、handoff、文案映射与不变量。
+- 结果：定向回归 117 项全部通过；ruff 全部通过；P2.14 PTY PASS（活动行显示「模型预填充…」且 Esc 行为保持）。完整 `./tests/run.sh` 运行 **1206 项**：1 项环境相关既有失败、2 项跳过；全部新增与相关用例通过。手动 PTY 走查：`/compact` 显示「正在压缩上下文…」并输出中文结论；轮前预检在真实 `input_tokens` 达阈值时先压缩再继续本轮；`/model` 切换后出现 handoff 压缩并给出中文结果；`/config context.auto_compact` 键在设置面板归「模型与上下文」且可切换。
+- 证据位置：`tests/test_compaction.py`、`src/aaa/cli/compaction.py`、`src/aaa/cli/{app,controller,run}.py`、`src/aaa/cli/commands/dispatch.py`、`src/aaa/config/settings.py`、`src/aaa/cli/settings_view.py`、`src/aaa/usage/ledger.py`、`docs/compaction-design.md`、`src/aaa/{cli,config,context}/DESIGN.md`、`tests/test_cli_disclosure.py`、`tests/pty_cases.py`。
+- 未覆盖风险：Agno 3.1.12 溢出恢复（场景 E）不产生压缩事件，按决定不额外探测，期间仅沿用「等待模型响应…」等待状态；摘要模型使用切换后的新模型，小模型/本地模型摘要失败仍按 `summary_failed` 中文提示且不回滚切换；`tests.test_cli_update.RealUvUpgradeTest.test_upgrades_exact_version_pinned_install` 在完整回归中因 `uv tool install @latest` 解析到已发布 0.2.1 而失败，与本轮改动无关（未修改 update 模块）。

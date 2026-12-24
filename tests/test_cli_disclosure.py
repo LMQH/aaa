@@ -379,14 +379,14 @@ class ControllerActivityTrackingTest(unittest.TestCase):
         ctrl._track_tools("reasoning_tokens", {"tokens": 64})
         self.assertEqual(ctrl.thinking_tokens, 192)
 
-        ctrl._track_tools("activity_start", {"category": "compaction", "label": "会话消息压缩中…"})
+        ctrl._track_tools("activity_start", {"category": "compaction", "label": "正在压缩上下文…"})
         self.assertEqual(ctrl.stage, "activity")
-        self.assertEqual(ctrl.current_activity, "会话消息压缩中…")
+        self.assertEqual(ctrl.current_activity, "正在压缩上下文…")
 
         ctrl._track_tools("content", {})
         self.assertEqual(ctrl.stage, "streaming")
 
-        ctrl._track_tools("activity_start", {"category": "memory", "label": "记忆整理记录中…"})
+        ctrl._track_tools("activity_start", {"category": "memory", "label": "正在整理记忆…"})
         self.assertEqual(ctrl.stage, "activity")
         ctrl._track_tools("activity_done", {"category": "memory"})
         self.assertEqual(ctrl.stage, "wrapping")  # 回复已流出：轮末活动结束进入收尾
