@@ -65,7 +65,11 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 
 ### 委派
 
-让主 Agent 创建并试跑 Agent、Team 或 Workflow 即可使用委派。Workflow 除编排 Agent、Team 与子 Workflow 外，支持受 OS 沙箱与危险命令守卫约束的确定性 `command` 步骤（shell 命令或私有随包脚本 `scripts`）及按成功/失败、包含、相等分流的 `condition`。任务统一后台执行；主 Agent 如果本轮用得上结果，可以调用 `wait_agent`，否则结果回来会在会话空闲后交还。等待超时不取消任务。非交互模式会处理本次未领取的委派结果再退出。定义默认临时，经你人工审阅确认（含随包脚本预览）保存后新会话可复用；需要审批的子任务动作直接拒绝，不弹出子任务审批。
+让主 Agent 创建并试跑 Agent 或 Team 即可使用委派；结果统一后台执行，主 Agent 本轮用得上时可调用 `wait_agent`，否则结果回来会在会话空闲后交还，等待超时不取消任务。非交互模式会处理本次未领取的委派结果再退出。定义默认临时，经人工审阅确认后新会话可复用；需要审批的子任务动作直接拒绝，不弹出子任务审批。`delegate_task` 可用 `workflow:<名>` 触发独立 Workflow（文本输入）。
+
+### 独立 Workflow
+
+Workflow 是单独定义、保存与运行的编排资产：可组合私有/已保存 Agent 与 Team、共享角色，以及受 OS 沙箱与危险命令守卫约束的确定性 `command` 步骤（shell 命令或私有随包脚本 `scripts`）、`parallel`、`condition`、`loop`（必须指定 `max_iterations`，零依赖谓词结束条件）、`router`（零依赖谓词分支）；声明 `inputs` 时按 JSON Schema 子集校验结构化输入。定义默认临时，经 `/workflow` 或主 Agent 的 `save_workflow` 人工确认后落盘到 `~/.aaa/data/workflows/`（含只读随包脚本）。步骤级 `human_review` 仅交互式前台 `/workflow run` 支持，可暂停后继续；后台工具/委派含 `human_review` 在启动前拒绝。`/workflow` 支持 `list`、`show <名>`、`run <名> [输入]`（有 `inputs` schema 时输入 JSON 对象，否则文本）与 `runs [名称|run_id]`；`/workflow runs` 查看本会话运行记录，后台运行与委派共用 `wait_agent` 与自动交付，用量并入账本。
 
 ## 命令一览
 
@@ -81,6 +85,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `/plan` | 进入规划模式；再敲一次切回 `default` |
 | `/goal` | `/goal <目标>` 开始只读澄清；无参数审阅契约或管理目标 |
 | `/work` | 审阅自定义模式契约、管理当前会话任务；`/work [模式名] status\|pause\|resume\|stop\|clear` |
+| `/workflow` | 独立 Workflow 资产：`list` / `show <名>` / `run <名> [输入]` / `runs [名称\|run_id]` |
 | `/<自定义模式>` | 切换模式或带正文发起任务，见「工作模式」节 |
 | `/compact` | 立即压缩当前 Agent 会话 |
 | `/usage` | 用量与花费面板：模型类型页签（全部 / 对话 / 记忆 / 基础功能 / 目标判定 / 知识向量 / 记忆向量）用 `Tab`/`Shift+Tab` 切换，周期页签（今天 / 近3天 / 近一周 / 近30天 / 累计）用 `←→` 切换；`/usage <粒度>` 直达 |

@@ -71,9 +71,11 @@ Agno 的 run 只记 provider 类名（`"OpenAI"`），区分不了同一模型�
 - `cost.billable_input(input_tokens, cache_read_tokens, provider) -> int`：按输入单价计费的输入，
   输入已含缓存读的协议先扣掉缓存读。
 - `cost.multiplier(cost, at) -> float`：低谷窗口内返回 `off_peak.multiplier`。
-- `ledger.sync(price, sessions_db, usage_db, delegation_db=None) -> SyncResult`：
+- `ledger.sync(price, sessions_db, usage_db, delegation_db=None, workflow_db=None) -> SyncResult`：
   增量入账 + 补算；只重读账本里没有或入库后又更新过的 run，并把 `sessions.db` 中新增的
-  `aaa_aux_usage` 记录导入辅助账本。`delegation_db` 是委派子任务库，由调用方显式传入。
+  `aaa_aux_usage` 记录导入辅助账本。`delegation_db` 是委派子任务库、`workflow_db` 是独立 Workflow
+  运行库，由调用方显式传入；二者都靠 `aaa_parent_session_id` / `aaa_model_channels` 归到发起主会话，
+  Workflow 用量从 `WorkflowMetrics.steps[*].metrics.details` 展开。
 - `ledger.session_totals(session_id, usage_db) -> SessionTotals`：该会话及其派出子任务
   与辅助调用的用量和金额合计，加上分叉时继承的累计；账本或记录不存在时全为零。
 - `ledger.cost_events(events, price, at) -> float | None`：逐条

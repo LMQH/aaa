@@ -132,8 +132,11 @@ class Controller:
         if self.shutdown or owner != self.state.delegation_owner:
             return
         status = {"completed": "已完成", "error": "失败", "cancelled": "已取消",
-                  "unavailable": "结果读取失败"}[result["status"]]
-        print(f"{GLYPH['dot']} 后台任务 {result['batch_id']}/{result['index'] + 1} {status}")
+                  "unavailable": "结果读取失败"}.get(result.get("status"), str(result.get("status")))
+        if result.get("kind") == "workflow":
+            print(f"{GLYPH['dot']} 后台 Workflow {result.get('workflow', '?')} {status}")
+        else:
+            print(f"{GLYPH['dot']} 后台任务 {result['batch_id']}/{result['index'] + 1} {status}")
         self._wake_background()
         self.redraw()
 

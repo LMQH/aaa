@@ -4,7 +4,7 @@
 
 **主 Agent 是 aaa 的执行基座。** CLI 启动时装配主 Agent；新建或续聊只选择会话，不切换执行体类型。交互和非交互请求都由 Agno 原生 `Agent.run()` 执行，审批暂停后用原生 `Agent.continue_run()` 续跑。主模型在自己的循环里决定何时调用工具、何时答复用户，CLI 不接管模型决策。
 
-**委派统一走 Agno 原生后台。** 主 Agent 调用工具派活，不切换主会话执行体；模型自行决定是否调用 `wait_agent` 等待结果。未在本轮领取的结果由宿主在回合边界交还，已领取的结果不重复开启新轮。[委派机制](delegation-design.md)维护工具和交付契约。
+**委派统一走 Agno 原生后台。** 主 Agent 调用工具派活，不切换主会话执行体；模型自行决定是否调用 `wait_agent` 等待结果。未在本轮领取的结果由宿主在回合边界交还，已领取的结果不重复开启新轮。[委派机制](delegation-design.md)维护 Agent/Team 委派工具和交付契约；独立 Workflow 资产见 [`src/aaa/workflow/DESIGN.md`](../src/aaa/workflow/DESIGN.md)。
 
 ## 一、五层职责与 Agno 的边界
 
@@ -31,7 +31,8 @@ Agno 拥有全部**执行点**：消息拼装、工具循环、压缩触发、�
 src/aaa/
 ├── config/      # secret.yaml（渠道/密钥）+ config.toml（可调设置）：IO、归一、探查
 ├── model/       # 模型身份与构造：provider 值对象 + catalog 解析
-├── runtime/     # Agent 装配与进程日志
+├── runtime/     # Agent 装配、委派工具与独立 Workflow 运行装配
+├── workflow/    # 独立 Workflow 定义、注册表与 Agno 装配
 ├── context/     # 上下文参数（压缩阈值、保留尾轮数、摘要预算）
 ├── boundary/    # 权限策略：正交的 SandboxPolicy / ApprovalPolicy、危险清单与三态 judge；不执行、不装配工具
 ├── sandbox/     # OS 级子进程写隔离：macOS Seatbelt / Linux bwrap / Windows 占位，严格 fail closed
@@ -48,8 +49,9 @@ src/miniviking/  # 随 aaa 分发的外置记忆引擎：文件树事实源 + SQ
 依赖方向单向，下层不 import 上层：
 
 ```text
-cli     → runtime, model, boundary, sandbox, config, context, sessions, usage, memory, knowledge
-runtime → model, boundary, sandbox, config, context, tools, memory, knowledge
+cli     → runtime, workflow, model, boundary, sandbox, config, context, sessions, usage, memory, knowledge
+runtime → workflow, model, boundary, sandbox, config, context, tools, memory, knowledge
+workflow → agno, boundary, sandbox, config
 sessions→ model, config
 usage   → config, model
 config  → model, boundary
@@ -101,6 +103,10 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 命令与子进程在受限模式（`read-only` / `workspace-write`）下经 `sandbox` 执行 **OS 级文件写硬隔离**（首版已实现 macOS Seatbelt 与 Linux `bubblewrap`；Windows OS 沙箱列为后置专项，显式上报不可用并由外层降级为逐条确认或硬拒）。内置文件工具留在进程内消费同一份 `SandboxPolicy` 按 `realpath` 强校验写入，并取消 `.env*`/`*.pem`/`.ssh` 等敏感读排除以与命令读语义统一（`grep`/`find` 仅保留大目录剪枝）。OS 沙箱专注文件写隔离，读与网络不在沙箱层拦截；完整机制见 [`sandbox-design.md`](sandbox-design.md) 与 [`src/aaa/sandbox/DESIGN.md`](../src/aaa/sandbox/DESIGN.md)。
 
+**独立 Workflow 资产边界**
+
+Workflow 与 Agent/Team 委派分属不同资产与运行库：定义使用 `{name, description?, inputs?, actors?, scripts?, sandbox_mode?, steps}`，`actors` 中是私有 Agent/Team 与嵌套 workflow，`public:<name>` 只引用已保存 Agent/Team（共享角色可作为 agent 回退）；`inputs` 的 JSON Schema 子集编译为 Agno `Workflow.input_schema`；`loop` / `router` / `condition` 均使用零依赖 callable 谓词。确定性步骤只允许受 OS 沙箱与危险命令守卫约束的 `command` / `scripts` 子进程；不开放任意 Python executor、`Step(executor=fn)`、CEL 或模型临场代码进主进程。后台与委派运行固定 `APPROVAL_NEVER` 并在启动前拒绝任何 `human_review`（含嵌套）；步骤级 HITL 仅交互式前台 `/workflow run` 可用，经 Agno 原生 `continue_run` / `acontinue_run` 续跑。详细机制与不变量见 [`src/aaa/workflow/DESIGN.md`](../src/aaa/workflow/DESIGN.md)。
+
 **数据位置与生命周期**
 
 | 路径 | 内容 | 生命周期 |
@@ -110,6 +116,8 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 | `~/.aaa/engine/` | 共享 miniviking 引擎根（`engine-client.toml` 可覆盖）：`vault/`、`models/`、`state.sqlite3`、`config.toml`、`policy.toml`、`logs/`、`run/` | aaa 管理；`aaa uninstall` 停止并清理；旧 per-Agent miniviking 数据迁移至此 |
 | `~/.aaa/engine-client.toml` | 共享 miniviking engine root / auto_start 与第三方服务记录（含脱敏凭据） | aaa 管理；0600；卸载随主目录清理，不停止外部服务 |
 | `~/.aaa/memory_services/` | `aaa.memory_services` 插件本地文件与可选静态 sidecar | aaa 卸载随主目录清理；entry point 插件由包管理器处理 |
+| `~/.aaa/data/workflows/` | 独立 Workflow 定义 `<name>.json` 与只读随包脚本 `<name>.scripts/<workflow>/<file>` | 经 HITL 保存后持久；临时定义仅在会话内存 |
+| `~/.aaa/data/workflow-runs.db` | 独立 Workflow 运行记录（Agno Workflow run 与步骤事件） | 与委派运行库分开，供运行记录与用量归因同步 |
 | `~/.aaa/data/usage.db` | 用量账本：终态 run 与辅助调用的模型类型 × 渠道 × 模型 token 与冻结金额 | 派生数据，可删除重建 |
 | `~/.aaa/logs/aaa.log` | 运行日志 | 超过 `log.max_bytes` 轮转，保留 `.1`、`.2` |
 | `~/.aaa/history` | 输入历史 | 由 prompt-toolkit 维护 |

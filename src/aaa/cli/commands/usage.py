@@ -7,7 +7,7 @@ import sys
 from datetime import datetime
 from functools import lru_cache, partial
 
-from ...config.paths import DELEGATION_RUNS_FILE
+from ...config.paths import DELEGATION_RUNS_FILE, WORKFLOW_RUNS_FILE
 from ...usage import ledger, report
 from ..state import AppState
 from ..ui import GLYPH, display_width, ellipsize, emit, pad
@@ -38,7 +38,10 @@ def _usage_command(state: AppState, argument: str) -> None:
         return
     warning = ""
     try:
-        ledger.sync(price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE)
+        ledger.sync(
+            price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE,
+            workflow_db=WORKFLOW_RUNS_FILE,
+        )
     except Exception as exc:
         warning = f"{GLYPH['fail']} 用量同步失败，仅显示已有记录：{exc}"
 

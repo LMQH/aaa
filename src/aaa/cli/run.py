@@ -45,6 +45,12 @@ from ..runtime.delegation import (
     parent_run_id,
     save_approvals,
 )
+from ..runtime.workflow_tools import (
+    RUN_WORKFLOW_TOOL,
+    SAVE_WORKFLOW_TOOL,
+    describe_save_workflow,
+    workflow_save_approvals,
+)
 from . import picker
 from .errors import display_message, identify_event, identify_exc
 from .render import MarkdownStream, render_diff, sanitize
@@ -114,6 +120,12 @@ def tool_summary(name: str, args) -> str:
         definition = args.get("definition")
         entry = definition.get("entry") if isinstance(definition, dict) else ""
         return f"{name} {entry or _first_str(args, 'name', 'path')}".rstrip()
+    if name == SAVE_WORKFLOW_TOOL:
+        definition = args.get("definition")
+        entry = definition.get("name") if isinstance(definition, dict) else ""
+        return f"{name} {entry or _first_str(args, 'name', 'path')}".rstrip()
+    if name == RUN_WORKFLOW_TOOL:
+        return f"{name} {_first_str(args, 'name')}".rstrip()
     if name == "web_search":
         return f"{name} {_first_str(args, 'query')}".rstrip()
     if name.startswith("todo_"):
@@ -276,6 +288,8 @@ def _batch_change_note(result) -> Optional[str]:
     changed = payload.get("changed_files") or []
     tasks = payload.get("tasks") or []
     refused = [item for item in tasks if isinstance(item, dict) and item.get("refusals")]
+    if payload.get("refusals"):
+        refused.append({"refusals": payload["refusals"]})
     if not changed and not refused:
         return None
     parts: List[str] = []
@@ -820,6 +834,14 @@ def _describer_for(agent: Agent, name: str):
     return None
 
 
+def _run_workflow_describer_for(agent: Agent):
+    for tool in getattr(agent, "tools", None) or ():
+        describer = getattr(tool, "run_describer", None)
+        if describer is not None and getattr(tool, "name", None) == RUN_WORKFLOW_TOOL:
+            return describer
+    return None
+
+
 def _tool_meta_for(agent: Agent, name: str) -> tuple[Optional[bool], bool]:
     """从装配好的工具读取只读/必问元数据（MCP `readOnlyHint` 与扩展声明）。"""
     for tool in getattr(agent, "tools", None) or ():
@@ -843,6 +865,7 @@ def approve_requirements(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     tool_meta_lookup=None,
+    run_workflow_describer=None,
 ) -> None:
     """逐个处理暂停的要求；拒绝只废掉该次调用，本轮继续。
 
@@ -895,10 +918,27 @@ def approve_requirements(
             settle(False, reason)
             emitter.event("rejected", message=f"{name}：{reason}")
 
-        if name == SAVE_TOOL:
-            grants = save_approvals.get()
-            definition = args.get("definition") if isinstance(args, dict) else None
-            description = describe_save(definition, detail=confirm_detail) if isinstance(definition, dict) else None
+        if name in (SAVE_TOOL, SAVE_WORKFLOW_TOOL):
+            if name == SAVE_WORKFLOW_TOOL:
+                grants = workflow_save_approvals.get()
+                definition = args.get("definition") if isinstance(args, dict) else None
+                legacy = False
+                description = (
+                    describe_save_workflow(definition, detail=confirm_detail)
+                    if isinstance(definition, dict) else None
+                )
+            else:
+                grants = save_approvals.get()
+                definition = args.get("definition") if isinstance(args, dict) else None
+                defs = definition.get("definitions") if isinstance(definition, dict) else None
+                legacy = isinstance(defs, dict) and any(
+                    isinstance(spec, dict) and spec.get("kind") == "workflow"
+                    for spec in defs.values()
+                )
+                description = describe_save(definition, detail=confirm_detail) if isinstance(definition, dict) else None
+            if legacy:
+                reject("旧 Workflow 委派包不再支持；请改用独立 Workflow 资产")
+                continue
             if (
                 grants is not None
                 and approval != APPROVAL_NEVER
@@ -915,7 +955,7 @@ def approve_requirements(
             record_deny(name, args, reason)
             settle(False, reason)
 
-        if name == DELEGATE_TOOL:
+        if name in (DELEGATE_TOOL, RUN_WORKFLOW_TOOL):
             verdict, reason = judge(
                 name, args, effective_base, judge_mode or MODE_READ,
                 approval=approval, sandbox_available=sandbox_available, policy=sandbox_policy_obj,
@@ -926,7 +966,11 @@ def approve_requirements(
             if verdict == JUDGE_DENY:
                 deny_req(reason or "策略拒绝")
                 continue
-            description = delegate_describer(args, confirm_detail) if delegate_describer else None
+            describer = (
+                delegate_describer if name == DELEGATE_TOOL
+                else run_workflow_describer
+            )
+            description = describer(args, confirm_detail) if describer else None
             if ask(name, args, description=description, allow_always=False):
                 settle(True)
             else:
@@ -1263,6 +1307,7 @@ def _drain(
         reasoning_redacted = False
 
     save_token = save_approvals.set({})
+    workflow_save_token = workflow_save_approvals.set({})
     override_token = approved_overrides.set({})
 
     parent_token = parent_run_id.set(None)
@@ -1584,6 +1629,7 @@ def _drain(
                 judge_mode=judge_mode, confirm_detail=confirm_detail,
                 memory=memory, tool_allows=tool_allows,
                 delegate_describer=_describer_for(agent, DELEGATE_TOOL),
+                run_workflow_describer=_run_workflow_describer_for(agent),
                 approval=approval,
                 sandbox_available=sandbox_available,
                 sandbox_policy_obj=sandbox_policy_obj,
@@ -1632,6 +1678,7 @@ def _drain(
         render.event("error", message=str(exc), error_type=error_type, error_id=error_id)
     finally:
         save_approvals.reset(save_token)
+        workflow_save_approvals.reset(workflow_save_token)
         approved_overrides.reset(override_token)
         parent_run_id.reset(parent_token)
         batch_owner.reset(owner_token)

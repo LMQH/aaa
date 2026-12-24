@@ -60,7 +60,13 @@ from ..config.migration import (
     migrate_legacy_layout,
     migration_notice,
 )
-from ..config.paths import ANIMATIONS_DIR, DB_FILE, DELEGATION_RUNS_FILE, HISTORY_FILE
+from ..config.paths import (
+    ANIMATIONS_DIR,
+    DB_FILE,
+    DELEGATION_RUNS_FILE,
+    HISTORY_FILE,
+    WORKFLOW_RUNS_FILE,
+)
 from ..config.settings import load_settings
 from ..context.params import compact_threshold
 from ..memory import MemoryEngineError
@@ -3242,7 +3248,10 @@ def _run_application(
             # 用量与花费从账本回填：先同步终态 run（含委派子任务库），再取本会话及其子任务的合计。
             hud["usage"], hud["cost"] = (0, 0, 0, 0), None
             try:
-                usage_ledger.sync(price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE)
+                usage_ledger.sync(
+                    price=state.catalog.cost, delegation_db=DELEGATION_RUNS_FILE,
+                    workflow_db=WORKFLOW_RUNS_FILE,
+                )
                 totals = usage_ledger.session_totals(state.session_id)
                 hud["usage"], hud["cost"] = totals.usage, totals.cost
             except Exception:

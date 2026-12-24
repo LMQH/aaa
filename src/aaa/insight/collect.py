@@ -30,6 +30,9 @@ from .tokens import (
 _DELEGATION_TOOLS = frozenset({
     "register_delegation", "list_delegations", "delegate_task", "wait_agent", "save_delegation",
 })
+_WORKFLOW_TOOLS = frozenset({
+    "register_workflow", "list_workflows", "run_workflow", "save_workflow",
+})
 _PLUGIN_CREATE_TOOLS = frozenset({"create_plugin", "create_skill"})
 _BUILTIN_CATEGORIES = (
     ("文件", frozenset({
@@ -39,6 +42,7 @@ _BUILTIN_CATEGORIES = (
     ("命令", frozenset({"run_shell_command", "run_powershell", "job_output", "job_stop"})),
     ("待办", frozenset({"todo_add", "todo_list", "todo_done", "todo_start"})),
     ("委派", _DELEGATION_TOOLS),
+    ("Workflow", _WORKFLOW_TOOLS),
     ("技能", frozenset({"get_skill_instructions", "get_skill_reference", "get_skill_script"})),
     ("搜索", frozenset({"web_search"})),
     ("插件创建", _PLUGIN_CREATE_TOOLS),
@@ -349,6 +353,8 @@ def collect(state: Any) -> Insight:
     builtin_names |= _PLUGIN_CREATE_TOOLS | memory_tools
     if getattr(state, "delegation", None) is not None:
         builtin_names |= _DELEGATION_TOOLS
+    if getattr(state, "workflows", None) is not None:
+        builtin_names |= _WORKFLOW_TOOLS
     if memory == "builtin":
         builtin_names.add("update_user_memory")
     if knowledge is not None:

@@ -78,7 +78,7 @@ Windows 原生（PowerShell / CMD）前置步骤相同，最后一步换成 `scr
 - [扩展与自定义](docs/extending/README.md)：编写技能、工作模式、命令模板、MCP、记忆/知识库引擎与渠道配置。
 - [项目级扩展](docs/extending/project-extensions.md)：仓库内 `.aaa/` 扩展目录与信任门控规则。
 - [系统架构](docs/architecture.md)：五层职责边界、模块依赖方向与运行期契约。
-- [核心子系统设计](docs/delegation-design.md)：[委派机制](docs/delegation-design.md) · [OS 沙箱](docs/sandbox-design.md) · [工作模式](docs/work-mode-design.md) · [四层模型治理](docs/model-governance-design.md) · [权限](docs/permissions-design.md)。
+- [核心子系统设计](docs/delegation-design.md)：[委派机制](docs/delegation-design.md) · [独立 Workflow](src/aaa/workflow/DESIGN.md) · [OS 沙箱](docs/sandbox-design.md) · [工作模式](docs/work-mode-design.md) · [四层模型治理](docs/model-governance-design.md) · [权限](docs/permissions-design.md)。
 - [构建与发布](docs/release.md)：发版门、安装脚本与发布渠道说明。
 - [开发验证](tests/README.md)：离线回归、PTY 交互测试与真实渠道验收指南。
 

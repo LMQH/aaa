@@ -19,6 +19,7 @@ from .todos import _todos_command
 from .trust import _trust_command
 from .usage import _usage_command
 from .work import work_command
+from .workflow import _workflow_command
 
 
 def handle_command(state: AppState, text: str) -> bool:
@@ -117,6 +118,10 @@ def handle_command(state: AppState, text: str) -> bool:
 
     if text == "/work" or text.startswith("/work "):
         work_command(state, text[len("/work"):].strip())
+        return True
+
+    if text == "/workflow" or text.startswith("/workflow "):
+        _workflow_command(state, text[len("/workflow"):].strip())
         return True
 
     if text == "/default":

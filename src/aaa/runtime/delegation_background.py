@@ -12,7 +12,7 @@ from agno.db.sqlite import SqliteDb
 from agno.run.base import RunStatus
 from agno.run.concurrency import set_background_max_concurrency
 
-from ..config.paths import DELEGATION_RUNS_FILE
+from ..config.paths import DELEGATION_RUNS_FILE, WORKFLOW_RUNS_FILE
 
 logger = logging.getLogger(__name__)
 _TERMINAL = {RunStatus.completed, RunStatus.error, RunStatus.cancelled}
@@ -27,36 +27,63 @@ def _public(metadata):
     return {key: value for key, value in (metadata or {}).items() if not key.startswith("aaa_")}
 
 
+def _field(obj, name, default=None):
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _detail_usage(details, channels):
+    events = []
+    for entries in (details or {}).values():
+        for metrics in entries or []:
+            tokens = tuple(_field(metrics, name, 0) or 0 for name in (
+                "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+            ))
+            if any(tokens):
+                model_id = _field(metrics, "id", None)
+                events.append((channels.get(model_id), model_id, *tokens, _field(metrics, "provider", None)))
+    return events
+
+
 def _usage_events(output, metadata):
     """终态 run 的逐模型用量 `[(渠道, 模型, 输入, 输出, 缓存读, 缓存写, 协议)]`。
 
     渠道按派发时记在 metadata 的 `aaa_model_channels` 解析；对不上就记 None（未定价），不猜。
+    Workflow 的用量保存在 WorkflowMetrics.steps[*].metrics.details。
     """
     channels = (metadata or {}).get("aaa_model_channels") or {}
-    details = getattr(getattr(output, "metrics", None), "details", None)
-    events = []
-    for entries in (details or {}).values():
-        for metrics in entries or []:
-            tokens = tuple(getattr(metrics, name, 0) or 0 for name in (
-                "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
-            ))
-            if any(tokens):
-                model_id = getattr(metrics, "id", None)
-                events.append((channels.get(model_id), model_id, *tokens, getattr(metrics, "provider", None)))
+    metrics = getattr(output, "metrics", None)
+    details = _field(metrics, "details", None)
+    events = _detail_usage(details, channels)
+    if not events:
+        steps = _field(metrics, "steps", None) or {}
+        for step_metrics in steps.values():
+            step_run_metrics = _field(step_metrics, "metrics", None)
+            if step_run_metrics is None:
+                continue
+            events.extend(_detail_usage(_field(step_run_metrics, "details", None), channels))
     return events
 
 
 class BackgroundDelegation:
     """Agno owns execution and storage; only delivery interest is process-local."""
 
-    def __init__(self, settings, path: Path = DELEGATION_RUNS_FILE):
+    def __init__(self, settings, path: Path = DELEGATION_RUNS_FILE, *, workflow_path: Path | None = None):
         set_background_max_concurrency(int(settings.get("delegation.background_max_parallel")))
         self.settings = settings
         self.path = path
+        if workflow_path is None:
+            workflow_path = (
+                WORKFLOW_RUNS_FILE if path == DELEGATION_RUNS_FILE
+                else path.with_name("workflow-runs.db")
+            )
+        self.workflow_path = workflow_path
         self.loop = None
         self.notify = None
         self.settled = None
         self._db = None
+        self._workflow_db = None
         self._watchers = {}
         self._closed = False
         self._cancels = set()
@@ -69,6 +96,14 @@ class BackgroundDelegation:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._db = SqliteDb(db_file=str(self.path))
         return self._db
+
+    def _database_for(self, kind: str = "delegation"):
+        if kind == "workflow":
+            if self._workflow_db is None:
+                self.workflow_path.parent.mkdir(parents=True, exist_ok=True)
+                self._workflow_db = SqliteDb(db_file=str(self.workflow_path))
+            return self._workflow_db
+        return self._database()
 
     def attach(self, loop, notify, settled=None):
         self.loop, self.notify, self.settled = loop, notify, settled
@@ -129,11 +164,11 @@ class BackgroundDelegation:
         if self.notify is not None:
             self.notify(owner, {**_public(metadata), "status": "unavailable", "run_id": run_id})
 
-    def submit(self, owner, metadata, runnable, text, finish, *, cleanup=None):
+    def submit(self, owner, metadata, runnable, text, finish, *, cleanup=None, kind="delegation"):
         """Called by the existing synchronous foreground worker; wait for the native receipt only."""
         return Context().run(
             asyncio.run_coroutine_threadsafe,
-            self._submit(owner, metadata, runnable, text, finish, cleanup=cleanup), self.loop,
+            self._submit(owner, metadata, runnable, text, finish, cleanup=cleanup, kind=kind), self.loop,
         ).result()
 
     @staticmethod
@@ -145,12 +180,13 @@ class BackgroundDelegation:
         except Exception:
             logger.exception("清理委派临时资源失败")
 
-    async def _submit(self, owner, metadata, runnable, text, finish, *, cleanup=None):
+    async def _submit(self, owner, metadata, runnable, text, finish, *, cleanup=None, kind="delegation"):
         if self._closed:
             self._run_cleanup(cleanup)
             raise RuntimeError("后台委派已关闭")
+        db = self._database_for(kind)
         try:
-            runnable.db = self._database()
+            runnable.db = db
             receipt = await runnable.arun(
                 text, background=True, stream=False, session_id=uuid4().hex,
                 user_id=_user_key(owner), metadata=metadata,
@@ -165,8 +201,14 @@ class BackgroundDelegation:
             finally:
                 self._run_cleanup(cleanup)
         else:
+            prefix = "workflow" if kind == "workflow" else "delegation"
+            timeout = float(self.settings.get(f"{prefix}.timeout"))
+            interval = float(self.settings.get(f"{prefix}.cancel_poll"))
             task = self.loop.create_task(
-                self._observe(owner, runnable, run_id, metadata, finish, cleanup=cleanup)
+                self._observe(
+                    owner, runnable, run_id, metadata, finish, cleanup=cleanup,
+                    db=db, timeout=timeout, interval=interval,
+                )
             )
             self._watchers[run_id] = (owner, runnable, task)
         return run_id
@@ -178,16 +220,20 @@ class BackgroundDelegation:
         except Exception:
             logger.exception("请求取消后台委派失败：%s", run_id)
 
-    async def _observe(self, owner, runnable, run_id, metadata, finish, *, cleanup=None):
-        timeout = float(self.settings.get("delegation.timeout"))
+    async def _observe(
+        self, owner, runnable, run_id, metadata, finish, *, cleanup=None,
+        db=None, timeout=None, interval=None,
+    ):
+        db = db if db is not None else self._db
+        timeout = float(timeout if timeout is not None else self.settings.get("delegation.timeout"))
+        interval = float(interval if interval is not None else self.settings.get("delegation.cancel_poll"))
         started = None
         timed_out = False
         warned = False
-        interval = float(self.settings.get("delegation.cancel_poll"))
         try:
             while True:
                 try:
-                    output = await asyncio.to_thread(self._db.get_run, run_id)
+                    output = await asyncio.to_thread(db.get_run, run_id)
                 except Exception:
                     if not warned:
                         warned = True
@@ -244,6 +290,9 @@ class BackgroundDelegation:
         if self._db is not None:
             self._db.db_engine.dispose()
             self._db = None
+        if self._workflow_db is not None:
+            self._workflow_db.db_engine.dispose()
+            self._workflow_db = None
 
     def results(self, owner, batch_id=None):
         if not self.path.is_file():
@@ -251,3 +300,12 @@ class BackgroundDelegation:
         runs = self._database().get_runs(user_id=_user_key(owner), sort_by="created_at", sort_order="asc")
         return [run for run in runs if run.status in _TERMINAL
                 and (batch_id is None or (run.metadata or {}).get("batch_id") == batch_id)]
+
+    def workflow_results(self, owner, limit=None):
+        """当前会话拥有者的 Workflow 运行记录（新的在前）。"""
+        if not self.workflow_path.is_file():
+            return []
+        runs = self._database_for("workflow").get_runs(
+            user_id=_user_key(owner), sort_by="created_at", sort_order="desc", limit=limit,
+        )
+        return list(runs or ())

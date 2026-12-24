@@ -246,6 +246,11 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 
 ## 委派批次确认与批后汇总
 
-- `delegate_task` 在需确认场景下的弹窗分两档：概览（默认：入口名、任务数、声明的工具名与输入摘录）与详情（`cli.confirm_detail=true`，加长输入摘录）；不整段展示 tasks 参数，不提供「本会话总是允许」。拒绝则整批不执行，本轮继续。
-- `delegate_task` 只返回运行回执。终态到达先显示状态；`wait_agent` 领取时在工具完成行下展示改动与拒绝摘要，未领取则在正常空闲时自动开启一轮处理。同一份结果不会走两条交付路径。
+- `delegate_task` 在需确认场景下的弹窗分两档：概览（默认：入口名、任务数、声明的工具名与输入摘录）与详情（`cli.confirm_detail=true`，加长输入摘录）；不整段展示 tasks 参数，不提供「本会话总是允许」。拒绝则整批不执行，本轮继续。`run_workflow` 审批同走此路径，描述器展示 Workflow 定义、脚本预览与输入摘录。
+- `delegate_task` / `run_workflow` 只返回运行回执。终态到达先显示状态；`wait_agent` 领取时在工具完成行下展示改动与拒绝摘要，未领取则在正常空闲时自动开启一轮处理。同一份结果不会走两条交付路径。后台 Workflow 结果与委派共用信箱和用量并入。
+
+## `/workflow` 独立 Workflow 资产
+
+- `/workflow` 或 `/workflow list` 列出当前会话可见的临时/已保存 Workflow 与说明；`/workflow show <名>` 展示定义摘要（actors、步骤树、输入 schema、脚本预览）；`/workflow runs [名称|run_id]` 查看当前会话运行记录，带 run_id 时展开内容与步骤树。
+- `/workflow run <名> [输入]` 为交互式前台运行：继承主会话当前 `SandboxPolicy` 与审批偏好，声明 `inputs` schema 时解析 JSON 对象输入，否则作为文本输入；通过独立工作线程运行以不阻塞 REPL 事件循环，步骤事件实时回显，最终写入 `workflow-runs.db`。步骤级 `human_review` 经同一审批/输入回调暂停，批准后由 Agno 原生 `continue_run`/`acontinue_run` 续跑；非交互模式使用 `PlainEmitter`、审批一律拒绝。工具/委派与后台运行含 `human_review`（含嵌套）在启动前直接拒绝。
 

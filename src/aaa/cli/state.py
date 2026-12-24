@@ -24,6 +24,7 @@ from ..config.paths import (
     MODEL_CATALOG_CACHE,
     SECRET_FILE,
     SKILLS_DIRS,
+    WORKFLOWS_DIR,
 )
 from ..config.settings import Settings, save
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
@@ -86,6 +87,7 @@ from ..sessions.goals import (
     Goal,
 )
 from ..sessions.query import new_session_id
+from ..workflow.registry import WorkflowRegistry
 from .completer import SlashCompleter
 from .errors import display_message, identify_exc
 from .goal_contract import GoalContract, acceptance_items, parse_goal_contract
@@ -318,6 +320,7 @@ class AppState:
     extension_registry: ExtensionRegistry = field(default_factory=ExtensionRegistry)
     extra_tools: List = field(default_factory=list)
     delegation: DelegationRegistry = field(default_factory=lambda: DelegationRegistry(DELEGATIONS_DIR))
+    workflows: WorkflowRegistry = field(default_factory=lambda: WorkflowRegistry(WORKFLOWS_DIR))
     background_delegation: Optional[BackgroundDelegation] = None
     # 项目级扩展的加载摘要；仅交互启动时打印一行。
     project_note: str = ""
@@ -446,6 +449,7 @@ class AppState:
 
         session_id = new_session_id(settings)
         delegation = DelegationRegistry(DELEGATIONS_DIR)
+        workflows = WorkflowRegistry(WORKFLOWS_DIR)
         background_delegation = BackgroundDelegation(settings)
         completer = SlashCompleter(
             [ref.display for ref in scope], settings,
@@ -470,6 +474,7 @@ class AppState:
             runnable = build_agent(
                 catalog, provider, model_id, mode, settings, extra_tools=extra_tools, skills=skills,
                 memory=memory, knowledge=knowledge, delegation=delegation, delegation_models=scope,
+                workflows=workflows,
                 background_delegation=background_delegation, extensions=registry, sandbox=sandbox,
                 approval=approval,
                 thinking=main_target.primary.thinking,
@@ -508,6 +513,7 @@ class AppState:
             extension_registry=registry,
             extra_tools=extra_tools,
             delegation=delegation,
+            workflows=workflows,
             background_delegation=background_delegation,
             project_note=project_note,
             approval=approval,
@@ -1113,6 +1119,7 @@ class AppState:
             knowledge=self.knowledge,
             delegation=self.delegation,
             delegation_models=scope,
+            workflows=self.workflows,
             background_delegation=self.background_delegation,
             extensions=self.extension_registry,
             sandbox=self.sandbox,

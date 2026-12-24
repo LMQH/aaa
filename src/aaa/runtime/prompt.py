@@ -20,6 +20,7 @@ SECTIONS = (
     ("jobs", ("job_output",)),
     ("todos", ("todo_add",)),
     ("delegation", ("delegate_task",)),
+    ("workflow", ("run_workflow", "list_workflows", "register_workflow", "save_workflow")),
 )
 _BULLET_TOOL = re.compile(r"^- `([a-z_]+)`")
 

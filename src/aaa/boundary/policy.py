@@ -46,6 +46,7 @@ PASSIVE_BUILTIN_TOOLS = frozenset({
     "todo_add", "todo_list", "todo_start", "todo_done",
     "job_output", "job_kill",
     "wait_agent", "list_delegations", "register_delegation",
+    "list_workflows", "register_workflow",
 })
 _WRITE_PATH_ARGS: Dict[str, Tuple[str, ...]] = {
     "write_file": ("path",),
@@ -291,15 +292,16 @@ def judge(
             return JUDGE_CONFIRM, "HITL 模式下命令执行需确认"
         return JUDGE_ALLOW, None
 
-    if name == "delegate_task":
+    if name in ("delegate_task", "run_workflow"):
+        action = "委派" if name == "delegate_task" else "Workflow 运行"
         if approval == APPROVAL_HITL:
-            return JUDGE_CONFIRM, "HITL 模式下委派需确认"
+            return JUDGE_CONFIRM, f"HITL 模式下{action}需确认"
         if approval == APPROVAL_NEVER:
-            # 彻底静默下子代理自身强制落 never 档且只能单向收窄，降级时由子代理侧拒跑命令；
+            # 彻底静默下子任务自身强制落 never 档且只能单向收窄，降级时由子代理侧拒跑命令；
             # 允许派发以免误伤纯只读或进程内文件受控的子代理。
             return JUDGE_ALLOW, None
         if effective.mode != MODE_FULL and not sandbox_available:
-            return JUDGE_CONFIRM, "当前环境无 OS 沙箱（降级模式），委派批任务需确认"
+            return JUDGE_CONFIRM, f"当前环境无 OS 沙箱（降级模式），{action}需确认"
         return JUDGE_ALLOW, None
 
     # 其余外部/MCP/Python 扩展工具

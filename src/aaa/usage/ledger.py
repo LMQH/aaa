@@ -238,13 +238,18 @@ def sync(
     sessions_db: Path = DB_FILE,
     usage_db: Path = USAGE_FILE,
     delegation_db: Optional[Path] = None,
+    workflow_db: Optional[Path] = None,
 ) -> SyncResult:
     """把新出现或更新过的终态 run 写进账本，并补算未定价的行。
 
-    `delegation_db` 是委派子任务的独立库，由调用方显式传入。子任务 run 记在自己的随机会话下，
-    靠 run metadata 的 `aaa_parent_session_id` 归到派出它的主会话。
+    `delegation_db` / `workflow_db` 分别是委派子任务与独立 Workflow 运行的独立库，由调用方显式传入。
+    它们记在自己的随机会话下，靠 run metadata 的 `aaa_parent_session_id` 归到发起它的主会话。
     """
-    sources = [Path(sessions_db)] + ([Path(delegation_db)] if delegation_db else [])
+    sources = [Path(sessions_db)]
+    if delegation_db:
+        sources.append(Path(delegation_db))
+    if workflow_db:
+        sources.append(Path(workflow_db))
     if not any(path.exists() for path in sources):
         return SyncResult()
     usage_db = Path(usage_db)
@@ -450,6 +455,28 @@ def _resolve_event_channel(
     return fallback if isinstance(fallback, str) and fallback else None
 
 
+def _detail_events(metadata: Dict, metrics: Dict, slot_prefix: str = "") -> List[Tuple]:
+    """把 RunMetrics.details（按模型类型分槽）展开为账本事件。"""
+    details = metrics.get("details") or {}
+    events: List[Tuple] = []
+    if not isinstance(details, dict) or not details:
+        return events
+    for model_type, entries in details.items():
+        for index, entry in enumerate(entries or []):
+            # A native role can list multiple models (e.g. after fallback). Keep
+            # the first role key unchanged and put additional models in distinct
+            # slots of the existing (run_id, model_type) primary key.
+            slot = str(model_type) if not index else f"{model_type}:{index + 1}"
+            if slot_prefix:
+                slot = f"{slot_prefix}:{slot}"
+            model_id = str(entry.get("id") or "")
+            channel = _resolve_event_channel(metadata, slot, model_id)
+            event = _event(slot, channel, model_id, entry)
+            if event:
+                events.append(event)
+    return events
+
+
 def _events(run_data: Dict) -> List[Tuple]:
     """一次 run 拆成「每个模型角色一行（含独立渠道归因）」；没有用量时返回空列表。"""
     if not isinstance(run_data, dict):
@@ -458,18 +485,23 @@ def _events(run_data: Dict) -> List[Tuple]:
     metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
 
     metrics = run_data.get("metrics") or {}
-    details = metrics.get("details") or {}
-    events: List[Tuple] = []
-    if isinstance(details, dict) and details:
-        for model_type, entries in details.items():
-            for index, entry in enumerate(entries or []):
-                # A native role can list multiple models (e.g. after fallback). Keep
-                # the first role key unchanged and put additional models in distinct
-                # slots of the existing (run_id, model_type) primary key.
-                slot = str(model_type) if not index else f"{model_type}:{index + 1}"
-                model_id = str(entry.get("id") or "")
+    events = _detail_events(metadata, metrics)
+    if not events and isinstance(metrics.get("steps"), dict):
+        # Workflow run 的 metrics 是 WorkflowMetrics：真正用量在每步的 StepMetrics.metrics.details。
+        for step_name, step_data in metrics["steps"].items():
+            if not isinstance(step_data, dict):
+                continue
+            step_metrics = step_data.get("metrics")
+            if not isinstance(step_metrics, dict):
+                continue
+            events.extend(_detail_events(metadata, step_metrics, str(step_name)))
+            if isinstance(step_metrics.get("details"), dict) and step_metrics.get("details"):
+                continue
+            model_id = str(step_metrics.get("id") or "")
+            if model_id:
+                slot = f"{step_name}:model"
                 channel = _resolve_event_channel(metadata, slot, model_id)
-                event = _event(slot, channel, model_id, entry)
+                event = _event(slot, channel, model_id, step_metrics)
                 if event:
                     events.append(event)
     if not events:

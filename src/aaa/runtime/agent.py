@@ -36,10 +36,13 @@ from ..sandbox import Sandbox, default_sandbox
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
 from ..tools.builtin.web_search import build_web_search
+from ..workflow.registry import WorkflowRegistry
 from .delegation import make_delegation_tools
 from .delegation_registry import DelegationRegistry
 from .prompt import instructions_for, project_instructions
 from .roles import role_prompt_block, select_tools
+from .workflow_runtime import make_workflow_runtime
+from .workflow_tools import make_workflow_tools
 
 
 class SettingsLike(Protocol):
@@ -330,6 +333,7 @@ def build_agent(
     knowledge: Any = None,
     delegation: Optional[DelegationRegistry] = None,
     delegation_models: Sequence[ModelRef] = (),
+    workflows: Optional[WorkflowRegistry] = None,
     background_delegation=None,
     extensions: Optional[ExtensionRegistry] = None,
     sandbox: Optional[Sandbox] = None,
@@ -371,13 +375,26 @@ def build_agent(
     if extensions is not None:
         all_tools += extensions.tools_for(mode)
     sandbox_ok = active_sandbox.probe().available
+
+    def build_child_tools(changed=None, vision=None, child_policy=None):
+        return tools_for_policy(
+            child_policy or policy, settings, cwd=base, sandbox=active_sandbox, changed=changed, vision=vision
+        )
+
+    workflow_runtime = None
+    if workflows is not None and delegation is not None:
+        workflow_runtime = make_workflow_runtime(
+            workflows, delegation, catalog, delegation_models, ModelRef(provider, model_id),
+            build_child_tools, settings, mode=mode, base=base,
+            parent_policy=policy, sandbox=active_sandbox, sandbox_available=sandbox_ok,
+            background_runner=background_delegation, governance=governance,
+            secret_default_ref=secret_default_ref, skills=skills,
+        )
+        all_tools += make_workflow_tools(workflow_runtime)
     if delegation is not None:
         all_tools += make_delegation_tools(
             delegation, catalog, delegation_models, ModelRef(provider, model_id),
-            lambda changed=None, vision=None, child_policy=None: tools_for_policy(
-                child_policy or policy, settings, cwd=base, sandbox=active_sandbox, changed=changed, vision=vision
-            ),
-            settings, mode=mode, base=base,
+            build_child_tools, settings, mode=mode, base=base,
             background_runner=background_delegation,
             parent_policy=policy,
             sandbox=active_sandbox,
@@ -385,6 +402,7 @@ def build_agent(
             governance=governance,
             secret_default_ref=secret_default_ref,
             skills=skills,
+            workflows=workflow_runtime,
         )
     all_tools += _memory_tool_functions(memory, all_tools)
     if role is not None and role.tools is not None:

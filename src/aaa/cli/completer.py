@@ -64,6 +64,12 @@ MCP_ARGUMENTS = [
     ("remove", "移除 MCP 插件"),
     ("test", "测试 MCP 连接"),
 ]
+WORKFLOW_ARGUMENTS = [
+    ("list", "列出可用 Workflow"),
+    ("show", "查看 Workflow 定义"),
+    ("run", "交互式前台运行 Workflow"),
+    ("runs", "查看 Workflow 运行记录"),
+]
 USAGE_ARGUMENTS = [
     ("day", "今天用量与花费"),
     ("3d", "近3天用量与花费"),
@@ -227,6 +233,14 @@ class SlashCompleter(Completer):
                 for value, label in knowledge_choices(extra).items():
                     if _score(value, prefix.lower()) is not None:
                         yield _prefix_completion(value, prefix, label)
+            return
+
+        if text.startswith("/workflow "):
+            prefix = text[len("/workflow "):]
+            if " " not in prefix:
+                for value, description in WORKFLOW_ARGUMENTS:
+                    if _score(value, prefix.lower()) is not None:
+                        yield _prefix_completion(value, prefix, description, command=True)
             return
 
         if text.startswith("/session "):

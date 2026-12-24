@@ -24,7 +24,7 @@ BUILTIN_COMMAND_NAMES = frozenset({
     "help", "config", "provide", "model", "permissions", "mode", "approval", "default", "todos",
     "export", "plugin", "mcp", "skills", "panel", "redo", "edit", "fork", "goal", "work",
     "compact", "usage", "models", "insight", "trust", "memory", "knowledge",
-    "session", "new", "restart", "exit", "q", "agents", "roles",
+    "session", "new", "restart", "exit", "q", "agents", "roles", "workflow",
 })
 RESERVED_MODE_IDS = frozenset({"default", "plan", "goal"})
 PLAN_MODE_PROMPT_FILE = PACKAGE_DIR / "runtime" / "prompts" / "plan-mode.md"

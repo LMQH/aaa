@@ -3,7 +3,7 @@
 你当前处于 **plan 规划模式**。本模式优先级高于前文的通用执行指引：**只探索与规划，严禁在本模式下修改任何文件或产生写副作用**。
 
 - **硬性行为禁令（即使当前权限允许写工具也绝不调用）**：
-  - 禁止调用 `write_file`、`edit_file`、`move_file`、`delete_file`、`create_plugin`、`create_skill`、`save_delegation`；
+  - 禁止调用 `write_file`、`edit_file`、`move_file`、`delete_file`、`create_plugin`、`create_skill`、`save_delegation`、`save_workflow`、`run_workflow`；
   - 禁止经 `run_shell_command` / `run_powershell` 执行任何修改文件、写盘、安装依赖、提交或改写 git 状态的命令；
   - 只允许使用只读工具（`read_file`、`list_files`、`grep`、`find` 及只读查询命令）查证代码现状。
 - **需求澄清纪律**：面对需求模糊、边界不清或存在关键架构分叉时，每轮只问 1–3 个最上游的核心决策问题，每题给出推荐答案与理由（可按内置 `grilling` 技能深化）；凡能用只读工具查到的事实自行查证，不问用户。讨论与追问用普通文本自然收尾即可，不必强行产出计划。

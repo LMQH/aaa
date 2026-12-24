@@ -1,6 +1,6 @@
 # 实施规格：Workflow 确定性命令与随包脚本步骤 + Condition 增强
 
-- 状态：已实现并完成离线与真机 Seatbelt 验证（留存用于审核与校对）
+- 状态：旧方案已随独立 Workflow 资产落地被取代（仅留存用于历史校对；现行契约见 [`src/aaa/workflow/DESIGN.md`](../../src/aaa/workflow/DESIGN.md)）。本文件中的 `{entry, definitions}` 委派包与 `save_delegation` 路径已不再支持。
 - 关联设计：[`docs/delegation-design.md`](../delegation-design.md)、[`docs/architecture.md`](../architecture.md)、[`src/aaa/runtime/DESIGN.md`](../../src/aaa/runtime/DESIGN.md)
 - 依据原则：owner 2026-12-09 确立——禁止将模型临场生成的任意代码放进 `aaa` 主进程内执行；允许确定性命令与随包脚本经 OS 沙箱 + 危险命令守卫在子进程中运行，并经 HITL 人工确认后沉淀为可复用的 Workflow 资产。
 
