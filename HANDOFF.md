@@ -170,3 +170,12 @@
 - 结果：定向回归 117 项全部通过；ruff 全部通过；P2.14 PTY PASS（活动行显示「模型预填充…」且 Esc 行为保持）。完整 `./tests/run.sh` 运行 **1206 项**：1 项环境相关既有失败、2 项跳过；全部新增与相关用例通过。手动 PTY 走查：`/compact` 显示「正在压缩上下文…」并输出中文结论；轮前预检在真实 `input_tokens` 达阈值时先压缩再继续本轮；`/model` 切换后出现 handoff 压缩并给出中文结果；`/config context.auto_compact` 键在设置面板归「模型与上下文」且可切换。
 - 证据位置：`tests/test_compaction.py`、`src/aaa/cli/compaction.py`、`src/aaa/cli/{app,controller,run}.py`、`src/aaa/cli/commands/dispatch.py`、`src/aaa/config/settings.py`、`src/aaa/cli/settings_view.py`、`src/aaa/usage/ledger.py`、`docs/compaction-design.md`、`src/aaa/{cli,config,context}/DESIGN.md`、`tests/test_cli_disclosure.py`、`tests/pty_cases.py`。
 - 未覆盖风险：Agno 3.1.12 溢出恢复（场景 E）不产生压缩事件，按决定不额外探测，期间仅沿用「等待模型响应…」等待状态；摘要模型使用切换后的新模型，小模型/本地模型摘要失败仍按 `summary_failed` 中文提示且不回滚切换；`tests.test_cli_update.RealUvUpgradeTest.test_upgrades_exact_version_pinned_install` 在完整回归中因 `uv tool install @latest` 解析到已发布 0.2.1 而失败，与本轮改动无关（未修改 update 模块）。
+
+### 思考档位 on（2026-12-24）
+
+- 日期与环境：2026-12-24，macOS arm64，项目 `.venv`（Python 3.13），离线单元与 PTY 假模型走查。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_model_governance tests.test_instances_roles tests.test_workflow`；`uvx --offline ruff==0.17.6 check`；`tests/e2e.py --pty --only P5.1`；`./tests/run.sh`。
+- 预期依据：`docs/model-governance-design.md` 与 `src/aaa/model/DESIGN.md`；`on` 表示开启思考、不指定强度，兼容端点透传 `on`，`openai`/`anthropic`/`gemini-3/4` 映射 `medium`（anthropic 预算 4096），`gemini-2.5` 动态预算 `-1`，`deepseek`/`moonshot` 传 `use_thinking=True`，`dashscope` 传 `enable_thinking=True`。
+- 结果：定向回归 73 项全部通过；ruff 全过；P5.1 PTY PASS（思考档位列表含 `on` 后按索引选择 high 仍正确保存 `deep:chat-b(high)`）；完整 `./tests/run.sh` 运行 1207 项，1 项既有环境相关失败、2 项跳过（失败仍为 `test_cli_update.RealUvUpgradeTest` 的 `uv @latest` 解析问题，未修改 update 模块）。
+- 证据位置：`src/aaa/model/{governance,provider}.py`、`src/aaa/cli/commands/model.py`、`src/aaa/model/DESIGN.md`、`docs/model-governance-design.md`、`tests/test_model_governance.py`、`tests/pty_cases.py`。
+- 未覆盖风险：未连接 LM Studio 实机验证 `reasoning_effort="on"` 无警告；`anthropic`/`gemini`/`deepseek` 等 `on` 映射仅按客户端请求载荷验证，未逐渠道真实联网验证。

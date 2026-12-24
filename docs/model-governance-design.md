@@ -47,7 +47,7 @@
 
 ## 五、受控条目级思考强度
 
-统一 8 档枚举：`default` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`。`default` 严格零注入；仅对经 Agno 实际请求载荷验证（`get_request_params()`）的协议/代际标 `supported=True`（`openai`、`deepseek`、`anthropic` 排除非思考模型、`dashscope`、`moonshot` 纯开关、`gemini` 按 2.5 `thinking_budget` 与 3/4 `thinking_level` 分流；此处「已验证载荷」指客户端请求体符合协议规格，不等价于远端厂商端点实网接受），其余兼容/聚合端点明确标示未验证并提示端点可能返回 400。模型身份始终保持 `ModelRef(provider, model_id)` 不变。
+统一 9 档枚举：`default` / `off` / `on` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`。`on` 表示开启思考、不指定强度：兼容端点（`openai-completions`/`openrouter`/`siliconflow`/`minimax`/`glm`）透传 `on`（适配 LM Studio 等只支持 `on`/`off` 的端点）；需枚举强度的协议映射默认档（`openai`/`gemini-3/4` → `medium`，`anthropic` → `medium` 预算 4096，`gemini-2.5` → 动态预算 `-1`）；开关型协议 `deepseek`/`moonshot` 传 `use_thinking=True`、`dashscope` 传 `enable_thinking=True`；映射附说明文字，兼容端点仍保持未验证风险提示。`default` 严格零注入；仅对经 Agno 实际请求载荷验证（`get_request_params()`）的协议/代际标 `supported=True`（`openai`、`deepseek`、`anthropic` 排除非思考模型、`dashscope`、`moonshot` 纯开关、`gemini` 按 2.5 `thinking_budget` 与 3/4 `thinking_level` 分流；此处「已验证载荷」指客户端请求体符合协议规格，不等价于远端厂商端点实网接受），其余兼容/聚合端点明确标示未验证并提示端点可能返回 400。模型身份始终保持 `ModelRef(provider, model_id)` 不变。
 
 ## 六、账本精确归因与原子保存
 

@@ -1439,8 +1439,8 @@ Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
             record(name, "FAIL", f"未进入思考强度选择；尾部：{repl.buffer[-500:]!r}")
             return
         repl.buffer = ""
-        # THINKING_LEVELS: default(0), off(1), minimal(2), low(3), medium(4), high(5)
-        repl.send("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")
+        # THINKING_LEVELS: default(0), off(1), on(2), minimal(3), low(4), medium(5), high(6)
+        repl.send("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")
         if not repl.wait_for("已保存", 10):
             record(name, "FAIL", f"deep 表保存失败；尾部：{repl.buffer[-500:]!r}")
             return

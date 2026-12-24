@@ -37,6 +37,7 @@ THINKING_DEFAULT = "default"
 THINKING_LEVELS: Tuple[str, ...] = (
     "default",
     "off",
+    "on",
     "minimal",
     "low",
     "medium",

@@ -14,6 +14,7 @@
 - **已实施（`judge` 模型类型与术语对齐）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。按并行线固定术语统一为五层：Agent 实例（`/agents`，初始 Main Agent `Amaterasu[amaterasu]`，可切换）、角色身份（`/agents` 角色库页签）、模型类型（`/model types`：`chat`、`judge`、`memory`、`tiny`、`knowledge_embed`、`memory_embed`）、模型档位（`DEFAULT`/`FAST`/`DEEP`）、工作模式（`/work`）。原 `main` 对话模型类型改为 `chat`，`/model roles` 更名 `/model types` 不留别名。新增通用模型类型 `judge`（展示“判定模型”，默认 `FAST`），独立绑定不占用 `tiny`，不是角色身份。
 - 跨渠道有序候选与四层解析收敛在 `model/governance.py`（跨模块设计见 `docs/model-governance-design.md`）：`llm` 固定三表（`fast`/`default`/`deep`）+ `embedding` 单表（严禁运行期跨模型 fallback），6 个固定模型类型（`chat`/`judge`/`memory`/`tiny`/`knowledge_embed`/`memory_embed`）；`subagent` 已移除，委派默认解析 `chat`，显式标注 `Agent` / `AI 服务` 与种类；旧同渠道自动 `fallbacks` 已移除。
 - 思考强度在 `provider.py` 经 `describe_thinking_support` 映射至 Agno 原生字段：`default` 严格零注入，仅将经过实际请求载荷验证的协议与代际标 `supported=True`，兼容端点给出风险提示。
+- **思考档位 `on`（已实施）**：统一档位 `default`/`off`/`on`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`；`on` 表示开启思考、不指定强度。兼容端点（`openai-completions`/`openrouter`/`siliconflow`/`minimax`/`glm`）透传 `on`；`openai`、`anthropic`（预算 4096）、`gemini-3/4` 映射 `medium`，`gemini-2.5` 映射动态预算 `-1`；`deepseek`/`moonshot` 传 `use_thinking=True`，`dashscope` 传 `enable_thinking=True`；映射与说明由 `describe_thinking_support` 返回，`default` 仍严格零注入。
 - `ChannelModel.context_window` 为 0 表示未声明：解析顺序是声明 > 能力字典 > `model.default_context_window`；窗口、最大输出、单价、能否看图都按同一顺序取值。
 
 ## 对外接口

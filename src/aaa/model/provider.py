@@ -321,21 +321,33 @@ def describe_thinking_support(
     *,
     max_tokens: Optional[int] = None,
 ) -> ThinkingSupport:
-    """将统一 8 档思考强度映射为 Agno 3.1.12 官方类构造参数。
+    """将统一 9 档思考强度映射为 Agno 3.1.12 官方类构造参数。
 
-    `thinking == "default"` 严格零注入；仅对有上游协议依据与载荷验证的协议标 `supported=True`。
+    `thinking == "default"` 严格零注入；`on` 表示开启思考、不指定强度：
+    开关型协议直接传开启，需枚举强度的协议映射各自默认档，兼容端点透传 `on`。
+    仅对有上游协议依据与载荷验证的协议标 `supported=True`。
     """
     level = (thinking or "default").strip()
     if level == "default":
         return ThinkingSupport(supported=True, params={})
 
     if api == "openai":
+        if level == "on":
+            return ThinkingSupport(
+                supported=True, params={"reasoning_effort": "medium"},
+                note="openai 无 on 档，映射为 medium",
+            )
         effort = "none" if level == "off" else level
         return ThinkingSupport(supported=True, params={"reasoning_effort": effort})
 
     if api == "deepseek":
         if level == "off":
             return ThinkingSupport(supported=True, params={"use_thinking": False})
+        if level == "on":
+            return ThinkingSupport(
+                supported=True, params={"use_thinking": True},
+                note="deepseek 的 on 映射为开启思考（模型默认强度）",
+            )
         return ThinkingSupport(
             supported=True,
             params={"use_thinking": True, "reasoning_effort": level},
@@ -350,17 +362,27 @@ def describe_thinking_support(
             )
         if level == "off":
             return ThinkingSupport(supported=True, params={"thinking": {"type": "disabled"}})
-        budget = _THINKING_BUDGETS.get(level)
+        note: Optional[str] = None
+        if level == "on":
+            budget = _THINKING_BUDGETS["medium"]
+            note = "anthropic 开启思考需指定预算，on 映射为 medium"
+        else:
+            budget = _THINKING_BUDGETS.get(level)
         if budget is None:
             return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
         params: Dict[str, Any] = {"thinking": {"type": "enabled", "budget_tokens": budget}}
         if max_tokens is None or max_tokens <= budget:
             params["max_tokens"] = budget + 4096
-        return ThinkingSupport(supported=True, params=params)
+        return ThinkingSupport(supported=True, params=params, note=note)
 
     if api == "dashscope":
         if level == "off":
             return ThinkingSupport(supported=True, params={"enable_thinking": False})
+        if level == "on":
+            return ThinkingSupport(
+                supported=True, params={"enable_thinking": True},
+                note="dashscope 的 on 映射为开启思考（模型默认预算）",
+            )
         budget = _THINKING_BUDGETS.get(level)
         if budget is None:
             return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
@@ -383,6 +405,11 @@ def describe_thinking_support(
         if "gemini-2.5" in lowered:
             if level == "off":
                 return ThinkingSupport(supported=True, params={"thinking_budget": 0})
+            if level == "on":
+                return ThinkingSupport(
+                    supported=True, params={"thinking_budget": -1},
+                    note="gemini-2.5 的 on 映射为动态思考预算（-1）",
+                )
             budget = _THINKING_BUDGETS.get(level)
             if budget is None:
                 return ThinkingSupport(supported=False, params={}, note=f"未知思考档位：{level}")
@@ -395,6 +422,7 @@ def describe_thinking_support(
                     note=f"{model_id} 使用 thinking_level 协议，不支持 off 档，已保持默认",
                 )
             mapped = {
+                "on": "medium",
                 "minimal": "low",
                 "low": "low",
                 "medium": "medium",

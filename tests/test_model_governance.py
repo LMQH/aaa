@@ -309,6 +309,25 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
         self.assertEqual(reloaded.warnings, [])
         self.assertEqual(reloaded.governance(), gov)
 
+    def test_on_thinking_level_roundtrips_and_has_cli_label(self) -> None:
+        from aaa.cli.commands.model import _THINKING_LABELS
+        from aaa.model.governance import THINKING_LEVELS
+
+        self.assertIn("on", THINKING_LEVELS)
+        self.assertEqual(set(_THINKING_LABELS), set(THINKING_LEVELS))
+        gov = (
+            default_governance()
+            .with_table(CHAT_TABLE_DEEP, [TableEntry("alpha", "chat-a", "on")])
+            .with_role(ROLE_CHAT, RoleBinding.for_entry(TableEntry("beta", "chat-b", "on")))
+        )
+        with TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "config.toml"
+            with patch.object(config_settings, "CONFIG_FILE", cfg_file):
+                config_settings.save(config_settings.Settings(governance=gov))
+                reloaded = config_settings.load_settings()
+        self.assertEqual(reloaded.warnings, [])
+        self.assertEqual(reloaded.governance(), gov)
+
     def test_invalid_governance_toml_warns_and_falls_back(self) -> None:
         raw_tables = {
             "unknown_tier": [{"provider": "a", "model": "b"}],
@@ -820,6 +839,9 @@ class P4ThinkingRequestPayloadTest(unittest.TestCase):
         self.assertEqual(p.get("reasoning_effort"), "xhigh")
         _, p_off = self._build_and_params("openai", "gpt-6-sol", "off")
         self.assertEqual(p_off.get("reasoning_effort"), "none")
+        _, p_on = self._build_and_params("openai", "gpt-6-sol", "on")
+        self.assertEqual(p_on.get("reasoning_effort"), "medium")
+        self.assertIsNotNone(describe_thinking_support("openai", "gpt-6-sol", "on").note)
 
         # DeepSeek
         _, ds_off = self._build_and_params("deepseek", "deepseek-v4-flash", "off")
@@ -828,6 +850,9 @@ class P4ThinkingRequestPayloadTest(unittest.TestCase):
         _, ds_high = self._build_and_params("deepseek", "deepseek-v4-flash", "high")
         self.assertEqual(ds_high.get("extra_body", {}).get("thinking"), {"type": "enabled"})
         self.assertEqual(ds_high.get("reasoning_effort"), "high")
+        _, ds_on = self._build_and_params("deepseek", "deepseek-v4-flash", "on")
+        self.assertEqual(ds_on.get("extra_body", {}).get("thinking"), {"type": "enabled"})
+        self.assertNotIn("reasoning_effort", ds_on)
 
         # Anthropic (自动保证 max_tokens > budget_tokens；非思考模型零注入且 supported=False)
         _, cl_off = self._build_and_params("anthropic", "claude-sonnet-4-5", "off")
@@ -835,6 +860,10 @@ class P4ThinkingRequestPayloadTest(unittest.TestCase):
         _, cl_high = self._build_and_params("anthropic", "claude-sonnet-4-5", "high", max_tokens=4096)
         self.assertEqual(cl_high.get("thinking"), {"type": "enabled", "budget_tokens": 16384})
         self.assertGreater(cl_high.get("max_tokens", 0), 16384)
+        _, cl_on = self._build_and_params("anthropic", "claude-sonnet-4-5", "on", max_tokens=4096)
+        self.assertEqual(cl_on.get("thinking"), {"type": "enabled", "budget_tokens": 4096})
+        self.assertGreater(cl_on.get("max_tokens", 0), 4096)
+        self.assertIsNotNone(describe_thinking_support("anthropic", "claude-sonnet-4-5", "on").note)
         non_think = describe_thinking_support("anthropic", "claude-3-5-haiku-latest", "high")
         self.assertFalse(non_think.supported)
         self.assertEqual(non_think.params, {})
@@ -844,6 +873,8 @@ class P4ThinkingRequestPayloadTest(unittest.TestCase):
         self.assertEqual(q_off.get("extra_body"), {"enable_thinking": False})
         _, q_med = self._build_and_params("dashscope", "qwen3-max", "medium")
         self.assertEqual(q_med.get("extra_body"), {"enable_thinking": True, "thinking_budget": 4096})
+        _, q_on = self._build_and_params("dashscope", "qwen3-max", "on")
+        self.assertEqual(q_on.get("extra_body"), {"enable_thinking": True})
 
         # MoonShot（纯开关协议）
         ms_sup = describe_thinking_support("moonshot", "kimi-k2", "high")
@@ -853,14 +884,20 @@ class P4ThinkingRequestPayloadTest(unittest.TestCase):
         self.assertEqual(ms_on.get("extra_body"), {"thinking": {"type": "enabled"}})
         _, ms_off = self._build_and_params("moonshot", "kimi-k2", "off")
         self.assertEqual(ms_off.get("extra_body"), {"thinking": {"type": "disabled"}})
+        _, ms_on_level = self._build_and_params("moonshot", "kimi-k2", "on")
+        self.assertEqual(ms_on_level.get("extra_body"), {"thinking": {"type": "enabled"}})
 
         # Gemini 代际区分：2.5 用 thinking_budget，3/4 用 thinking_level，旧代零注入且 supported=False
         _, g25 = self._build_and_params("gemini", "gemini-2.5-pro", "high")
         self.assertEqual(g25["config"].thinking_config.thinking_budget, 16384)
         _, g25_off = self._build_and_params("gemini", "gemini-2.5-flash", "off")
         self.assertEqual(g25_off["config"].thinking_config.thinking_budget, 0)
+        _, g25_on = self._build_and_params("gemini", "gemini-2.5-pro", "on")
+        self.assertEqual(g25_on["config"].thinking_config.thinking_budget, -1)
         _, g4 = self._build_and_params("gemini", "gemini-4-neon", "xhigh")
         self.assertEqual(str(g4["config"].thinking_config.thinking_level).lower().split(".")[-1], "high")
+        _, g4_on = self._build_and_params("gemini", "gemini-4-neon", "on")
+        self.assertEqual(str(g4_on["config"].thinking_config.thinking_level).lower().split(".")[-1], "medium")
         g4_sup = describe_thinking_support("gemini", "gemini-4-neon", "xhigh")
         self.assertTrue(g4_sup.supported)
         self.assertIsNotNone(g4_sup.note)
@@ -874,6 +911,10 @@ class P4ThinkingRequestPayloadTest(unittest.TestCase):
         self.assertIn("400", compat_sup.note or "")
         _, glm_off = self._build_and_params("glm", "glm-5.4", "off")
         self.assertEqual(glm_off.get("extra_body"), {"thinking": {"type": "disabled"}})
+        compat_on = describe_thinking_support("openai-completions", "minicpm", "on")
+        self.assertEqual(compat_on.params, {"reasoning_effort": "on"})
+        _, lms_on = self._build_and_params("openai-completions", "minicpm", "on")
+        self.assertEqual(lms_on.get("reasoning_effort"), "on")
 
 
 class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):

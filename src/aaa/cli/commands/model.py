@@ -49,6 +49,7 @@ _ROLE_LABELS = {spec.id: spec.label for spec in ROLE_SPECS}
 _THINKING_LABELS = {
     "default": "不干预，模型自定",
     "off": "不思考，最快",
+    "on": "开启思考，不指定强度",
     "minimal": "最浅思考",
     "low": "浅思考",
     "medium": "中等思考",
