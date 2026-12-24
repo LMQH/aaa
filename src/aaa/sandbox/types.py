@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Mapping, Optional, Protocol, Sequence
+from typing import Callable, Literal, Mapping, Optional, Protocol, Sequence
 
 from ..boundary.policy import MODE_READ, SandboxPolicy
 
@@ -25,7 +25,7 @@ class SandboxProbe:
 class SandboxResult:
     """受控子进程的结构化执行结果。"""
 
-    status: Literal["ok", "denied", "failed", "unavailable"]
+    status: Literal["ok", "denied", "failed", "unavailable", "cancelled"]
     exit_code: Optional[int] = None
     stdout: bytes = b""
     stderr: bytes = b""
@@ -54,6 +54,7 @@ class Sandbox(Protocol):
         env: Optional[Mapping[str, str]] = None,
         stdin: Optional[bytes] = None,
         timeout: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> SandboxResult: ...
 
 

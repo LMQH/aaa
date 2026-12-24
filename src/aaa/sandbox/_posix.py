@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
 from ..boundary.policy import MODE_FULL, SandboxPolicy
+from ._process import communicate_with_cancel
 from .types import (
     SandboxProbe,
     SandboxResult,
@@ -16,6 +17,13 @@ from .types import (
 )
 
 
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def run_posix_subprocess(
     argv: Sequence[str],
     *,
@@ -23,8 +31,9 @@ def run_posix_subprocess(
     env: Optional[Mapping[str, str]],
     stdin: Optional[bytes],
     timeout: Optional[float],
-) -> tuple[int, bytes, bytes]:
-    """在独立进程组中执行子进程，超时强杀整棵进程树。"""
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> tuple[int, bytes, bytes, Optional[str]]:
+    """在独立进程组中执行子进程；返回 `(rc, stdout, stderr, state)`，超时或取消强杀整棵进程树。"""
     proc = subprocess.Popen(
         list(argv),
         cwd=str(cwd),
@@ -34,16 +43,12 @@ def run_posix_subprocess(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    try:
-        stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
-        return proc.returncode, stdout or b"", stderr or b""
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.communicate()
-        raise
+    stdout, stderr, state = communicate_with_cancel(
+        proc, timeout=timeout, cancel_check=cancel_check, kill=_kill_group, input=stdin,
+    )
+    if state == "timeout":
+        raise subprocess.TimeoutExpired(list(argv), timeout)
+    return proc.returncode, stdout or b"", stderr or b"", state
 
 
 def run_sandboxed_posix(
@@ -57,6 +62,7 @@ def run_sandboxed_posix(
     env: Optional[Mapping[str, str]] = None,
     stdin: Optional[bytes] = None,
     timeout: Optional[float] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> SandboxResult:
     """统一执行 POSIX 沙箱的探测、包装、子进程运行与终态归类。"""
     if policy.mode != MODE_FULL:
@@ -68,13 +74,19 @@ def run_sandboxed_posix(
     except SandboxUnavailableError as exc:
         return SandboxResult(status="unavailable", reason=str(exc))
     try:
-        rc, stdout, stderr = run_posix_subprocess(
-            wrapped, cwd=cwd, env=env, stdin=stdin, timeout=timeout
+        rc, stdout, stderr, state = run_posix_subprocess(
+            wrapped, cwd=cwd, env=env, stdin=stdin, timeout=timeout,
+            cancel_check=cancel_check,
         )
     except subprocess.TimeoutExpired:
         return SandboxResult(status="failed", reason=f"timeout after {timeout}s")
     except OSError as exc:
         return SandboxResult(status="failed", reason=str(exc))
+    if state == "cancelled":
+        return SandboxResult(
+            status="cancelled", exit_code=rc, stdout=stdout, stderr=stderr,
+            reason="cancelled by user",
+        )
 
     if policy.mode != MODE_FULL and rc != 0:
         err_lower = stderr.decode("utf-8", errors="replace").lower()

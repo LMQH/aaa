@@ -17,11 +17,18 @@ import weakref
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from agno.run import RunContext
 from agno.tools.shell import ShellTools
 
 from ...boundary.policy import SandboxPolicy
 from ...sandbox import Sandbox, SandboxUnavailableError
-from ._sandbox_exec import resolve_command_execution, run_via_sandbox
+from ...sandbox._process import communicate_with_cancel
+from ._sandbox_exec import (
+    CANCELLED_ERROR,
+    cancel_check_for,
+    resolve_command_execution,
+    run_via_sandbox,
+)
 
 # 与前台保持一致：前台用 Popen(text=True) 按区域编码解码，后台也按同一编码解。
 _ENCODING = locale.getencoding() if hasattr(locale, "getencoding") else locale.getpreferredencoding(False)
@@ -153,6 +160,18 @@ if _IS_WINDOWS:
         except (OSError, subprocess.SubprocessError):
             pass
 
+def _kill_foreground_process(process: subprocess.Popen) -> None:
+    """终止前台命令的整棵进程树（取消与超时共用）。"""
+    if _IS_WINDOWS:
+        if process.poll() is None:
+            _kill_tree(process.pid)
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 # 前台命令超时：超过即杀整个进程组。长任务用 background=True。
 TIMEOUT_SECONDS = 120
 # 单次返回给模型的输出上限。要高于 Agno 卸载阈值（16k 字符），
@@ -247,6 +266,7 @@ class ProcessTools(ShellTools):
         background: bool = False,
         escalate: bool = False,
         justification: str = "",
+        run_context: Optional[RunContext] = None,
     ) -> str:
         """Runs a shell command and returns the output or error.
 
@@ -267,6 +287,7 @@ class ProcessTools(ShellTools):
             return err
         if background:
             return self._start_job(args, bypass_sandbox=bypass)
+        cancel_check = cancel_check_for(run_context)
         cwd_path = Path(self.base_dir) if self.base_dir else Path.cwd()
         if not bypass and self.sandbox is not None and self.policy is not None:
             return run_via_sandbox(
@@ -279,6 +300,7 @@ class ProcessTools(ShellTools):
                 tail_lines=lines,
                 encoding=_ENCODING,
                 background_hint=True,
+                cancel_check=cancel_check,
             )
 
         cwd = str(self.base_dir) if self.base_dir else None
@@ -297,14 +319,15 @@ class ProcessTools(ShellTools):
                 cwd=cwd,
                 **platform_args,
             )
-            try:
-                stdout, stderr = process.communicate(timeout=self.timeout_seconds)
-            except subprocess.TimeoutExpired:
-                if _IS_WINDOWS:
-                    _kill_tree(process.pid)
-                else:
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+            stdout, stderr, state = communicate_with_cancel(
+                process,
+                timeout=self.timeout_seconds,
+                cancel_check=cancel_check,
+                kill=_kill_foreground_process,
+            )
+            if state == "cancelled":
+                return CANCELLED_ERROR
+            if state == "timeout":
                 return (
                     f"Error: timeout after {self.timeout_seconds}s. "
                     "For long-running commands, call again with background=true and poll job_output."

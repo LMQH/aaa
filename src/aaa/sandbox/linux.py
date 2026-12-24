@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence
+from typing import Callable, List, Mapping, Optional, Sequence
 
 from ..boundary.policy import MODE_FULL, SandboxPolicy
 from ._posix import run_sandboxed_posix
@@ -157,6 +157,7 @@ class BwrapSandbox:
         env: Optional[Mapping[str, str]] = None,
         stdin: Optional[bytes] = None,
         timeout: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> SandboxResult:
         return run_sandboxed_posix(
             probe_fn=self.probe,
@@ -170,4 +171,5 @@ class BwrapSandbox:
             env=env,
             stdin=stdin,
             timeout=timeout,
+            cancel_check=cancel_check,
         )

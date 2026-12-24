@@ -9,6 +9,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from ..tools.builtin.processes import shutdown_all_managed_jobs
 from .errors import display_message
 from .run import tool_summary
 from .ui import GLYPH
@@ -475,12 +476,26 @@ class Controller:
                 self.phase = "running"
             self.redraw()
 
+    def _cancel_background_work(self) -> None:
+        """彻底停止的一部分：取消当前会话的后台委派/Workflow 与受管后台进程。"""
+        if self.background is not None:
+            self.background.interrupt_wait()
+            cancel_owner = getattr(self.background, "cancel_owner", None)
+            if cancel_owner is not None:
+                try:
+                    cancel_owner(getattr(self.state, "delegation_owner", None))
+                except Exception:
+                    logger.exception("cancelling background delegations failed")
+        try:
+            shutdown_all_managed_jobs()
+        except Exception:
+            logger.exception("stopping managed background jobs failed")
+
     def cancel(self):
         """立即打断：直接请求原生取消；温和插话挂起时升级为立即打断。"""
         if not self.busy or self.compacting:
             return
-        if self.background is not None:
-            self.background.interrupt_wait()
+        self._cancel_background_work()
         if self.handle["cancel_requested"]:
             if self.handle.get("cancel_gentle"):
                 # 温和插话等不到工具结束（或用户改了主意）：升级为立即打断。
@@ -580,8 +595,7 @@ class Controller:
         if self.compacting:
             self.enqueue(text)
             return True
-        if self.background is not None:
-            self.background.interrupt_wait()
+        self._cancel_background_work()
         if self.handle["cancel_requested"] and self.handle.get("cancel_gentle"):
             # 已有插话挂起：后续消息排队，插话轮结束后自动执行。
             self.enqueue(text)

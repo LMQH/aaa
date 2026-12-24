@@ -40,18 +40,19 @@ tools/
 
 | 工具 | 作用 | 约束 |
 |---|---|---|
-| `run_shell_command(args, tail, background, escalate, justification)` | 以 argv 直接执行命令 | 受限模式默认经 `Sandbox` 写隔离执行；撞沙箱写拒返回 `denied` 文本与提示；传 `escalate=true` + `justification` 经调用前 HITL 批准后单次沙箱外执行；前台 `tools.shell_timeout` 秒超时（默认 120）杀整棵进程树；`background=true` 经 `Sandbox.wrap_argv` 包装后运行并返回 job id |
+| `run_shell_command(args, tail, background, escalate, justification)` | 以 argv 直接执行命令 | 受限模式默认经 `Sandbox` 写隔离执行；撞沙箱写拒返回 `denied` 文本与提示；传 `escalate=true` + `justification` 经调用前 HITL 批准后单次沙箱外执行；前台 `tools.shell_timeout` 秒超时（默认 120）杀整棵进程树，运行中通过 Agno 注入的 `run_context.run_id` + 公开 `is_cancelled` 协作取消并立即回收进程组；`background=true` 经 `Sandbox.wrap_argv` 包装后运行并返回 job id |
 | `job_output(job_id, tail)` | 读后台任务状态与末尾输出 | 状态 `running` / `finished` + exit code |
 | `job_kill(job_id)` | 终止后台任务 | 向进程组/Job Object 发强制终止 |
 
 - 后台状态只在当前进程内（`_jobs` 字典 + 读线程缓冲），有界内存缓冲（默认 1MB，已结束保留 20 条），进程退出时 `atexit` 清理未结束进程组；不落盘。
+- 前台命令（`run_shell_command` 与 `run_powershell`，含沙箱与非沙箱路径）在等待子进程期间通过 `sandbox._process.communicate_with_cancel` 短间隔检查取消，命中即终止整个进程组/进程树并返回「已取消」文本；工具入口的 `run_context` 参数由 Agno 注入且不进入模型可见 schema。停止当前主轮时 Controller 还会调用 `shutdown_all_managed_jobs()` 终止所有受管后台任务。
 - 纵深防御：即使直接调用 `run_shell_command(..., escalate=True)` 或处于无沙箱降级态，若未持有一次性的 `consume_override` 审批令牌，工具层仍直接拒绝执行。
 
 ### PowerShell（`builtin/powershell.py`）
 
 | 工具 | 作用 | 约束 |
 |---|---|---|
-| `run_powershell(command, tail, escalate, justification)` | 执行单条 PowerShell 命令 | 仅当系统存在 `pwsh`/`powershell` 时装配；`-NoProfile -NonInteractive -Command`；与 `run_shell_command` 共用 `_sandbox_exec` 沙箱准入、显式提权与超时/输出上限 |
+| `run_powershell(command, tail, escalate, justification)` | 执行单条 PowerShell 命令 | 仅当系统存在 `pwsh`/`powershell` 时装配；`-NoProfile -NonInteractive -Command`；与 `run_shell_command` 共用 `_sandbox_exec` 沙箱准入、显式提权、超时/输出上限与前台取消回收 |
 
 ### 任务清单（`builtin/todos.py`）
 

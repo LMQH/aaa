@@ -22,7 +22,8 @@ OS 级**子进程写隔离**执行层：
 - **本层严格 Fail Closed**：平台不支持、依赖缺失（如 Linux 未装 `bwrap`）或策略无法完整落实（如无法保护顶层只读目录）时，必须显式返回不可用/失败结果，**绝不静默放行或回退为无沙箱裸跑**。是否向用户提示降级为逐条审批由外层 `boundary`/`cli` 决定。
 - 平台隔离：macOS / Linux / Windows 适配器彼此独立；能力差异如实上报，不伪装同强度。
 - 违规结构化返回：被沙箱拦下的子进程操作返回可辨识的 `denied` 状态与原因，不吞异常、不抛穿宿主进程。
-- 进程树生命周期兼容：前台超时回收、后台任务（`background=True`）及退出清理保持整组终止语义，不因沙箱包装留下孤儿进程。
+- 进程树生命周期兼容：前台超时/取消回收、后台任务（`background=True`）及退出清理保持整组终止语义，不因沙箱包装留下孤儿进程。
+- 前台执行支持可选 `cancel_check` 回调：`sandbox._process.communicate_with_cancel` 短间隔轮询取消，命中时终止整个进程组并返回 `status="cancelled"`；不传回调时行为与既有超时语义一致。
 
 ## 三、对外接口
 
@@ -46,7 +47,7 @@ class SandboxProbe:
 
 @dataclass(frozen=True)
 class SandboxResult:
-    status: Literal["ok", "denied", "failed", "unavailable"]
+    status: Literal["ok", "denied", "failed", "unavailable", "cancelled"]
     exit_code: int | None = None
     stdout: bytes = b""
     stderr: bytes = b""
@@ -72,11 +73,12 @@ class Sandbox(Protocol):
         env: Mapping[str, str] | None = None,
         stdin: bytes | None = None,
         timeout: float | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> SandboxResult: ...
 ```
 
 - `default_sandbox()` 按当前平台返回对应适配器（`SeatbeltSandbox` / `BwrapSandbox` / `WindowsStubSandbox`）。
-- 内部结构：`types.py`（公共类型、协议与 `EPERM`/`EROFS` 写拦截信号识别）、`_posix.py`（POSIX 独立进程组执行与结果归类共享辅助）、`macos.py`、`linux.py`、`windows.py`；各平台适配器彼此独立，不互相 import。
+- 内部结构：`types.py`（公共类型、协议与 `EPERM`/`EROFS` 写拦截信号识别）、`_process.py`（可取消的 `communicate` 等待辅助）、`_posix.py`（POSIX 独立进程组执行与结果归类共享辅助）、`macos.py`、`linux.py`、`windows.py`；各平台适配器彼此独立，不互相 import。
 - `probe()` 供启动阶段与状态显示探测当前平台沙箱是否可用及修复建议（macOS 真实运行最小 `sandbox-exec` 探测以拦住嵌套沙箱；Linux 真实运行最小 `bwrap` 探测以拦住容器禁 userns 假阳性）。
 - `wrap_argv()` 与 `run()` 分别支撑后台受管进程（复用 `tools/builtin/processes` 的独立进程组与输出缓冲）和一次性前台受限执行；接口不泄露 SBPL 或 `bwrap` 参数等平台细节。沙箱不可用时 `wrap_argv()` 抛 `SandboxUnavailableError`，`run()` 返回 `status="unavailable"`。
 - 当 `policy.mode == "danger-full-access"` 或调用方经审批显式提权跳过沙箱时，不经本层包装直接运行。

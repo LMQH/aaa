@@ -39,7 +39,7 @@
   - `save_workflow` 强制 HITL 确认（独立 `workflow_save_approvals` 上下文变量），只接受与临时快照一致的原始定义并拒绝覆盖；摘要展示定义与随包脚本预览。
   - `run_foreground` 供交互式 `/workflow run` 使用：在同一主会话 `SandboxPolicy` 与审批偏好下流式消费 Agno 步骤事件；读取持久化 `StepRequirement` 审批步骤级 `human_review`（确认/输出/迭代审阅与可选用户输入/路由），拒绝按 `on_reject` 处理；经 Agno 原生 `acontinue_run` 续跑，结束后清理脚本 staging。
 - Agent、Team、Workflow 统一通过 Agno 后台运行。Agno 独占排队、并发和终态；aaa 从独立 SQLite（委派 `delegation-runs.db`、Workflow `workflow-runs.db`）观察终态，在所属用户与会话的进程内信箱暂存结果。`delegation.background_max_parallel` 默认 32，重启生效；`workflow.timeout`/`workflow.cancel_poll` 控制 Workflow 终态等待与取消轮询。
-- `wait_agent(timeout_ms)` 只等信箱到达、用户中断或超时；同轮等待与跨轮交付共用一次领取。同步工具入口在独立工作线程等待，Agno 后台事件循环不被该等待阻塞。
+- `wait_agent(timeout_ms)` 只等信箱到达、用户中断或超时；同轮等待与跨轮交付共用一次领取。同步工具入口在独立工作线程等待，Agno 后台事件循环不被该等待阻塞。主轮停止/插话取消时 Controller 调 `BackgroundDelegation.cancel_owner` 取消当前会话全部后台委派与 Workflow 观察任务，并请求 Agno 原生取消。
 - 子代理与后台 Workflow 固定落入 `APPROVAL_NEVER`（彻底静默·越界硬拒）：`JUDGED_TOOLS` 与外部/扩展工具挂 `_guard` 钩子并去掉确认暂停，调 `boundary.judge(..., approval="never", sandbox_available=...)`——允许的直接执行（命令仍走子级 `SandboxPolicy` 的 OS 沙箱），需拦截的（越界写、危险命令、提权、未声明只读外部工具、无沙箱降级命令）一律直接拒绝并把理由回填主 Agent。前台 Workflow 依当前交互偏好询问，拒绝同样回填 `reasons`。
 - 结果行携带实际改动路径；同轮领取时同时汇总 `changed_files`、`live_logs`。
 - 批量质量门：两项及以上的批量在派出任何子任务之前校验——占位的 input（`todo`、`task N`）、未展开的模板占位、不足 8 个字符的 input 整批拒绝并给出改写指引；同一 input 重复提交有意放行。

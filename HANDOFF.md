@@ -179,3 +179,12 @@
 - 结果：定向回归 73 项全部通过；ruff 全过；P5.1 PTY PASS（思考档位列表含 `on` 后按索引选择 high 仍正确保存 `deep:chat-b(high)`）；完整 `./tests/run.sh` 运行 1207 项，1 项既有环境相关失败、2 项跳过（失败仍为 `test_cli_update.RealUvUpgradeTest` 的 `uv @latest` 解析问题，未修改 update 模块）。
 - 证据位置：`src/aaa/model/{governance,provider}.py`、`src/aaa/cli/commands/model.py`、`src/aaa/model/DESIGN.md`、`docs/model-governance-design.md`、`tests/test_model_governance.py`、`tests/pty_cases.py`。
 - 未覆盖风险：未连接 LM Studio 实机验证 `reasoning_effort="on"` 无警告；`anthropic`/`gemini`/`deepseek` 等 `on` 映射仅按客户端请求载荷验证，未逐渠道真实联网验证。
+
+### 彻底停止：前台工具协作取消与后台任务取消（2026-12-24）
+
+- 日期与环境：2026-12-24，macOS arm64，项目 `.venv`（Python 3.13）、系统 `pwsh` 可用；离线单测与 PTY 假模型走查。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests.test_stop_cancellation tests.test_sandbox tests.test_sandbox_integration tests.test_cli_controller tests.test_cli_interrupt tests.test_delegation tests.test_workflow tests.test_units`；`uvx --offline ruff==0.17.6 check`；`tests/e2e.py --pty --only P2.14`；临时 PTY 走查（`run_shell_command` 内 `sleep 4` / `sleep 30` 按 Esc、假模型 prefill 阻塞按 Esc）；`./tests/run.sh`。
+- 预期依据：第 16 项方案 A 与 owner 的“停止必须彻底”要求：前台工具/沙箱子进程经 `run_context.run_id` + `agno.run.cancel.is_cancelled` 协作取消并回收进程组；Controller 停止/插话同时取消当前会话后台委派/Workflow 与全部受管后台进程；不修改 Agno 执行路径。
+- 结果：定向回归 138 项全部通过（含新增 `tests.test_stop_cancellation` 6 项：POSIX 沙箱取消、shell/powershell 工具取消、真实 Agno 工具取消集成、Controller 取消后台委派与受管任务）；ruff 全过；P2.14 PTY PASS。临时 PTY 走查：4 秒阻塞 `run_shell_command` 按 Esc 取消耗时由约 3.72s 降至约 1.56s（含终端按键分派），直接工具取消约 0.27s；模型 prefill 阻塞仍约 3.73s（Agno 协作检查限制，未改执行路径）。完整 `./tests/run.sh` 运行 **1213 项**，1 项既有环境相关失败、2 项跳过（失败仍为 `test_cli_update.RealUvUpgradeTest` 的 `uv @latest` 解析问题，未修改 update 模块）。
+- 证据位置：`src/aaa/sandbox/_process.py`、`src/aaa/sandbox/{_posix,types,macos,linux,windows}.py`、`src/aaa/tools/builtin/{processes,powershell,_sandbox_exec}.py`、`src/aaa/cli/controller.py`、`tests/test_stop_cancellation.py`、`src/aaa/{sandbox,tools,cli,runtime}/DESIGN.md`、`tests/test_{sandbox,sandbox_integration,delegation,workflow,units}.py` 的沙箱替身签名。
+- 未覆盖风险：模型流式等待/重试/fallback 与宿主压缩摘要的取消仍受 Agno 协作式检查点与超时限制；后台委派 watcher 取消后，Agno 子任务按原生取消协作退出；Windows 前台取消路径（`taskkill`/`process.kill`）未在本机实机验证；停止期间更细的阶段/工具提示（分析中的方案 B）未纳入本轮，与 owner 提到的方案 D 后续讨论一并再定。

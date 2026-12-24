@@ -129,7 +129,7 @@ def _windows_passthrough_sandbox():
         def wrap_argv(self, argv, *, cwd, policy):
             return list(argv)
 
-        def run(self, argv, *, cwd, policy, env=None, stdin=None, timeout=None):
+        def run(self, argv, *, cwd, policy, env=None, stdin=None, timeout=None, cancel_check=None):
             completed = subprocess.run(
                 list(argv), cwd=str(cwd), env=env, input=stdin,
                 capture_output=True, timeout=timeout,

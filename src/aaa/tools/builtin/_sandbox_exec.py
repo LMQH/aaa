@@ -1,7 +1,7 @@
 """命令类工具（shell / powershell）共享的沙箱准入与执行结果整理辅助。"""
 
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from ...boundary.policy import (
     MODE_FULL,
@@ -10,6 +10,23 @@ from ...boundary.policy import (
     override_key,
 )
 from ...sandbox import Sandbox
+
+CANCELLED_ERROR = "Error: 已取消（用户停止）"
+
+
+def cancel_check_for(run_context: Any) -> Optional[Callable[[], bool]]:
+    """从 Agno 工具注入的 RunContext 构造取消检查；无 run_id 时返回 None。
+
+    使用 Agno 公开的 `agno.run.cancel.is_cancelled` 查询取消标志，不修改执行路径。
+    """
+    run_id = getattr(run_context, "run_id", None)
+    if not run_id:
+        return None
+    try:
+        from agno.run.cancel import is_cancelled
+    except Exception:
+        return None
+    return lambda: bool(is_cancelled(str(run_id)))
 
 
 def resolve_command_execution(
@@ -52,9 +69,14 @@ def run_via_sandbox(
     tail_lines: int,
     encoding: str = "utf-8",
     background_hint: bool = False,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> str:
-    """经 `Sandbox.run` 执行前台命令并整理截断/拒绝/超时文本。"""
-    res = sandbox.run(argv, cwd=cwd, policy=policy, timeout=timeout_seconds)
+    """经 `Sandbox.run` 执行前台命令并整理截断/拒绝/超时/取消文本。"""
+    res = sandbox.run(
+        argv, cwd=cwd, policy=policy, timeout=timeout_seconds, cancel_check=cancel_check,
+    )
+    if res.status == "cancelled":
+        return CANCELLED_ERROR
     if res.status == "denied":
         return (
             f"Error: {res.reason or '沙箱拒绝写入'}。"

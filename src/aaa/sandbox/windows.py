@@ -1,7 +1,7 @@
 """Windows 首版占位适配器：显式上报不支持，绝不静默裸跑。"""
 
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from ..boundary.policy import MODE_FULL, SandboxPolicy
 from .types import SandboxProbe, SandboxResult, SandboxUnavailableError
@@ -41,7 +41,9 @@ class WindowsUnsupportedSandbox:
         env: Optional[Mapping[str, str]] = None,
         stdin: Optional[bytes] = None,
         timeout: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> SandboxResult:
+        del env, stdin, timeout, cancel_check
         if policy.mode != MODE_FULL:
             return SandboxResult(status="unavailable", reason=_WINDOWS_REASON)
         return SandboxResult(

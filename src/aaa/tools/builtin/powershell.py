@@ -10,15 +10,36 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional
 
+from agno.run import RunContext
 from agno.tools import Toolkit
 
 from ...boundary.policy import SandboxPolicy
 from ...sandbox import Sandbox
-from ._sandbox_exec import resolve_command_execution, run_via_sandbox
+from ...sandbox._process import communicate_with_cancel
+from ._sandbox_exec import (
+    CANCELLED_ERROR,
+    cancel_check_for,
+    resolve_command_execution,
+    run_via_sandbox,
+)
 
 TIMEOUT_SECONDS = 120
 MAX_OUTPUT_BYTES = 1_000_000
 EXECUTABLE_NAMES = ("pwsh", "powershell", "powershell.exe")
+
+
+def _kill_foreground_process(process: subprocess.Popen) -> None:
+    """终止前台 PowerShell 子进程（取消与超时共用）。"""
+    if os.name != "nt":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        return
+    try:
+        process.kill()
+    except OSError:
+        pass
 
 
 def find_powershell(executable: Optional[str] = None) -> Optional[str]:
@@ -77,6 +98,7 @@ class PowerShellTools(Toolkit):
         tail: Optional[int] = None,
         escalate: bool = False,
         justification: str = "",
+        run_context: Optional[RunContext] = None,
     ) -> str:
         """Runs a PowerShell command and returns its output.
 
@@ -90,6 +112,7 @@ class PowerShellTools(Toolkit):
         bypass, err = self._resolve_execution_mode(command, escalate)
         if err:
             return err
+        cancel_check = cancel_check_for(run_context)
         argv: List[str] = [
             self.executable,
             "-NoProfile",
@@ -107,6 +130,7 @@ class PowerShellTools(Toolkit):
                 timeout_seconds=self.timeout_seconds,
                 max_output_bytes=self.max_output_bytes,
                 tail_lines=lines,
+                cancel_check=cancel_check,
             )
 
         try:
@@ -120,14 +144,15 @@ class PowerShellTools(Toolkit):
                 cwd=str(self.base_dir) if self.base_dir else None,
                 start_new_session=(os.name != "nt"),
             )
-            try:
-                stdout, stderr = process.communicate(timeout=self.timeout_seconds)
-            except subprocess.TimeoutExpired:
-                if os.name != "nt":
-                    os.killpg(process.pid, signal.SIGKILL)
-                else:
-                    process.kill()
-                process.communicate()
+            stdout, stderr, state = communicate_with_cancel(
+                process,
+                timeout=self.timeout_seconds,
+                cancel_check=cancel_check,
+                kill=_kill_foreground_process,
+            )
+            if state == "cancelled":
+                return CANCELLED_ERROR
+            if state == "timeout":
                 return f"Error: timeout after {self.timeout_seconds}s"
         except Exception as exc:
             return f"Error: {exc}"

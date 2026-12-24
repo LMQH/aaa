@@ -73,7 +73,7 @@ class _StubSandbox:
             raise SandboxUnavailableError("测试环境沙箱不可用")
         return list(argv)
 
-    def run(self, argv, *, cwd: Path, policy: SandboxPolicy, env=None, stdin=None, timeout=None) -> SandboxResult:
+    def run(self, argv, *, cwd: Path, policy: SandboxPolicy, env=None, stdin=None, timeout=None, cancel_check=None) -> SandboxResult:
         self.calls.append((list(argv), cwd, policy.mode))
         if policy.mode != MODE_FULL and not self.available:
             return SandboxResult(status="unavailable", reason="测试环境沙箱不可用")
