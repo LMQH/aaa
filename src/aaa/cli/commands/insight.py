@@ -54,6 +54,8 @@ def _overview(state: AppState, data: insight_mod.Insight, total: int, width: int
         emit(state, f"会话累计：输入 {_fmt_tokens(input_tokens)}"
              f" · 输出 {_fmt_tokens(data.usage.get('output', 0))}"
              f" · 缓存读 {_fmt_tokens(cached)} · 命中率 {hit}", _MUTED)
+    if data.small_model_note:
+        emit(state, data.small_model_note, _MUTED)
 
 
 def _insight_command(state: AppState) -> None:

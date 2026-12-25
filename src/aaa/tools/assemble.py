@@ -28,12 +28,16 @@ def build_tools(
     shell_output_bytes: Optional[int] = None,
     shell_tail: Optional[int] = None,
     vision: Optional[bool] = None,
+    include_todos: bool = True,
+    include_jobs: bool = True,
 ) -> list:
     """装配统一内置工具列表。"""
     confirms = set(confirm_tools)
     base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
-    tools: list = [
-        todo_add, todo_list, todo_done, todo_start,
+    tools: list = []
+    if include_todos:
+        tools.extend([todo_add, todo_list, todo_done, todo_start])
+    tools.extend([
         workspace_tool(
             policy,
             base=base,
@@ -48,11 +52,12 @@ def build_tools(
             default_tail=shell_tail,
             policy=policy,
             sandbox=sandbox,
+            include_jobs=include_jobs,
             requires_confirmation_tools=[
                 name for name in ("run_shell_command",) if name in confirms
             ],
         ),
-    ]
+    ])
     if find_powershell() is not None:
         tools.append(
             PowerShellTools(

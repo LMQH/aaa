@@ -14,13 +14,15 @@
 ## 拥有者与不变量
 
 - 所有取值来自 `config.toml`：`context.history_runs`、`context.compaction_budget`、`context.threshold_ratio`、`context.threshold_reserve`。
-- 尾轮数的含义：设了压缩阈值后，压缩接管回放窗口，该值不再限制回放轮数，只决定折叠时保留多少尾轮原文。
-- 阈值规则 `compact_threshold(window)`：`window - max((1-ratio)×window, reserve)`，下限 1。Agno 要求阈值为正整数，所以预留量吃掉整个窗口时退到 1 而不是 0。
+- 尾轮数的含义：设了压缩阈值后，压缩接管回放窗口，该值不再限制回放轮数，只决定折叠时保留多少尾轮原文；`history_runs(settings, window=W)` 对 ≤32k 窗口封顶 4 轮、≤64k 封顶 8 轮，>64k 保持配置原值。
+- 压缩预算 `compaction_budget(settings, window=W)` 对小窗口封顶至窗口 20%（下限 1024），128k+ 保持配置原值。
+- 阈值规则 `compact_threshold(window)`：`window - max((1-ratio)×window, min(reserve, 0.25×window))`，下限 1。固定 `reserve` 受窗口 25% 护栏约束，避免 8k/16k 小窗口退化为 1；128k+ 与原公式一致。
+- 小模型适配与小窗口自适应档由 `resolve_small_model_profile(window, settings)` 统一派生，同时被 `runtime.build_agent`、`insight.collect` 与 `cli.state` 消费，保证界面展示与实际装配同源。
 - 阈值只有一个来源：`runtime.build_agent` 用它装配 `Compaction`，`cli/app` 的状态条用同一个函数画预留标记。
 
 ## 对外接口
 
-- `history_runs(settings)`、`compaction_budget(settings)`、`compact_threshold(window, settings)`。
+- `history_runs(settings, window=None)`、`compaction_budget(settings, window=None)`、`compact_threshold(window, settings)`、`resolve_small_model_profile(window, settings) -> SmallModelProfile`。
 - `settings` 是只读接口（`get(path)`），本模块不 import `aaa.config` 的具体实现。
 
 

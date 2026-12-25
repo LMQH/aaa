@@ -138,6 +138,7 @@ from .prediction import (
     apply_prediction_suggestion,
     clean_prediction,
     prediction_messages,
+    should_skip_prediction,
 )
 from .recap import clean_recap, recap_messages
 from .render import render_markdown, sanitize
@@ -2307,6 +2308,17 @@ def _run_application(
                         return None
                     target = state.resolved_tiny_target().primary
                     channel, model = state.catalog.require(target.provider, target.model_id)
+                    try:
+                        main_channel = state.catalog.require(state.provider, state.model_id)[0]
+                        main_base_url = main_channel.base_url
+                    except Exception:
+                        main_base_url = None
+                    if should_skip_prediction(
+                        small_model_active=state.small_model_profile().active,
+                        main_base_url=main_base_url,
+                        tiny_base_url=channel.base_url,
+                    ):
+                        return None
                     response = bare_response(
                         channel, model, prediction_messages(history),
                         session_id=session_id, cwd=str(Path.cwd()),

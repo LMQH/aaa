@@ -9,6 +9,8 @@ from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 
+from ..config.loader import is_local_base_url
+
 NO_PREDICTION = "NO_PREDICTION"
 MAX_PREDICTION_CHARS = 500
 
@@ -23,6 +25,27 @@ PREDICTION_INSTRUCTION = (
     "根据以上对话，预测用户接下来最可能发送的一条消息。"
     f"只输出消息正文；无法预测时只输出 {NO_PREDICTION}。"
 )
+
+
+def should_skip_prediction(
+    *,
+    small_model_active: bool,
+    main_base_url: Optional[str],
+    tiny_base_url: Optional[str],
+) -> bool:
+    """避免输入预测与本地单槽推理服务或小模型主对话抢 GPU 槽位。
+
+    - 若小模型适配模式激活，且 `tiny` 未独立指向非本地快模型，则跳过预测；
+    - 若主对话与 `tiny` 指向同一个本地端点（localhost / 127.0.0.1 等），同样跳过预测；
+    - 若用户已将 `tiny` 独立绑到外部非本地模型，即使主对话是小模型/本地模型仍正常运行预测。
+    """
+    tiny_local = is_local_base_url(tiny_base_url)
+    if small_model_active and tiny_local:
+        return True
+    if tiny_local and is_local_base_url(main_base_url):
+        if (main_base_url or "").rstrip("/").lower() == (tiny_base_url or "").rstrip("/").lower():
+            return True
+    return False
 
 
 def prediction_messages(history) -> List[Message]:

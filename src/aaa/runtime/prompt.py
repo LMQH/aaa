@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Collection
 
-from ..boundary.policy import APPROVAL_ON_REQUEST, MODE_FULL
+from ..boundary.policy import APPROVAL_ON_REQUEST, MODE_FULL, MODE_READ
 from ..config.paths import APPEND_SYSTEM_PROMPT_FILE, SYSTEM_PROMPT_FILE
 from ..plugins import project_dirs
 
@@ -64,6 +64,19 @@ def _prune(text: str, tools: Collection[str]) -> str:
     )
 
 
+def _compact_permission_note(mode: str, sandbox_available: bool) -> str:
+    if mode == MODE_READ:
+        return "权限：当前为只读模式，禁止写文件或修改状态；只读命令在沙箱内运行。"
+    if mode == MODE_FULL:
+        return "权限：当前为全权限模式，读写不限，危险命令仍受审批策略约束。"
+    if not sandbox_available:
+        return "权限：当前无可用 OS 沙箱，受限模式下命令需逐条确认，写范围限当前工作区。"
+    return (
+        "权限：当前可写工作区与临时目录（顶层 .git/.agents/.aws/.aaa 只读），"
+        "越界写或撞沙箱需显式申请审批（escalate=true）。"
+    )
+
+
 def instructions_for(
     mode: str,
     tools: Collection[str],
@@ -75,9 +88,11 @@ def instructions_for(
     work_mode_prompt: str = "",
     active_goal: str = "",
     role_prompt: str = "",
+    compact: bool = False,
 ) -> str:
     """装配顺序：基础指令 → 用户追加 → 项目指令 → 角色身份 → 当前目录 → 权限与交互策略 → 工具指引 → 工作模式 → 已批准的目标。"""
-    parts = [_optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM.md")]
+    base_prompt = _optional(SYSTEM_PROMPT_FILE) or _builtin("SYSTEM-compact.md" if compact else "SYSTEM.md")
+    parts = [base_prompt]
     append = _optional(APPEND_SYSTEM_PROMPT_FILE)
     if append:
         parts.append(append)
@@ -86,20 +101,29 @@ def instructions_for(
     if role_prompt.strip():
         parts.append(role_prompt.strip())
     parts.append(f"<cwd>{Path.cwd()}</cwd>")
-    parts.append(_builtin("permission-modes.md"))
     sandbox_status = "off" if mode == MODE_FULL else ("active" if sandbox_available else "degraded")
+    if compact:
+        parts.append(_compact_permission_note(mode, sandbox_available))
+    else:
+        parts.append(_builtin("permission-modes.md"))
     parts.append(
         f"<permission_mode>{mode}</permission_mode>\n"
         f"<approval_policy>{approval}</approval_policy>\n"
         f"<sandbox_status>{sandbox_status}</sandbox_status>"
     )
-    if "run_shell_command" in tools:
-        parts.append(_builtin("shell-windows.md" if os.name == "nt" else "shell-posix.md"))
-    if "run_powershell" in tools:
-        parts.append(_builtin("powershell.md"))
-    for name, triggers in SECTIONS:
-        if any(tool in tools for tool in triggers):
-            parts.append(_prune(_builtin(f"{name}.md"), tools))
+    if not compact:
+        if "run_shell_command" in tools:
+            parts.append(_builtin("shell-windows.md" if os.name == "nt" else "shell-posix.md"))
+        if "run_powershell" in tools:
+            parts.append(_builtin("powershell.md"))
+        for name, triggers in SECTIONS:
+            if any(tool in tools for tool in triggers):
+                parts.append(_prune(_builtin(f"{name}.md"), tools))
+    elif "run_shell_command" in tools or "run_powershell" in tools:
+        parts.append(
+            "命令与文件工具：优先用 read_file/grep/find/edit_file 处理文件；"
+            "run_shell_command 传 argv 数组（复杂管道用 bash -c）。"
+        )
     # 工作模式放在系统指令最末尾（所有工具说明之后），避免被前文写工具指引稀释。
     if work_mode != "default" and work_mode_prompt.strip():
         parts.append(

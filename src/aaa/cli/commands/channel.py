@@ -7,7 +7,13 @@ import copy
 import re
 from typing import Dict, List, Optional
 
-from ...config.loader import CONFIG_VERSION, SECRET_FILE, probe_models, save_config
+from ...config.loader import (
+    CONFIG_VERSION,
+    SECRET_FILE,
+    is_local_base_url,
+    probe_models,
+    save_config,
+)
 from ...model.provider import (
     API_CLASSES,
     DEFAULT_API,
@@ -351,13 +357,17 @@ def _edit_channel(
                 continue
         entry.pop("kind", None)
         entry.pop("dimensions", None)
-        default = str(
-            old.get("context_window")
-            or detected.get(model)
-            or settings.get("model.default_context_window")
-        )
+        is_local_channel = (preset is not None and preset.local) or is_local_base_url(base_url)
+        known_window = old.get("context_window") or detected.get(model)
+        default = str(known_window or settings.get("model.default_context_window"))
+        prompt_title = f"{model} 的上下文窗口（tokens）"
+        if is_local_channel and not known_window:
+            prompt_title = (
+                f"{model} 的上下文窗口（tokens；未探测到，建议填实际加载窗口如 32768，"
+                f"避免误按大窗口跳过压缩）"
+            )
         answer = picker.ask_text(
-            f"{model} 的上下文窗口（tokens）", default=default, theme=theme,
+            prompt_title, default=default, theme=theme,
         )
         if _picked(answer):
             return None

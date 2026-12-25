@@ -218,10 +218,98 @@ def _default_pair(channels: Dict[str, Dict], default, legacy_model) -> tuple:
     return first_provider, channels[first_provider]["models"][0]["id"]
 
 
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+
+def is_local_base_url(base_url: Optional[str]) -> bool:
+    """判断端点地址是否指向本机服务（Ollama / LM Studio / Unsloth 等）。"""
+    if not base_url:
+        return False
+    host = (urllib.parse.urlparse(base_url).hostname or "").strip().lower()
+    return host in _LOCAL_HOSTS
+
+
+def _origin_of(base_url: str) -> str:
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return base_url.rstrip("/")
+
+
+def _probe_lmstudio_windows(base_url: str, api_key: str) -> Dict[str, int]:
+    """LM Studio 补充探测 `/api/v0/models` 的已加载/最大上下文窗口；失败静默返回空。"""
+    url = _origin_of(base_url) + "/api/v0/models"
+    request = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return {}
+    out: Dict[str, int] = {}
+    for item in payload.get("data", []) if isinstance(payload, dict) else []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        for key in ("loaded_context_length", "max_context_length", "context_length"):
+            value = item.get(key)
+            if isinstance(value, int) and value > 0:
+                out[item["id"]] = value
+                break
+    return out
+
+
+def _ollama_context_from_show(payload: Dict) -> int:
+    if not isinstance(payload, dict):
+        return 0
+    params_text = str(payload.get("parameters") or "")
+    match = re.search(r"\bnum_ctx\s+(\d+)", params_text)
+    if match:
+        value = int(match.group(1))
+        if value > 0:
+            return value
+    info = payload.get("model_info")
+    if isinstance(info, dict):
+        for key, value in info.items():
+            if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
+                return value
+    return 0
+
+
+def _probe_ollama_windows(base_url: str, missing: List[str]) -> Dict[str, int]:
+    """Ollama `/v1/models` 不含上下文窗口；按需调同主机 `/api/show` 补全，最多查 20 个。"""
+    if not missing:
+        return {}
+    url = _origin_of(base_url) + "/api/show"
+    out: Dict[str, int] = {}
+    for model_id in missing[:20]:
+        body = json.dumps({"name": model_id}).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=3) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except Exception:
+            # 首个就失败说明不是 Ollama 服务，直接停止后续探测。
+            if not out:
+                return {}
+            continue
+        window = _ollama_context_from_show(payload)
+        if window > 0:
+            out[model_id] = window
+    return out
+
+
 def probe_models(base_url: str, api_key: str):
     """调用 OpenAI 兼容的 GET /models，返回 (模型 id 列表, 上下文窗口)。
 
-    不同服务商字段名不一；能读到就用，读不到返回 0，由用户手动填写。
+    不同服务商字段名不一；本地服务未在 `/models` 返回窗口时，顺带尝试
+    LM Studio `/api/v0/models` 与 Ollama `/api/show`；仍读不到返回 0，由用户手填。
     """
     url = base_url.rstrip("/") + "/models"
     request = urllib.request.Request(
@@ -237,9 +325,26 @@ def probe_models(base_url: str, api_key: str):
         if not item.get("id"):
             continue
         models.append(item["id"])
-        for key in ("context_length", "context_window", "max_context_length", "max_input_tokens"):
+        for key in (
+            "loaded_context_length",
+            "context_length",
+            "context_window",
+            "max_context_length",
+            "max_input_tokens",
+        ):
             value = item.get(key)
             if isinstance(value, int) and value > 0:
                 windows[item["id"]] = value
                 break
+
+    if is_local_base_url(base_url):
+        missing = [mid for mid in models if mid not in windows]
+        if missing:
+            for mid, value in _probe_lmstudio_windows(base_url, api_key).items():
+                if mid not in windows:
+                    windows[mid] = value
+            missing = [mid for mid in models if mid not in windows]
+            if missing:
+                windows.update(_probe_ollama_windows(base_url, missing))
+
     return models, windows

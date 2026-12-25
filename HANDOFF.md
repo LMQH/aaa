@@ -45,6 +45,15 @@
 
 ## 当前验证证据
 
+### 第 18 项：超时治理、小窗口自适应与小模型适配模式（2026-12-25）
+
+- 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），本地回环 mock HTTP 服务与隔离临时目录。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_small_model_and_timeout.py tests/test_extensions.py tests/test_cli_settings.py tests/test_insight.py tests/test_prompt_assembly.py tests/test_goal_mode.py tests/test_units.py -v`；`uvx --offline ruff==0.17.6 check`（全部改动文件）；`./tests/run.sh`。
+- 预期依据：`docs/stop-and-small-model-design.md` Part B：`model.timeout=600` 分项 `httpx.Timeout`、`goal.judge_timeout=60`、小窗口 5 件套自适应（8k/16k 压缩阈值不退化、128k+ 保持原值）、LM Studio/Ollama 本地窗口探测与向导提醒、`model.small_model_mode`（`auto`/`on`/`off`，默认 `auto`）精简核心工具与紧凑提示词且保留显式记忆/知识库与安全边界、`/insight` 与启动状态块同源展示、本地同端点/小模型跳过 `prediction`（独立非本地 `tiny` 不跳过）。
+- 结果：定向回归全部通过（含 `tests/test_small_model_and_timeout.py` 7 项与 `/config` 6 页签全覆盖门禁）；ruff 全部通过；完整 `./tests/run.sh` 共运行 1225 项，1222 通过、2 跳过、1 项失败为既有本机环境用例 `test_cli_update.RealUvUpgradeTest.test_upgrades_exact_version_pinned_install`（未修改 update 模块）。
+- 证据位置：`src/aaa/config/{settings,loader}.py`、`src/aaa/model/transport.py`、`src/aaa/context/params.py`、`src/aaa/tools/{assemble,builtin/processes}.py`、`src/aaa/runtime/{agent,prompt,prompts/SYSTEM-compact.md}`、`src/aaa/insight/collect.py`、`src/aaa/cli/{settings_view,prediction,state,app,commands/channel,commands/insight}.py`、`tests/test_small_model_and_timeout.py`、`docs/stop-and-small-model-design.md`。
+- 未覆盖风险：真实本地 Ollama / LM Studio 服务与本地 GGUF 推理模型的多轮工具调用实测未在本轮离线验收中运行；Windows PowerShell 下的小模型适配工具数按代码分支保留，未在 Windows 实机验证。
+
 ### 第 16 项深化：可中止模型传输层与停止态细化（2026-12-25）
 
 - 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13，httpcore 1.0.9），本地回环 HTTP 假服务与隔离临时目录。

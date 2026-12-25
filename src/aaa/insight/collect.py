@@ -9,7 +9,7 @@ from typing import Any, List, Optional
 
 from ..boundary.policy import APPROVAL_ON_REQUEST, sandbox_policy
 from ..config.paths import APPEND_SYSTEM_PROMPT_FILE, SYSTEM_PROMPT_FILE
-from ..context.params import compact_threshold
+from ..context.params import compact_threshold, resolve_small_model_profile
 from ..memory.host import MemoryHost
 from ..runtime.agent import (
     extension_prompt_blocks,
@@ -71,6 +71,7 @@ class Insight:
     memory_status: str
     tokenizer: str
     warnings: List[str] = field(default_factory=list)
+    small_model_note: Optional[str] = None
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
@@ -309,7 +310,9 @@ def collect(state: Any) -> Insight:
     tools = list(getattr(agent, "tools", None) or ())
     memory = getattr(state, "memory", None)
     knowledge = getattr(state, "knowledge", None)
-    project_max_chars = int(state.settings.get("project.instructions_max_chars"))
+    window = _window_of(state)
+    profile = resolve_small_model_profile(window or 0, state.settings)
+    project_max_chars = profile.project_max_chars
     approval = getattr(state, "approval", APPROVAL_ON_REQUEST) or APPROVAL_ON_REQUEST
     sandbox_ok = _sandbox_available(state)
     collab_mode = getattr(state, "work_mode", "default") or "default"
@@ -324,6 +327,7 @@ def collect(state: Any) -> Insight:
         work_mode=collab_mode,
         work_mode_prompt=collab_prompt,
         active_goal=active_goal,
+        compact=profile.active,
     )
     base_note = ""
     if callable(instructions):
@@ -331,18 +335,22 @@ def collect(state: Any) -> Insight:
         # 静态估算用空上下文取正文，召回块每轮变化无法静态计数，构成列注明。
         instructions = instructions(None)
         base_note = "召回块未计入"
-    blocks_text = extension_prompt_blocks(
-        getattr(state, "extension_registry", None), state.mode,
-        cap=project_max_chars,
-        work_mode=collab_mode,
+    blocks_text = (
+        ""
+        if profile.active
+        else extension_prompt_blocks(
+            getattr(state, "extension_registry", None), state.mode,
+            cap=project_max_chars,
+            work_mode=collab_mode,
+        )
     )
     if blocks_text:
         instructions = f"{instructions}\n\n{blocks_text}"
 
-    skills_bundle = skills_for_mode(getattr(state, "plugin_skills", None), state.mode)
+    skills_bundle = None if profile.active else skills_for_mode(getattr(state, "plugin_skills", None), state.mode)
     snippet_fn = getattr(skills_bundle, "get_system_prompt_snippet", None)
     skill_text = snippet_fn() if callable(snippet_fn) else ""
-    skill_n = _skill_count(state, skills_bundle)
+    skill_n = 0 if profile.active else _skill_count(state, skills_bundle)
 
     memory_tools = _memory_tool_names(memory)
     try:
@@ -427,7 +435,9 @@ def collect(state: Any) -> Insight:
         knowledge=knowledge,
         blocks_text=blocks_text,
     )
-    if skill_text and skill_n > 0:
+    if profile.active:
+        skill_source = "小模型适配已省略目录（仍可手动 $技能名 触发）"
+    elif skill_text and skill_n > 0:
         skill_source = f"{skill_n} 个已启用技能目录（/plugin 可精简）"
     elif skill_text:
         skill_source = "技能目录摘要（/plugin 可精简）"
@@ -474,11 +484,14 @@ def collect(state: Any) -> Insight:
                 f"{assistant_count} 条回复" if assistant_count else "无"),
     ]
 
-    window = _window_of(state)
     usage: dict = {}
     for run in runs:
         for key, value in _usage_of(run).items():
             usage[key] = usage.get(key, 0) + value
+    small_model_note: Optional[str] = None
+    if profile.active:
+        limit_part = f" · 工具上限 {profile.tool_call_limit}" if profile.tool_call_limit else ""
+        small_model_note = f"小模型适配模式（{profile.reason} · 紧凑提示词与核心工具{limit_part}）"
     return Insight(
         provider=str(getattr(state, "provider", "") or ""),
         model_id=str(getattr(state, "model_id", "") or ""),
@@ -490,4 +503,5 @@ def collect(state: Any) -> Insight:
         memory_status=_memory_status(memory),
         tokenizer=tokenizer_label(state.model_id),
         warnings=warnings,
+        small_model_note=small_model_note,
     )

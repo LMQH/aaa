@@ -231,6 +231,7 @@ class ProcessTools(ShellTools):
         default_tail: Optional[int] = None,
         policy: Optional[SandboxPolicy] = None,
         sandbox: Optional[Sandbox] = None,
+        include_jobs: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(base_dir=base_dir, **kwargs)
@@ -240,9 +241,10 @@ class ProcessTools(ShellTools):
         self.policy = policy
         self.sandbox = sandbox
         self._jobs: Dict[str, _Job] = {}
-        # run_shell_command 由父类注册；后台轮询的入口在这里补上。
-        self.register(self.job_output)
-        self.register(self.job_kill)
+        # run_shell_command 由父类注册；后台轮询的入口按需补上。
+        if include_jobs:
+            self.register(self.job_output)
+            self.register(self.job_kill)
         with _ACTIVE_SHELLS_LOCK:
             _ACTIVE_SHELLS.add(self)
         atexit.register(self._shutdown)

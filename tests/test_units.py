@@ -745,7 +745,9 @@ class ContextParamsTest(unittest.TestCase):
 
         s = Settings({"context.threshold_ratio": 0.85, "context.threshold_reserve": 16384})
         self.assertEqual(compact_threshold(1_000_000, s), 850_000)
-        self.assertEqual(compact_threshold(20_000, s), 3_616)
+        # 小窗口下 reserve 受 25% 护栏约束，避免 16k/20k 窗口被固定预留吃空。
+        self.assertEqual(compact_threshold(20_000, s), 15_000)
+        self.assertEqual(compact_threshold(16_384, s), 12_288)
         self.assertGreaterEqual(compact_threshold(10, Settings({"context.threshold_ratio": 0.01})), 1)
 
 

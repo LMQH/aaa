@@ -9,6 +9,7 @@ from agno.compaction import Compaction
 from agno.db.sqlite import SqliteDb
 from agno.memory import MemoryManager
 from agno.models.base import Model
+from agno.offload.store import ResultStore
 from agno.run import RunContext
 from agno.run.agent import RunOutput
 from agno.session import AgentSession
@@ -23,7 +24,12 @@ from ..boundary.policy import (
     sandbox_policy,
 )
 from ..config.paths import DATA_DIR, DB_FILE
-from ..context.params import compact_threshold, compaction_budget, history_runs
+from ..context.params import (
+    compact_threshold,
+    compaction_budget,
+    history_runs,
+    resolve_small_model_profile,
+)
 from ..extensions.loader import ExtensionRegistry, tool_guard
 from ..memory import MemoryEngineError
 from ..memory.host import ActiveMemory, MemoryHost
@@ -101,8 +107,16 @@ def tools_for_policy(
     sandbox: Optional[Sandbox] = None,
     changed: Optional[Set[str]] = None,
     vision: Optional[bool] = None,
+    core_only: bool = False,
+    file_max_lines: Optional[int] = None,
+    file_max_length: Optional[int] = None,
+    shell_tail: Optional[int] = None,
 ) -> list:
-    """按统一工具面装配内置工具，写边界由 `policy` 与 `sandbox` 共同承担。"""
+    """按统一工具面装配内置工具，写边界由 `policy` 与 `sandbox` 共同承担。
+
+    `core_only=True`（小模型适配模式）仅保留核心单兵工具（文件 8 工具 + 前台命令/PowerShell），
+    停装 Todo、后台作业查询/终止与网页搜索，但不改变任何权限与沙箱写策略。
+    """
     base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
     set_powershell_executable(find_powershell())
     tools = build_tools(
@@ -113,15 +127,21 @@ def tools_for_policy(
         changed=changed,
         vision=vision,
         file_caps={
-            "max_file_lines": int(settings.get("tools.file_max_lines")),
-            "max_file_length": int(settings.get("tools.file_max_length")),
+            "max_file_lines": int(
+                settings.get("tools.file_max_lines") if file_max_lines is None else file_max_lines
+            ),
+            "max_file_length": int(
+                settings.get("tools.file_max_length") if file_max_length is None else file_max_length
+            ),
             "max_image_bytes": int(settings.get("tools.file_max_image_bytes")),
         },
         shell_timeout=int(settings.get("tools.shell_timeout")),
         shell_output_bytes=int(settings.get("tools.shell_output_bytes")),
-        shell_tail=int(settings.get("tools.shell_tail")),
+        shell_tail=int(settings.get("tools.shell_tail") if shell_tail is None else shell_tail),
+        include_todos=not core_only,
+        include_jobs=not core_only,
     )
-    if (search := build_web_search(str(settings.get("tools.web_search")))) is not None:
+    if not core_only and (search := build_web_search(str(settings.get("tools.web_search")))) is not None:
         tools.append(search)
     return tools
 
@@ -273,6 +293,7 @@ def system_instructions(
     work_mode_prompt: str = "",
     active_goal: str = "",
     role_prompt: str = "",
+    compact: bool = False,
 ) -> str:
     """系统提示词正文（技能索引由 Agno skills 注入，不在这里）；build_agent 与 /insight 同源。"""
     instructions = instructions_for(
@@ -285,6 +306,7 @@ def system_instructions(
         work_mode_prompt=work_mode_prompt,
         active_goal=active_goal,
         role_prompt=role_prompt,
+        compact=compact,
     )
     if isinstance(memory, MemoryHost):
         instructions = _host_instructions(memory, instructions)
@@ -355,13 +377,16 @@ def build_agent(
     Agno 只在构造时把 fallback_models 转成 fallback_config，原地改两个字段迟早漏掉一个。
     """
     model = catalog.require(provider, model_id)[1]
+    window = window_of(catalog, provider, model_id, model)
+    profile = resolve_small_model_profile(window, settings)
 
     main_entry = TableEntry(provider, model_id, thinking)
     fallback_models = [build_entry_model(catalog, entry) for entry in fallback_entries]
+    effective_history_runs = history_runs(settings, window=window)
     compaction = Compaction(
-        compact_at_tokens=compact_threshold(window_of(catalog, provider, model_id, model), settings),
-        uncompacted_runs=history_runs(settings),
-        compacted_token_budget=compaction_budget(settings),
+        compact_at_tokens=compact_threshold(window, settings),
+        uncompacted_runs=effective_history_runs,
+        compacted_token_budget=compaction_budget(settings, window=window),
         store_compacted_messages=True,
         search_compacted_messages=True,
         on_context_overflow=True,
@@ -371,9 +396,21 @@ def build_agent(
     base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
     active_sandbox = sandbox if sandbox is not None else default_sandbox()
     policy = sandbox_policy(mode, base)
-    all_tools = tools_for_policy(policy, settings, cwd=base, sandbox=active_sandbox, vision=vision) + _extension_tools(extra_tools, mode)
-    if extensions is not None:
-        all_tools += extensions.tools_for(mode)
+    all_tools = tools_for_policy(
+        policy,
+        settings,
+        cwd=base,
+        sandbox=active_sandbox,
+        vision=vision,
+        core_only=profile.active,
+        file_max_lines=profile.file_max_lines,
+        file_max_length=profile.file_max_length,
+        shell_tail=profile.shell_tail,
+    )
+    if not profile.active:
+        all_tools += _extension_tools(extra_tools, mode)
+        if extensions is not None:
+            all_tools += extensions.tools_for(mode)
     sandbox_ok = active_sandbox.probe().available
 
     def build_child_tools(changed=None, vision=None, child_policy=None):
@@ -382,7 +419,7 @@ def build_agent(
         )
 
     workflow_runtime = None
-    if workflows is not None and delegation is not None:
+    if not profile.active and workflows is not None and delegation is not None:
         workflow_runtime = make_workflow_runtime(
             workflows, delegation, catalog, delegation_models, ModelRef(provider, model_id),
             build_child_tools, settings, mode=mode, base=base,
@@ -391,7 +428,7 @@ def build_agent(
             secret_default_ref=secret_default_ref, skills=skills,
         )
         all_tools += make_workflow_tools(workflow_runtime)
-    if delegation is not None:
+    if not profile.active and delegation is not None:
         all_tools += make_delegation_tools(
             delegation, catalog, delegation_models, ModelRef(provider, model_id),
             build_child_tools, settings, mode=mode, base=base,
@@ -404,6 +441,7 @@ def build_agent(
             skills=skills,
             workflows=workflow_runtime,
         )
+    # 记忆与知识库默认关闭；用户显式启用时，小模型适配模式同样保留其工具。
     all_tools += _memory_tool_functions(memory, all_tools)
     if role is not None and role.tools is not None:
         all_tools, missing_tools = select_tools(all_tools, role)
@@ -419,20 +457,22 @@ def build_agent(
     db = _session_db()
     instructions = system_instructions(
         mode, all_tools, memory, knowledge,
-        project_max_chars=int(settings.get("project.instructions_max_chars")),
+        project_max_chars=profile.project_max_chars,
         approval=approval,
         sandbox_available=sandbox_ok,
         work_mode=work_mode,
         work_mode_prompt=work_mode_prompt,
         active_goal=active_goal,
         role_prompt=role_prompt_block(role, skills),
+        compact=profile.active,
     )
-    blocks_text = extension_prompt_blocks(
-        extensions, mode, cap=int(settings.get("project.instructions_max_chars")),
-        work_mode=work_mode,
-    )
-    if blocks_text:
-        instructions = f"{instructions}\n\n{blocks_text}"
+    if not profile.active:
+        blocks_text = extension_prompt_blocks(
+            extensions, mode, cap=profile.project_max_chars,
+            work_mode=work_mode,
+        )
+        if blocks_text:
+            instructions = f"{instructions}\n\n{blocks_text}"
     memory_options = _memory_options(memory, settings, memory_model_instance, db, instructions)
     extension_hooks = _extension_hooks(extensions, work_mode=work_mode)
     if extension_hooks["pre_hooks"]:
@@ -446,15 +486,23 @@ def build_agent(
         if extensions is not None and extensions.interceptors else None
     )
 
+    offload_store = ResultStore(
+        threshold_chars=profile.offload_threshold_chars,
+        preview_chars=profile.offload_preview_chars,
+    )
+    agent_kwargs: dict[str, Any] = {}
+    if profile.tool_call_limit is not None:
+        agent_kwargs["tool_call_limit"] = profile.tool_call_limit
+
     return Agent(
         model=model_instance,
         fallback_models=fallback_models or None,
         compaction=compaction,
-        # 超过 16k 字符的工具结果落 AgentFS，上下文只留信封与回读方式。
-        offload_tool_results=True,
-        # MCP 桥接作为常规工具传给 Agno；技能索引与读取工具由 Agno skills 原生装配。
+        # 超过阈值的工具结果落 AgentFS，上下文只留信封与回读方式；小窗口/小模型自动收紧。
+        offload_tool_results=offload_store,
+        # MCP 桥接作为常规工具传给 Agno；小模型适配模式不注入自动技能索引，保留手动 $skill。
         tools=all_tools,
-        skills=skills_for_mode(skills, mode),
+        skills=None if profile.active else skills_for_mode(skills, mode),
         tool_hooks=tool_hooks,
         # 知识库：检索工具由 Agno 原生注入；说明块已并入 instructions，避免重复。
         knowledge=knowledge,
@@ -468,7 +516,8 @@ def build_agent(
         metadata={"cwd": str(Path.cwd())},
         # 把同一 session 的历史消息带进下一轮；轮数上限只是防止无限增长。
         add_history_to_context=True,
-        num_history_runs=history_runs(settings),
+        num_history_runs=effective_history_runs,
         markdown=False,
         telemetry=False,
+        **agent_kwargs,
     )

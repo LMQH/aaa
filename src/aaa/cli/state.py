@@ -27,6 +27,7 @@ from ..config.paths import (
     WORKFLOWS_DIR,
 )
 from ..config.settings import Settings, save
+from ..context.params import SmallModelProfile, resolve_small_model_profile
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
 from ..extensions.protocol import RenderInfo, WorkModeSpec
 from ..knowledge import (
@@ -47,7 +48,7 @@ from ..memory import (
 from ..memory.host import ActiveMemory
 from ..model import capabilities
 from ..model.binding import ModelBinder
-from ..model.catalog import Catalog, ModelRef, from_config, scope_of
+from ..model.catalog import Catalog, ModelRef, from_config, scope_of, window_of
 from ..model.governance import (
     CHAT_TABLE_DEEP,
     ROLE_CHAT,
@@ -1023,8 +1024,23 @@ class AppState:
         parts.append("受限模式下命令将逐条确认后直接运行；文件工具照常受进程内策略保护。")
         return "；".join(parts)
 
+    def small_model_profile(self) -> SmallModelProfile:
+        """当前主模型的小模型适配与小窗口自适应参数；兼容精简测试替身。"""
+        settings = getattr(self, "settings", None)
+        catalog = getattr(self, "catalog", None)
+        if settings is None:
+            return resolve_small_model_profile(0, Settings({"model.small_model_mode": "off"}))
+        window = 0
+        if catalog is not None:
+            try:
+                _, model = catalog.require(self.provider, self.model_id)
+                window = window_of(catalog, self.provider, self.model_id, model)
+            except Exception:
+                window = 0
+        return resolve_small_model_profile(window, settings)
+
     def startup_lines(self) -> List[str]:
-        """交互启动首屏的状态行：MCP 每台一行，然后记忆、技能、工具、插件。"""
+        """交互启动首屏的状态行：MCP 每台一行，然后记忆、技能、工具、插件及小模型适配提示。"""
         lines: List[str] = []
         for name, status in self.mcp_status.items():
             if status == "已停用":
@@ -1038,11 +1054,18 @@ class AppState:
         else:
             memory_label = "未启用"
         lines.append(f"记忆（memory）：{memory_label}")
-        lines.append(f"技能（skills）：{len(self.skill_sources)}")
+        profile = AppState.small_model_profile(self)
+        if profile.active:
+            lines.append(f"技能（skills）：{len(self.skill_sources)}（小模型适配：仅手动 $触发）")
+        else:
+            lines.append(f"技能（skills）：{len(self.skill_sources)}")
         # 按模型实际可见的唯一函数名计数；Toolkit 容器不算一个工具。
         lines.append(f"工具（tools）：{model_tool_count(self.runnable, getattr(self, 'session_id', None))}")
         plugins = sum(1 for ext in self.plugin_extensions if getattr(ext, "enabled", False))
         lines.append(f"插件（plugins）：{plugins + len(self.extension_registry.loaded)}")
+        if profile.active:
+            limit_note = f" · 工具上限 {profile.tool_call_limit}" if profile.tool_call_limit else ""
+            lines.append(f"小模型适配：已启用（{profile.reason} · 精简核心工具与紧凑上下文{limit_note}）")
         return lines
 
     def set_mode(self, mode: str, *, persist: bool = False) -> None:

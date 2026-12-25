@@ -90,6 +90,10 @@ def _paste_actions() -> Tuple[str, ...]:
     return ("fold", "raw", "file")
 
 
+def _small_model_modes() -> Tuple[str, ...]:
+    return ("auto", "on", "off")
+
+
 def _knowledge_vector_dbs() -> Tuple[str, ...]:
     """可用存储后端：内置 lancedb 与发现的插件；只列名字，不加载插件。"""
     from ..knowledge.builtin import vector_db_ids
@@ -170,10 +174,19 @@ KEYS: Tuple[Key, ...] = (
     Key("skills.user_dirs", USER_SKILLS_DEFAULT, "str",
         "用户级技能目录（默认 self=当前 Agent 自己的 skills/；多个路径用逗号或分号分隔，支持 ~；先写者同名优先，也是 create_skill 落盘目录）",
         apply=APPLY_RESTART),
-    Key("model.timeout", 120, "int", "模型请求超时（秒）", minimum=1),
+    Key("model.timeout", 600, "int", "模型请求读超时（秒；连接超时独立上限 15s）", minimum=1),
     Key("model.retries", 2, "int", "模型请求重试次数", minimum=0, maximum=10),
     Key("model.retry_delay", 1.0, "float", "重试间隔（秒）", minimum=0),
     Key("model.default_context_window", 1_000_000, "int", "渠道未声明窗口时的默认值", minimum=1_000),
+    Key("model.small_model_mode", "auto", "str",
+        "小模型适配模式（auto=窗口≤阈值自动精简，on=全局强制精简，off=始终完整模式）",
+        choices=_small_model_modes, apply=APPLY_RUNTIME),
+    Key("model.small_model_window_threshold", 32_768, "int",
+        "auto 模式下自动启用小模型适配模式的上下文窗口上限（tokens）",
+        minimum=4_096, apply=APPLY_RUNTIME),
+    Key("model.small_model_tool_call_limit", 20, "int",
+        "小模型适配模式激活时的单轮工具调用上限（0 不限）",
+        minimum=0, maximum=500, apply=APPLY_RUNTIME),
     Key("tools.shell_timeout", 120, "int", "shell 超时（秒）", minimum=1),
     Key("tools.shell_output_bytes", 1_000_000, "int", "shell 输出字节上限", minimum=100),
     Key("tools.shell_tail", 100, "int", "shell 返回的末尾行数", minimum=1),
@@ -221,7 +234,7 @@ KEYS: Tuple[Key, ...] = (
         minimum=1_000, maximum=200_000, apply=APPLY_IMMEDIATE),
     Key("goal.condition_max_chars", 500, "int", "目标完成条件最大字符数",
         minimum=50, maximum=4_000, apply=APPLY_IMMEDIATE),
-    Key("goal.judge_timeout", 30.0, "float", "目标判定器单次请求超时（秒）",
+    Key("goal.judge_timeout", 60.0, "float", "目标判定器单次请求超时（秒）",
         minimum=1, maximum=300, apply=APPLY_IMMEDIATE),
     Key("cli.confirm_detail", False, "bool",
         "委派批次确认弹窗展示详情档（默认概览：入口名、任务数、工具名与输入摘录）",

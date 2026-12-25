@@ -298,10 +298,26 @@ def install_abortable_transport(client: httpx.Client) -> httpx.Client:
     return client
 
 
+def build_http_timeout(timeout: Optional[Any]) -> Optional[httpx.Timeout]:
+    """将单值读超时换算为分项 httpx.Timeout：连接 15s 快失败，读取按配置完整等待。"""
+    if timeout is None:
+        return None
+    if isinstance(timeout, httpx.Timeout):
+        return timeout
+    read = max(0.1, float(timeout))
+    return httpx.Timeout(
+        read=read,
+        connect=min(15.0, read),
+        write=min(60.0, read),
+        pool=min(30.0, read),
+    )
+
+
 def build_abortable_http_client(timeout: Optional[Any] = None) -> httpx.Client:
     """构造支持按 `CancelScope` 秒级中止的同步 `httpx.Client`。"""
     kwargs: dict[str, Any] = {}
-    if timeout is not None:
-        kwargs["timeout"] = timeout
+    resolved_timeout = build_http_timeout(timeout)
+    if resolved_timeout is not None:
+        kwargs["timeout"] = resolved_timeout
     client = httpx.Client(**kwargs)
     return install_abortable_transport(client)

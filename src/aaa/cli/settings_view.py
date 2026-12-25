@@ -73,6 +73,7 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
         "ui.token_counters",
     ),
     "model": (
+        "model.small_model_mode",
         "context.auto_compact",
         "context.history_runs",
         "context.threshold_ratio",
@@ -218,6 +219,9 @@ SHORT_LABELS: Dict[str, str] = {
     "model.retries": "模型重试次数",
     "model.retry_delay": "重试等待间隔",
     "model.default_context_window": "默认上下文窗口",
+    "model.small_model_mode": "小模型适配模式",
+    "model.small_model_window_threshold": "小模型窗口阈值",
+    "model.small_model_tool_call_limit": "小模型工具步数上限",
     "memory.source": "记忆引擎",
     "memory.user_id": "记忆用户标识",
     "memory.data_root": "记忆数据目录",
