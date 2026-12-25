@@ -1460,10 +1460,10 @@ Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
             record(name, "FAIL", f"/model types show 未展示嵌入角色；尾部：{repl.buffer[-500:]!r}")
             return
 
-        # 5) /model deep 持久化切换，状态条立即更新为 deep:chat-b(high)
+        # 5) /model deep 持久化切换，状态条立即更新为 deep:chat-b ◕（high 圆形水位）
         repl.buffer = ""
         repl.send("/model deep\r")
-        if not repl.wait_for("deep:chat-b(high)", 10):
+        if not (repl.wait_for("deep:chat-b", 10) and repl.wait_for("◕", 5)):
             record(name, "FAIL", f"/model deep 切换后状态条未更新；尾部：{repl.buffer[-500:]!r}")
             return
         repl.buffer = ""
@@ -1474,11 +1474,11 @@ Catalog.build = lambda *args, **kwargs: FakeModel([text("ok")])
     finally:
         repl.close()
 
-    # 6) 重启新窗口：应持久保持 deep:chat-b(high)；再经 /model list deep 清空在用 deep 自动退回 default:chat-a
+    # 6) 重启新窗口：应持久保持 deep:chat-b ◕；再经 /model list deep 清空在用 deep 自动退回 default:chat-a
     repl2 = PtyRepl(home, work, bootstrap=bootstrap + "\nmain()\n")
     try:
-        if not repl2.wait_for("deep:chat-b(high)", 15):
-            record(name, "FAIL", f"重启后未持久保持 deep:chat-b(high)；尾部：{repl2.buffer[-500:]!r}")
+        if not (repl2.wait_for("deep:chat-b", 15) and repl2.wait_for("◕", 5)):
+            record(name, "FAIL", f"重启后未持久保持 deep:chat-b ◕；尾部：{repl2.buffer[-500:]!r}")
             return
         repl2.buffer = ""
         repl2.send("/model list deep\r")

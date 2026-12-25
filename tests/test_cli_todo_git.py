@@ -4,10 +4,12 @@ import unittest
 
 from aaa.cli.git_status import GitStatus, _parse
 from aaa.cli.ui import (
+    THINKING_GLYPHS,
     TODO_MARKS,
     display_width,
     editor_status,
     format_permission_glyph,
+    thinking_badge,
     todo_lines,
 )
 
@@ -127,24 +129,24 @@ class EditorStatusTest(unittest.TestCase):
         self.assertIn("▣", gone)
 
     def test_work_mode_text_and_permission_approval_glyphs(self) -> None:
-        # 沙箱权限三档 + 无沙箱降级 + 审批偏好（HITL 为双竖线 ‖，不用问号）。
+        # 仅沙箱写边界与降级态用图标；审批偏好不做图标（非默认保持文本）。
         self.assertEqual(format_permission_glyph("read-only"), ("▢", "read"))
         self.assertEqual(format_permission_glyph("workspace-write"), ("▣", "write"))
         self.assertEqual(format_permission_glyph("danger-full-access"), ("▲", "danger"))
-        self.assertEqual(format_permission_glyph("workspace-write", approval="hitl"), ("▣‖", "write"))
-        self.assertEqual(format_permission_glyph("read-only", approval="never"), ("▢»", "read"))
+        self.assertEqual(format_permission_glyph("workspace-write", approval="hitl"), ("▣ · hitl", "write"))
+        self.assertEqual(format_permission_glyph("read-only", approval="never"), ("▢ · never", "read"))
         self.assertEqual(
             format_permission_glyph("workspace-write", approval="hitl", sandbox_available=False),
-            ("▣!‖", "danger"),
+            ("▣! · hitl", "danger"),
         )
         self.assertEqual(
             format_permission_glyph("danger-full-access", approval="hitl"),
-            ("▲‖", "danger"),
+            ("▲ · hitl", "danger"),
         )
         # 兼容旧拼接字符串
-        self.assertEqual(format_permission_glyph("workspace-write · 无沙箱降级 · hitl"), ("▣!‖", "danger"))
-        # 全部图标为稳定单宽字符（不使用问号与宽 emoji）
-        for glyph in ("▢", "▣", "▲", "‖", "»", "!"):
+        self.assertEqual(format_permission_glyph("workspace-write · 无沙箱降级 · hitl"), ("▣! · hitl", "danger"))
+        # 沙箱图标为稳定单宽字符（不使用问号与宽 emoji）
+        for glyph in ("▢", "▣", "▲", "!"):
             self.assertEqual(display_width(glyph), 1)
             self.assertNotEqual(glyph, "?")
 
@@ -161,25 +163,89 @@ class EditorStatusTest(unittest.TestCase):
             80, work_mode="plan", mode="read-only", approval="hitl", **common,
         )
         self.assertIn(("class:status.work_mode.active", "plan"), frags_plan)
-        self.assertIn(("class:status.mode.read", "▢‖"), frags_plan)
+        self.assertIn(("class:status.mode.read", "▢ · hitl"), frags_plan)
 
         frags_danger = editor_status(
             80, work_mode="goal", mode="danger-full-access", approval="never", **common,
         )
         self.assertIn(("class:status.work_mode.active", "goal"), frags_danger)
-        self.assertIn(("class:status.mode.danger", "▲»"), frags_danger)
+        self.assertIn(("class:status.mode.danger", "▲ · never"), frags_danger)
 
         # 窄屏让位：工作模式让位早于权限图标，安全信息最后退场。
-        # `▲‖ · model-x` 占 12 列，`plan · ▲‖ · model-x` 占 19 列；宽度 14 时隐去 plan 但保留 ▲‖。
+        # `▲ · hitl · model-x` 占 18 列，`plan · ▲ · hitl · model-x` 占 25 列；宽度 20 时隐去 plan 但保留权限段。
         tight = "".join(
             text for _, text in editor_status(
-                14, work_mode="plan", mode="danger-full-access", approval="hitl",
+                20, work_mode="plan", mode="danger-full-access", approval="hitl",
                 logo="α", model="model-x", cwd="~/repo", git=None,
                 tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
             )
         )
         self.assertNotIn("plan", tight)
-        self.assertIn("▲‖", tight)
+        self.assertIn("▲ · hitl", tight)
+
+    def test_thinking_water_level_glyphs_and_pulse_animation(self) -> None:
+        from aaa.model.governance import THINKING_LEVELS
+
+        self.assertEqual(set(THINKING_GLYPHS), set(THINKING_LEVELS))
+        expected = {
+            "default": "",
+            "off": "○",
+            "on": "◉",
+            "minimal": "◔",
+            "low": "◔",
+            "medium": "◑",
+            "high": "◕",
+            "xhigh": "●",
+            "ultra": "★",
+            "max": "★",
+        }
+        self.assertEqual(THINKING_GLYPHS, expected)
+        for glyph in expected.values():
+            if glyph:
+                self.assertEqual(display_width(glyph), 1)
+
+        # 空闲静态：default 返回空，off 用暗色，其余开启档统一用常规前景色 idle（不抢告警色）。
+        self.assertEqual(thinking_badge("default"), ("", ""))
+        self.assertEqual(thinking_badge("off"), ("○", "class:status.thinking.off"))
+        self.assertEqual(thinking_badge("on"), ("◉", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("minimal"), ("◔", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("low"), ("◔", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("medium"), ("◑", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("high"), ("◕", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("xhigh"), ("●", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("ultra"), ("★", "class:status.thinking.idle"))
+        self.assertEqual(thinking_badge("max"), ("★", "class:status.thinking.idle"))
+
+        # 方案 A：运行中在真彩深/浅主题下按相位平滑呼吸/变色；off/低色深/ansi 保持静态类名。
+        g_off, s_off = thinking_badge("off", pulse_phase=0.5, theme="default", truecolor=True)
+        self.assertEqual((g_off, s_off), ("○", "class:status.thinking.off"))
+        g_ansi, s_ansi = thinking_badge("ultra", pulse_phase=0.5, theme="ansi", truecolor=True)
+        self.assertEqual((g_ansi, s_ansi), ("★", "class:status.thinking.max"))
+        g_low, s_low = thinking_badge("ultra", pulse_phase=0.5, theme="default", truecolor=False)
+        self.assertEqual((g_low, s_low), ("★", "class:status.thinking.max"))
+
+        _, s_hi_0 = thinking_badge("high", pulse_phase=0.0, theme="default", truecolor=True)
+        _, s_hi_1 = thinking_badge("high", pulse_phase=1.0, theme="default", truecolor=True)
+        self.assertTrue(s_hi_0.startswith("fg:#"))
+        self.assertNotEqual(s_hi_0, s_hi_1)
+
+        _, s_max_0 = thinking_badge("ultra", pulse_phase=0.0, theme="default", truecolor=True)
+        _, s_max_1 = thinking_badge("ultra", pulse_phase=1.0, theme="default", truecolor=True)
+        _, s_max_2 = thinking_badge("ultra", pulse_phase=2.0, theme="default", truecolor=True)
+        self.assertTrue(s_max_0.endswith(" bold"))
+        self.assertEqual(len({s_max_0, s_max_1, s_max_2}), 3)
+
+        # 状态条模型段：紧跟模型名输出独立样式的水位图标，宽度不溢出。
+        frags = editor_status(
+            80, logo="α", work_mode="default", mode="workspace-write",
+            model="gpt-5.4", thinking="ultra", thinking_phase=1.0,
+            cwd="~/repo", git=None, tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
+        )
+        self.assertIn(("class:status.model", "gpt-5.4"), frags)
+        self.assertTrue(any(text == "★" and style.startswith("fg:#") for style, text in frags))
+        rendered = "".join(text for _, text in frags)
+        self.assertIn("gpt-5.4 ★", rendered)
+        self.assertLessEqual(display_width(rendered), 80)
 
 
 if __name__ == "__main__":

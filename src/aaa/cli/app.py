@@ -1470,7 +1470,7 @@ def _run_application(
         sys.exit(run_once(state, message, options.output, images=images))
 
     # 当前会话状态，只由交互循环更新。
-    hud: Dict = {"cost": None, "items": [], "git": None, "usage": (0, 0, 0, 0)}
+    hud: Dict = {"cost": None, "items": [], "git": None, "usage": (0, 0, 0, 0), "controller": None}
     def display_cwd() -> str:
         """状态条里的当前目录；会话目录可经 `> cd` 迁移，每次渲染现取。"""
         cwd = os.getcwd()
@@ -1481,10 +1481,24 @@ def _run_application(
         channel, model = state.selection()
         window = state.window()
         sandbox_ok = state.sandbox_probe().available if hasattr(state, "sandbox_probe") else True
-        model_text = (
-            state.status_model_label()
-            if hasattr(state, "status_model_label")
-            else f"{model.id} ({channel.name or channel.id})"
+        if hasattr(state, "status_model_parts"):
+            model_text, thinking_level = state.status_model_parts()
+        elif hasattr(state, "status_model_label"):
+            model_text, thinking_level = state.status_model_label(), ""
+        else:
+            model_text, thinking_level = f"{model.id} ({channel.name or channel.id})", ""
+        motion = "none" if os.environ.get("NO_COLOR") else str(settings.get("ui.motion"))
+        active_ctrl = hud.get("controller")
+        pulse_phase = (
+            time.monotonic()
+            if (
+                active_ctrl is not None
+                and active_ctrl.busy
+                and active_ctrl.approval is None
+                and motion == "full"
+                and not theme_state["low"]
+            )
+            else None
         )
         return FormattedText(editor_status(
             width,
@@ -1502,6 +1516,10 @@ def _run_application(
             mode=state.mode,
             approval=getattr(state, "approval", APPROVAL_ON_REQUEST),
             sandbox_available=sandbox_ok,
+            thinking=thinking_level,
+            thinking_phase=pulse_phase,
+            theme=theme_state["current"],
+            truecolor=not theme_state["low"] and not os.environ.get("NO_COLOR"),
         ))
 
     def panel_lines() -> FormattedText:
@@ -3455,6 +3473,7 @@ def _run_application(
             state, asyncio.get_running_loop(), refresh_hud, dispatch, invalidate, render=renderer,
             usage=child_usage,
         )
+        hud["controller"] = controller
         controller.turn_done = on_turn_done
 
         def can_accept_prediction() -> bool:

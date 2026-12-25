@@ -1104,12 +1104,17 @@ class AppState:
     def run_attribution(self) -> Dict[str, Any]:
         return build_channel_attribution(self.resolved_main_target(), self.resolved_memory_target())
 
-    def status_model_label(self) -> str:
-        """状态条模型段：槽位态带表前缀，直绑单模型仅展模型名；非 default 思考档附简标。"""
+    def status_model_parts(self) -> Tuple[str, str]:
+        """状态条模型段拆分：返回 `(模型名含可选表前缀, 思考档位)`，供状态条独立渲染水位图标与配色。"""
         main = self.resolved_main_target()
         prefix = f"{main.requested_table}:" if main.requested_table else ""
-        suffix = f"({main.primary.thinking})" if main.primary.thinking != THINKING_DEFAULT else ""
-        return f"{prefix}{main.primary.model_id}{suffix}"
+        return f"{prefix}{main.primary.model_id}", main.primary.thinking
+
+    def status_model_label(self) -> str:
+        """文本口径模型标签：槽位态带表前缀，直绑单模型仅展模型名；非 default 思考档附简标。"""
+        name, thinking = self.status_model_parts()
+        suffix = f"({thinking})" if thinking != THINKING_DEFAULT else ""
+        return f"{name}{suffix}"
 
     def effective_sandbox_mode(self) -> str:
         """模式阶段约束：只允许收窄权限；plan 与 goal 澄清阶段强制只读。"""

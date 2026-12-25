@@ -314,11 +314,12 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
         from aaa.model.governance import THINKING_LEVELS
 
         self.assertIn("on", THINKING_LEVELS)
+        self.assertIn("ultra", THINKING_LEVELS)
         self.assertEqual(set(_THINKING_LABELS), set(THINKING_LEVELS))
         gov = (
             default_governance()
-            .with_table(CHAT_TABLE_DEEP, [TableEntry("alpha", "chat-a", "on")])
-            .with_role(ROLE_CHAT, RoleBinding.for_entry(TableEntry("beta", "chat-b", "on")))
+            .with_table(CHAT_TABLE_DEEP, [TableEntry("alpha", "chat-a", "on"), TableEntry("beta", "chat-b", "ultra")])
+            .with_role(ROLE_CHAT, RoleBinding.for_entry(TableEntry("beta", "chat-b", "ultra")))
         )
         with TemporaryDirectory() as tmp:
             cfg_file = Path(tmp) / "config.toml"
@@ -327,6 +328,19 @@ class GovernanceSettingsPersistenceTest(unittest.TestCase):
                 reloaded = config_settings.load_settings()
         self.assertEqual(reloaded.warnings, [])
         self.assertEqual(reloaded.governance(), gov)
+
+        from aaa.model.provider import describe_thinking_support
+
+        self.assertEqual(describe_thinking_support("openai", "gpt-5.4", "ultra").params, {"reasoning_effort": "ultra"})
+        self.assertEqual(
+            describe_thinking_support("anthropic", "claude-opus-4-6", "ultra").params["thinking"]["budget_tokens"],
+            65536,
+        )
+        self.assertEqual(describe_thinking_support("gemini", "gemini-3-pro", "ultra").params, {"thinking_level": "high"})
+        self.assertEqual(
+            describe_thinking_support("openai-completions", "gpt-5.4", "ultra").params,
+            {"reasoning_effort": "ultra"},
+        )
 
     def test_invalid_governance_toml_warns_and_falls_back(self) -> None:
         raw_tables = {

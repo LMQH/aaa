@@ -1,8 +1,9 @@
 """终端表现：命令表、符号、样式、状态条与光标。"""
 
+import math
 import os
 import sys
-from typing import Dict
+from typing import Dict, Optional
 
 import questionary
 from prompt_toolkit import Application as PromptApplication
@@ -275,6 +276,14 @@ CLASS_TEMPLATES = {
     "status.mode.danger": "{warning} bold",
     "status.work_mode": "{muted}",
     "status.work_mode.active": "{accent}",
+    "status.thinking.idle": "{fg}",
+    "status.thinking.off": "{muted}",
+    "status.thinking.on": "{accent}",
+    "status.thinking.low": "{c2}",
+    "status.thinking.medium": "{thinking}",
+    "status.thinking.high": "{warning}",
+    "status.thinking.xhigh": "{warning} bold",
+    "status.thinking.max": "{c6} bold",
     # 转录流语义状态与用户消息锚点。
     "transcript.user_bar": "{accent}",
     "transcript.success": "{success}",
@@ -437,18 +446,125 @@ def context_bar(used: int, total: int, width: int, compact_at: int = 0) -> str:
     return f"{bar} {label} {capacity}"
 
 
-# 沙箱权限与审批偏好的全平台单宽图标（不含 emoji，不依赖 Nerd Font）。
+# 思考强度圆形扇面水位与实心五角星图标（全平台单宽 width=1，不含 emoji）。
+THINKING_GLYPHS = {
+    "default": "",
+    "off": "○",
+    "on": "◉",
+    "minimal": "◔",
+    "low": "◔",
+    "medium": "◑",
+    "high": "◕",
+    "xhigh": "●",
+    "ultra": "★",
+    "max": "★",
+}
+
+_THINKING_CLASS_VARIANT = {
+    "off": "off",
+    "on": "on",
+    "minimal": "low",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "ultra": "max",
+    "max": "max",
+}
+
+# 真彩运行态呼吸/流光色板：(颜色环元组, 周期秒数, 是否加粗)。
+_THINKING_PULSE_DARK = {
+    "on": (("#2b8fb3", "#7ef9ff"), 2.6, False),
+    "minimal": (("#4b98b8", "#8ce4ff"), 2.8, False),
+    "low": (("#4b98b8", "#8ce4ff"), 2.8, False),
+    "medium": (("#8b6fd9", "#d8b4fe"), 2.4, False),
+    "high": (("#c48536", "#ffe082"), 2.0, False),
+    "xhigh": (("#f5b041", "#ff6b4a"), 1.8, True),
+    "ultra": (("#c084fc", "#ff6ec7", "#ffb86c"), 3.0, True),
+    "max": (("#c084fc", "#ff6ec7", "#ffb86c"), 3.0, True),
+}
+_THINKING_PULSE_LIGHT = {
+    "on": (("#0b7285", "#0284c7"), 2.6, False),
+    "minimal": (("#0e7490", "#2563eb"), 2.8, False),
+    "low": (("#0e7490", "#2563eb"), 2.8, False),
+    "medium": (("#6d28d9", "#9333ea"), 2.4, False),
+    "high": (("#b45309", "#d97706"), 2.0, False),
+    "xhigh": (("#c2410c", "#dc2626"), 1.8, True),
+    "ultra": (("#7c3aed", "#db2777", "#ea580c"), 3.0, True),
+    "max": (("#7c3aed", "#db2777", "#ea580c"), 3.0, True),
+}
+
+
+def _hex_to_rgb(color: str) -> tuple[int, int, int]:
+    raw = color.lstrip("#")
+    return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+
+
+def _lerp_hex(c1: str, c2: str, t: float) -> str:
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    r = round(r1 + (r2 - r1) * t)
+    g = round(g1 + (g2 - g1) * t)
+    b = round(b1 + (b2 - b1) * t)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _sample_pulse_color(stops: tuple[str, ...], phase: float, period: float) -> str:
+    """按周期在色标间平滑插值：2 色走余弦呼吸往返，3+ 色走循环流光。"""
+    if len(stops) <= 1 or period <= 0:
+        return stops[0]
+    if len(stops) == 2:
+        t = 0.5 - 0.5 * math.cos(2.0 * math.pi * (phase % period) / period)
+        return _lerp_hex(stops[0], stops[1], t)
+    pos = ((phase % period) / period) * len(stops)
+    idx = int(pos) % len(stops)
+    nxt = (idx + 1) % len(stops)
+    frac = 0.5 - 0.5 * math.cos(math.pi * (pos - int(pos)))
+    return _lerp_hex(stops[idx], stops[nxt], frac)
+
+
+def thinking_badge(
+    level: str,
+    *,
+    pulse_phase: Optional[float] = None,
+    theme: str = "default",
+    truecolor: bool = True,
+) -> tuple[str, str]:
+    """返回思考强度的单宽水位图标与样式串；`default` 返回空。
+
+    - 空闲（`pulse_phase is None`）：`off` 用暗色 `status.thinking.off`，其余开启档统一用常规前景色
+      `status.thinking.idle`，避免待机时彩色与安全告警抢戏。
+    - 运行中（`pulse_phase is not None`）：真彩终端按正弦缓动输出呼吸/流光前景色；
+      低色深或 `ansi`/`contrast` 主题退回对应档位的静态主题着色类。
+    """
+    key = (level or "").strip().lower()
+    glyph = THINKING_GLYPHS.get(key, "")
+    if not glyph:
+        return "", ""
+    if key == "off":
+        return glyph, "class:status.thinking.off"
+    if pulse_phase is None:
+        return glyph, "class:status.thinking.idle"
+    variant = _THINKING_CLASS_VARIANT.get(key, "on")
+    if not truecolor or theme in ("ansi", "contrast"):
+        return glyph, f"class:status.thinking.{variant}"
+    palette = _THINKING_PULSE_LIGHT if theme == "light" else _THINKING_PULSE_DARK
+    spec = palette.get(key)
+    if spec is None:
+        return glyph, f"class:status.thinking.{variant}"
+    stops, period, bold = spec
+    color = _sample_pulse_color(stops, float(pulse_phase), period)
+    return glyph, f"fg:{color} bold" if bold else f"fg:{color}"
+
+
+# 沙箱权限的全平台单宽图标（不含 emoji，不依赖 Nerd Font）；审批偏好不做图标。
 SANDBOX_MODE_GLYPHS = {
     "read-only": "▢",
     "workspace-write": "▣",
     "danger-full-access": "▲",
 }
-APPROVAL_GLYPHS = {
-    "hitl": "‖",
-    "on-request": "",
-    "never": "»",
-}
 SANDBOX_DEGRADED_GLYPH = "!"
+_APPROVAL_NAMES = frozenset({"hitl", "on-request", "never"})
 
 
 def format_permission_glyph(
@@ -457,10 +573,10 @@ def format_permission_glyph(
     approval: str = "on-request",
     sandbox_available: bool = True,
 ) -> tuple[str, str]:
-    """把沙箱写边界、降级态与审批偏好编码为紧凑单宽图标及风险样式变体。
+    """把沙箱写边界与降级态编码为单宽图标，非默认审批偏好保持文本附带。
 
     同时兼容历史拼接串（如 `workspace-write · 无沙箱降级 · hitl`），便于测试与外部调用平滑过渡。
-    返回 `(glyph_text, variant)`，`variant` 取 `read` / `write` / `danger`。
+    返回 `(label_text, variant)`，`variant` 取 `read` / `write` / `danger`。
     """
     raw = (mode or "").strip()
     if not raw:
@@ -473,13 +589,14 @@ def format_permission_glyph(
     for extra in parts[1:]:
         if extra == "无沙箱降级":
             degraded = True
-        elif extra in APPROVAL_GLYPHS:
+        elif extra in _APPROVAL_NAMES:
             resolved_approval = extra
 
     glyph = SANDBOX_MODE_GLYPHS.get(base_mode, GLYPH["mode"])
     if degraded:
         glyph += SANDBOX_DEGRADED_GLYPH
-    glyph += APPROVAL_GLYPHS.get(resolved_approval, "")
+    if resolved_approval and resolved_approval != "on-request":
+        glyph = f"{glyph} · {resolved_approval}"
 
     if degraded or base_mode == "danger-full-access":
         variant = "danger"
@@ -537,6 +654,10 @@ def editor_status(
     work_mode="",
     approval="on-request",
     sandbox_available=True,
+    thinking="",
+    thinking_phase: Optional[float] = None,
+    theme: str = "default",
+    truecolor: bool = True,
 ):
     """按可见列排版一行状态；权限图标最后让位：缩目录 → git 降级 → 用量四段 → 撤上下文条 → 隐 git/路径/logo/工作模式 → 权限图标。"""
     if width < 1:
@@ -546,6 +667,9 @@ def editor_status(
         mode, approval=approval, sandbox_available=sandbox_available,
     )
     work_label = (work_mode or "").strip()
+    think_glyph, think_style = thinking_badge(
+        thinking, pulse_phase=thinking_phase, theme=theme, truecolor=truecolor,
+    )
     parts = {
         "logo": logo,
         "work_mode": work_label,
@@ -561,8 +685,17 @@ def editor_status(
     if window:
         context = f"{max(0.0, min((tokens or 0) / window, 1.0)):.0%} {context}"
 
+    think_extra = (1 + display_width(think_glyph)) if think_glyph else 0
+
     def required():
-        lengths = [display_width(value) for value in parts.values() if value]
+        lengths = []
+        for key, value in parts.items():
+            if not value:
+                continue
+            w = display_width(value)
+            if key == "model" and think_extra:
+                w += think_extra
+            lengths.append(w)
         return sum(lengths) + len(sep) * max(0, len(lengths) - 1) + (2 + len(context) if context else 0)
 
     overflow = required() - width
@@ -581,7 +714,12 @@ def editor_status(
             parts[key] = ""
     if required() > width:
         parts["mode"] = ""
-    parts["model"] = ellipsize(parts["model"], width)
+    if think_extra and width > think_extra + 2:
+        parts["model"] = ellipsize(parts["model"], width - think_extra)
+    else:
+        think_glyph = ""
+        think_style = ""
+        parts["model"] = ellipsize(parts["model"], width)
 
     fragments = []
     for key, text in parts.items():
@@ -590,13 +728,19 @@ def editor_status(
                 fragments.append(("class:status.sep", sep))
             if key == "mode":
                 cls = f"class:status.mode.{mode_variant}"
+                fragments.append((cls, text))
             elif key == "work_mode":
                 cls = "class:status.work_mode" if text == "default" else "class:status.work_mode.active"
+                fragments.append((cls, text))
+            elif key == "model":
+                fragments.append(("class:status.model", text))
+                if think_glyph:
+                    fragments.append(("", " "))
+                    fragments.append((think_style, think_glyph))
             elif key in COUNTERS:
-                cls = "class:status.usage"
+                fragments.append(("class:status.usage", text))
             else:
-                cls = f"class:status.{key}"
-            fragments.append((cls, text))
+                fragments.append((f"class:status.{key}", text))
     if context:
         room = width - sum(display_width(text) for _, text in fragments)
         bar_width = min(room - 2, bar_max)

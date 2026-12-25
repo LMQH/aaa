@@ -43,6 +43,7 @@ THINKING_LEVELS: Tuple[str, ...] = (
     "medium",
     "high",
     "xhigh",
+    "ultra",
     "max",
 )
 

@@ -288,6 +288,7 @@ _THINKING_BUDGETS: Dict[str, int] = {
     "medium": 4096,
     "high": 16384,
     "xhigh": 32768,
+    "ultra": 65536,
     "max": 65536,
 }
 
@@ -323,7 +324,7 @@ def describe_thinking_support(
     *,
     max_tokens: Optional[int] = None,
 ) -> ThinkingSupport:
-    """将统一 9 档思考强度映射为 Agno 3.1.12 官方类构造参数。
+    """将统一 10 档思考强度映射为 Agno 3.1.12 官方类构造参数。
 
     `thinking == "default"` 严格零注入；`on` 表示开启思考、不指定强度：
     开关型协议直接传开启，需枚举强度的协议映射各自默认档，兼容端点透传 `on`。
@@ -430,6 +431,7 @@ def describe_thinking_support(
                 "medium": "medium",
                 "high": "high",
                 "xhigh": "high",
+                "ultra": "high",
                 "max": "high",
             }.get(level)
             if mapped is None:

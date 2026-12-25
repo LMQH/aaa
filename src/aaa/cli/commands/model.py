@@ -28,7 +28,7 @@ from ...model.provider import MODEL_KIND_LLM, describe_thinking_support
 from .. import picker
 from ..render import sanitize
 from ..state import AppState
-from ..ui import GLYPH
+from ..ui import GLYPH, THINKING_GLYPHS
 from .models import _refresh as _refresh_capabilities
 from .models import _show as _show_capabilities
 from .shared import _menu
@@ -55,6 +55,7 @@ _THINKING_LABELS = {
     "medium": "中等思考",
     "high": "深思考",
     "xhigh": "更深思考",
+    "ultra": "极致思考",
     "max": "最深思考",
 }
 
@@ -66,7 +67,9 @@ def _ask_thinking(state: AppState, provider: str, model_id: str, default: str = 
     items = []
     channel_note = ""
     for level in THINKING_LEVELS:
-        label = f"{level:<8}{_THINKING_LABELS[level]}"
+        glyph = THINKING_GLYPHS.get(level, "")
+        prefix = f"{glyph} " if glyph else "  "
+        label = f"{prefix}{level:<8}{_THINKING_LABELS[level]}"
         if level != THINKING_DEFAULT:
             sup = describe_thinking_support(api, model_id, level)
             if sup.uncertain:

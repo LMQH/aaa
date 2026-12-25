@@ -45,14 +45,14 @@
 
 ## 当前验证证据
 
-### 第 19 项：状态条工作模式展示与沙箱/审批图标化（2026-12-25）
+### 第 19 项：状态条工作模式、沙箱图标与思考强度水位图标/动效（2026-12-25）
 
 - 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录与真实 PTY。
-- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_cli_todo_git.py tests/test_cli_permissions.py tests/test_cli_theme_tokens.py tests/test_cli_settings.py tests/test_collaboration_modes.py -v`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.14`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.15`；`uvx --offline ruff==0.17.6 check src/aaa/cli/ui.py src/aaa/cli/app.py src/aaa/cli/settings_view.py src/aaa/cli/commands/permissions.py tests/test_cli_todo_git.py`。
-- 预期依据：状态条按 `标识 → 工作模式 → 权限图标 → 模型 → 目录 → Git → 用量 → 上下文` 排列；工作模式显示文本名（`default` muted，其余强调色），上方角标行仅 `default` 不占行（`plan` 与 `goal` 保留）；沙箱权限三档（`▢`/`▣`/`▲`）+ 无沙箱降级（`!`）+ 审批偏好（`hitl` 为双竖线 `‖`，`never` 为 `»`）全部使用单宽符号并在 `/permissions` 菜单同步图例；窄屏下权限图标晚于工作模式最后让位。
-- 结果：定向回归 **108 项全部 OK**（含主题 token 全量回归与新增图标/让位单测）；P2.14 与 P2.15 两条 PTY 均 PASS；ruff 全过。
-- 证据位置：`src/aaa/cli/{ui,app,settings_view,commands/permissions}.py`、`src/aaa/cli/DESIGN.md`、`tests/test_cli_todo_git.py`。
-- 未覆盖风险：Windows Terminal/conhost 下 `▢`/`▣`/`▲`/`‖`/`»` 的字体回退字形未在 Windows 实机目视确认。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_cli_todo_git.py tests/test_model_governance.py tests/test_cli_permissions.py tests/test_cli_theme_tokens.py tests/test_cli_settings.py tests/test_collaboration_modes.py -v`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.14`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.15`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P5.1`；`uvx --offline ruff==0.17.6 check ...`。
+- 预期依据：状态条按 `标识 → 工作模式 → 沙箱图标 → 模型[ 思考水位图标] → 目录 → Git → 用量 → 上下文` 排列；工作模式显示文本名（`default` muted，其余强调色），上方角标行仅 `default` 不占行（`plan` 与 `goal` 保留）；仅沙箱写边界与降级态图标化（`▢`/`▣`/`▲`，无沙箱降级追加 `!`），审批偏好不做图标、非默认（`hitl`/`never`）以文本附带；思考强度新增 `ultra` 档（共 10 档）并以圆形扇面水位与实心五角星图标展示（`default` 隐藏、`off` `○`、`on` `◉`、`minimal`/`low` `◔`、`medium` `◑`、`high` `◕`、`xhigh` `●`、`ultra`/`max` `★`），`/model` 思考强度菜单同步图例；空闲时 `off` 走暗色、其余开启档统一走常规前景色 `fg`（不抢告警色），运行中真彩且 `ui.motion=full` 时复用 `_motion_tick` 点亮呼吸灯与高档流光变色（空闲零常驻定时器）。
+- 结果：定向回归 **137 项全部 OK**（含 `tests/test_cli_todo_git.py`、`tests/test_model_governance.py`、`tests/test_cli_permissions.py`、`tests/test_cli_theme_tokens.py`、`tests/test_cli_settings.py`、`tests/test_collaboration_modes.py`）；P2.14、P2.15、P5.1 三条 PTY 均 PASS；ruff 全过。
+- 证据位置：`src/aaa/model/{governance,provider}.py`、`src/aaa/cli/{ui,state,app,settings_view,commands/permissions,commands/model}.py`、`src/aaa/{cli,model}/DESIGN.md`、`tests/test_cli_todo_git.py`、`tests/test_model_governance.py`、`tests/pty_cases.py`。
+- 未覆盖风险：Windows Terminal/conhost 下 `▢`/`▣`/`▲`/`○`/`◉`/`◔`/`◑`/`◕`/`●`/`★` 的字形与 24-bit 呼吸灯呈现未在 Windows 实机目视确认；`ultra` 档位对真实 OpenAI 端点的线上响应未实测。
 
 ### 第 18 项：超时治理、小窗口自适应与小模型适配模式（2026-12-25）
 

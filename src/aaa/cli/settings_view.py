@@ -511,11 +511,15 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
         cwd = os.getcwd()
         prefix = [("class:picker.hint", "预览  ")]
         sandbox_ok = state.sandbox_probe().available if hasattr(state, "sandbox_probe") else True
+        if hasattr(state, "status_model_parts"):
+            model_text, thinking_level = state.status_model_parts()
+        else:
+            model_text, thinking_level = f"{model.id} ({channel.name or channel.id})", ""
         body = editor_status(
             max(16, width - 6),
             logo=str(settings.get("ui.logo") or "α"),
             work_mode=getattr(state, "work_mode", "default") or "default",
-            model=f"{model.id} ({channel.name or channel.id})",
+            model=model_text,
             cwd=cwd,
             git=None,
             usage=(12345, 678, 234567, 0) if settings.get("ui.token_counters") else None,
@@ -527,6 +531,8 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
             mode=state.mode,
             approval=getattr(state, "approval", "on-request"),
             sandbox_available=sandbox_ok,
+            thinking=thinking_level,
+            theme=str(settings.get("ui.theme") or "default"),
         )
         return fit_fragments(prefix + body, width)
     except Exception:
