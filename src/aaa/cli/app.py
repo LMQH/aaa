@@ -1480,11 +1480,7 @@ def _run_application(
     def status_line(width: int) -> FormattedText:
         channel, model = state.selection()
         window = state.window()
-        mode_label = state.mode
-        if hasattr(state, "sandbox_probe") and not state.sandbox_probe().available:
-            mode_label += " · 无沙箱降级"
-        if getattr(state, "approval", APPROVAL_ON_REQUEST) != APPROVAL_ON_REQUEST:
-            mode_label += f" · {state.approval}"
+        sandbox_ok = state.sandbox_probe().available if hasattr(state, "sandbox_probe") else True
         model_text = (
             state.status_model_label()
             if hasattr(state, "status_model_label")
@@ -1493,6 +1489,7 @@ def _run_application(
         return FormattedText(editor_status(
             width,
             logo=str(settings.get("ui.logo") or "α"),
+            work_mode=getattr(state, "work_mode", "default") or "default",
             model=model_text,
             cwd=ellipsize(display_cwd(), int(settings.get("ui.toolbar_width"))),
             git=hud["git"],
@@ -1502,7 +1499,9 @@ def _run_application(
             compact_at=compact_threshold(window, settings) if state.context_tokens is not None else 0,
             bar_min=int(settings.get("ui.bar_min_width")),
             bar_max=int(settings.get("ui.bar_max_width")),
-            mode=mode_label,
+            mode=state.mode,
+            approval=getattr(state, "approval", APPROVAL_ON_REQUEST),
+            sandbox_available=sandbox_ok,
         ))
 
     def panel_lines() -> FormattedText:

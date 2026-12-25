@@ -510,9 +510,11 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
         channel, model = state.selection()
         cwd = os.getcwd()
         prefix = [("class:picker.hint", "预览  ")]
+        sandbox_ok = state.sandbox_probe().available if hasattr(state, "sandbox_probe") else True
         body = editor_status(
             max(16, width - 6),
             logo=str(settings.get("ui.logo") or "α"),
+            work_mode=getattr(state, "work_mode", "default") or "default",
             model=f"{model.id} ({channel.name or channel.id})",
             cwd=cwd,
             git=None,
@@ -523,6 +525,8 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
             bar_min=int(settings.get("ui.bar_min_width")),
             bar_max=int(settings.get("ui.bar_max_width")),
             mode=state.mode,
+            approval=getattr(state, "approval", "on-request"),
+            sandbox_available=sandbox_ok,
         )
         return fit_fragments(prefix + body, width)
     except Exception:

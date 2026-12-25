@@ -3,7 +3,13 @@
 import unittest
 
 from aaa.cli.git_status import GitStatus, _parse
-from aaa.cli.ui import TODO_MARKS, display_width, editor_status, todo_lines
+from aaa.cli.ui import (
+    TODO_MARKS,
+    display_width,
+    editor_status,
+    format_permission_glyph,
+    todo_lines,
+)
 
 ACTIVE = TODO_MARKS["in_progress"]
 PENDING = TODO_MARKS["pending"]
@@ -94,8 +100,9 @@ class EditorStatusTest(unittest.TestCase):
 
     def test_usage_counters_sit_after_mode_and_drop_as_one_group(self) -> None:
         common = dict(
-            logo="α", model="Flash (Offline)", cwd="~/code_space/aaa", git=GitStatus("main", 0, 0),
-            window=128000, compact_at=96000, bar_min=24, bar_max=60, mode="workspace-write",
+            logo="α", work_mode="default", model="Flash (Offline)", cwd="~/code_space/aaa",
+            git=GitStatus("main", 0, 0), window=128000, compact_at=96000, bar_min=24, bar_max=60,
+            mode="workspace-write",
         )
 
         def row(width, usage):
@@ -103,20 +110,76 @@ class EditorStatusTest(unittest.TestCase):
                 width, tokens=32000, usage=usage, **common))
 
         wide = row(150, (94085, 1628, 93120, 0))
-        # 段序：权限 → 用量 → 上下文；↓ 只报新输入（输入 − 缓存读），Σ = ↓ + ≡ + ↑。
-        self.assertLess(wide.index("▣ workspace-write"), wide.index("↓ 965"))
+        # 段序：标识 → 工作模式 → 权限图标 → 模型 → … → 用量 → 上下文。
+        self.assertLess(wide.index("α · default · ▣ · Flash (Offline)"), wide.index("↓ 965"))
+        self.assertNotIn("workspace-write", wide)
         self.assertIn("↓ 965 · ≡ 93.1k · ↑ 1.6k · Σ 95.7k", wide)
         self.assertNotIn("↓", row(150, None))
         self.assertNotIn("↓", row(150, (0, 0, 0, 0)))  # 会话还没有用量时整组不出
 
-        # 窄屏：用量四段整组让出，上下文条留到最后，权限段最后让位。
+        # 窄屏：用量四段整组让出，上下文条留到最后，权限图标最后让位。
         usage = (94085, 1628, 93120, 0)
         without_usage = next(w for w in range(150, 40, -1) if "↓" not in row(w, usage))
         gone = row(without_usage, usage)
         for glyph in ("↓", "≡", "↑", "Σ"):
             self.assertNotIn(glyph, gone)
         self.assertTrue(gone.endswith("128k"))
-        self.assertIn("▣ workspace-write", gone)
+        self.assertIn("▣", gone)
+
+    def test_work_mode_text_and_permission_approval_glyphs(self) -> None:
+        # 沙箱权限三档 + 无沙箱降级 + 审批偏好（HITL 为双竖线 ‖，不用问号）。
+        self.assertEqual(format_permission_glyph("read-only"), ("▢", "read"))
+        self.assertEqual(format_permission_glyph("workspace-write"), ("▣", "write"))
+        self.assertEqual(format_permission_glyph("danger-full-access"), ("▲", "danger"))
+        self.assertEqual(format_permission_glyph("workspace-write", approval="hitl"), ("▣‖", "write"))
+        self.assertEqual(format_permission_glyph("read-only", approval="never"), ("▢»", "read"))
+        self.assertEqual(
+            format_permission_glyph("workspace-write", approval="hitl", sandbox_available=False),
+            ("▣!‖", "danger"),
+        )
+        self.assertEqual(
+            format_permission_glyph("danger-full-access", approval="hitl"),
+            ("▲‖", "danger"),
+        )
+        # 兼容旧拼接字符串
+        self.assertEqual(format_permission_glyph("workspace-write · 无沙箱降级 · hitl"), ("▣!‖", "danger"))
+        # 全部图标为稳定单宽字符（不使用问号与宽 emoji）
+        for glyph in ("▢", "▣", "▲", "‖", "»", "!"):
+            self.assertEqual(display_width(glyph), 1)
+            self.assertNotEqual(glyph, "?")
+
+        # 工作模式在状态条显示文本：default 走 muted，plan/goal/自定义走 active 强调色。
+        common = dict(
+            logo="α", model="m1", cwd="~/repo", git=None,
+            tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
+        )
+        frags_default = editor_status(80, work_mode="default", mode="workspace-write", **common)
+        self.assertIn(("class:status.work_mode", "default"), frags_default)
+        self.assertIn(("class:status.mode.write", "▣"), frags_default)
+
+        frags_plan = editor_status(
+            80, work_mode="plan", mode="read-only", approval="hitl", **common,
+        )
+        self.assertIn(("class:status.work_mode.active", "plan"), frags_plan)
+        self.assertIn(("class:status.mode.read", "▢‖"), frags_plan)
+
+        frags_danger = editor_status(
+            80, work_mode="goal", mode="danger-full-access", approval="never", **common,
+        )
+        self.assertIn(("class:status.work_mode.active", "goal"), frags_danger)
+        self.assertIn(("class:status.mode.danger", "▲»"), frags_danger)
+
+        # 窄屏让位：工作模式让位早于权限图标，安全信息最后退场。
+        # `▲‖ · model-x` 占 12 列，`plan · ▲‖ · model-x` 占 19 列；宽度 14 时隐去 plan 但保留 ▲‖。
+        tight = "".join(
+            text for _, text in editor_status(
+                14, work_mode="plan", mode="danger-full-access", approval="hitl",
+                logo="α", model="model-x", cwd="~/repo", git=None,
+                tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
+            )
+        )
+        self.assertNotIn("plan", tight)
+        self.assertIn("▲‖", tight)
 
 
 if __name__ == "__main__":

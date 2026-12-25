@@ -273,6 +273,8 @@ CLASS_TEMPLATES = {
     "status.mode.read": "{muted}",
     "status.mode.write": "{accent}",
     "status.mode.danger": "{warning} bold",
+    "status.work_mode": "{muted}",
+    "status.work_mode.active": "{accent}",
     # 转录流语义状态与用户消息锚点。
     "transcript.user_bar": "{accent}",
     "transcript.success": "{success}",
@@ -435,11 +437,64 @@ def context_bar(used: int, total: int, width: int, compact_at: int = 0) -> str:
     return f"{bar} {label} {capacity}"
 
 
+# 沙箱权限与审批偏好的全平台单宽图标（不含 emoji，不依赖 Nerd Font）。
+SANDBOX_MODE_GLYPHS = {
+    "read-only": "▢",
+    "workspace-write": "▣",
+    "danger-full-access": "▲",
+}
+APPROVAL_GLYPHS = {
+    "hitl": "‖",
+    "on-request": "",
+    "never": "»",
+}
+SANDBOX_DEGRADED_GLYPH = "!"
+
+
+def format_permission_glyph(
+    mode: str,
+    *,
+    approval: str = "on-request",
+    sandbox_available: bool = True,
+) -> tuple[str, str]:
+    """把沙箱写边界、降级态与审批偏好编码为紧凑单宽图标及风险样式变体。
+
+    同时兼容历史拼接串（如 `workspace-write · 无沙箱降级 · hitl`），便于测试与外部调用平滑过渡。
+    返回 `(glyph_text, variant)`，`variant` 取 `read` / `write` / `danger`。
+    """
+    raw = (mode or "").strip()
+    if not raw:
+        return "", "read"
+
+    degraded = not sandbox_available
+    resolved_approval = (approval or "on-request").strip()
+    parts = [segment.strip() for segment in raw.split("·") if segment.strip()]
+    base_mode = parts[0] if parts else raw
+    for extra in parts[1:]:
+        if extra == "无沙箱降级":
+            degraded = True
+        elif extra in APPROVAL_GLYPHS:
+            resolved_approval = extra
+
+    glyph = SANDBOX_MODE_GLYPHS.get(base_mode, GLYPH["mode"])
+    if degraded:
+        glyph += SANDBOX_DEGRADED_GLYPH
+    glyph += APPROVAL_GLYPHS.get(resolved_approval, "")
+
+    if degraded or base_mode == "danger-full-access":
+        variant = "danger"
+    elif base_mode == "workspace-write":
+        variant = "write"
+    else:
+        variant = "read"
+    return glyph, variant
+
+
 def _mode_variant(label: str) -> str:
     """权限段的风险分级：全权限或无沙箱降级为 danger，工作区可写为 write，只读为 read。"""
-    if "无沙箱降级" in label or label.startswith("danger-full-access"):
+    if "无沙箱降级" in label or "!" in label or "▲" in label or label.startswith("danger-full-access"):
         return "danger"
-    if label.startswith("workspace-write"):
+    if "▣" in label or label.startswith("workspace-write"):
         return "write"
     return "read"
 
@@ -466,15 +521,38 @@ def counter_parts(usage):
 
 
 def editor_status(
-    width, *, logo, model, cwd, git, tokens, window, compact_at, bar_min, bar_max, mode="", usage=None,
+    width,
+    *,
+    logo,
+    model,
+    cwd,
+    git,
+    tokens,
+    window,
+    compact_at,
+    bar_min,
+    bar_max,
+    mode="",
+    usage=None,
+    work_mode="",
+    approval="on-request",
+    sandbox_available=True,
 ):
-    """按可见列排版一行状态；权限段最后让位：缩目录 → git 降级 → 用量四段 → 撤上下文条 → 隐路径/logo → 权限段。"""
+    """按可见列排版一行状态；权限图标最后让位：缩目录 → git 降级 → 用量四段 → 撤上下文条 → 隐 git/路径/logo/工作模式 → 权限图标。"""
     if width < 1:
         return []
     sep = " · "
+    mode_glyph, mode_variant = format_permission_glyph(
+        mode, approval=approval, sandbox_available=sandbox_available,
+    )
+    work_label = (work_mode or "").strip()
     parts = {
-        "logo": logo, "model": model, "path": cwd, "git": git.display() if git else "",
-        "mode": f"{GLYPH['mode']} {mode}" if mode else "",
+        "logo": logo,
+        "work_mode": work_label,
+        "mode": mode_glyph,
+        "model": model,
+        "path": cwd,
+        "git": git.display() if git else "",
         **counter_parts(usage),
     }
     for key in parts:
@@ -498,7 +576,7 @@ def editor_status(
             parts.pop(key, None)
     if required() > width:
         context = ""
-    for key in ("git", "path", "logo"):
+    for key in ("git", "path", "logo", "work_mode"):
         if required() > width:
             parts[key] = ""
     if required() > width:
@@ -511,7 +589,9 @@ def editor_status(
             if fragments:
                 fragments.append(("class:status.sep", sep))
             if key == "mode":
-                cls = f"class:status.mode.{_mode_variant(text)}"
+                cls = f"class:status.mode.{mode_variant}"
+            elif key == "work_mode":
+                cls = "class:status.work_mode" if text == "default" else "class:status.work_mode.active"
             elif key in COUNTERS:
                 cls = "class:status.usage"
             else:

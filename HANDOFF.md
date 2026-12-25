@@ -45,6 +45,15 @@
 
 ## 当前验证证据
 
+### 第 19 项：状态条工作模式展示与沙箱/审批图标化（2026-12-25）
+
+- 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录与真实 PTY。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_cli_todo_git.py tests/test_cli_permissions.py tests/test_cli_theme_tokens.py tests/test_cli_settings.py tests/test_collaboration_modes.py -v`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.14`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.15`；`uvx --offline ruff==0.17.6 check src/aaa/cli/ui.py src/aaa/cli/app.py src/aaa/cli/settings_view.py src/aaa/cli/commands/permissions.py tests/test_cli_todo_git.py`。
+- 预期依据：状态条按 `标识 → 工作模式 → 权限图标 → 模型 → 目录 → Git → 用量 → 上下文` 排列；工作模式显示文本名（`default` muted，其余强调色），上方角标行仅 `default` 不占行（`plan` 与 `goal` 保留）；沙箱权限三档（`▢`/`▣`/`▲`）+ 无沙箱降级（`!`）+ 审批偏好（`hitl` 为双竖线 `‖`，`never` 为 `»`）全部使用单宽符号并在 `/permissions` 菜单同步图例；窄屏下权限图标晚于工作模式最后让位。
+- 结果：定向回归 **108 项全部 OK**（含主题 token 全量回归与新增图标/让位单测）；P2.14 与 P2.15 两条 PTY 均 PASS；ruff 全过。
+- 证据位置：`src/aaa/cli/{ui,app,settings_view,commands/permissions}.py`、`src/aaa/cli/DESIGN.md`、`tests/test_cli_todo_git.py`。
+- 未覆盖风险：Windows Terminal/conhost 下 `▢`/`▣`/`▲`/`‖`/`»` 的字体回退字形未在 Windows 实机目视确认。
+
 ### 第 18 项：超时治理、小窗口自适应与小模型适配模式（2026-12-25）
 
 - 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），本地回环 mock HTTP 服务与隔离临时目录。

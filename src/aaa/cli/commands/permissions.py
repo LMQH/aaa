@@ -21,7 +21,7 @@ from ...boundary.policy import (
 )
 from .. import picker
 from ..state import AppState
-from ..ui import GLYPH
+from ..ui import APPROVAL_GLYPHS, GLYPH, SANDBOX_MODE_GLYPHS, format_permission_glyph
 from .shared import _menu
 
 _BACKEND_LABELS = {
@@ -49,9 +49,12 @@ PRESETS = (
 
 
 def sandbox_status_line(state: AppState) -> str:
-    """生成沙箱实况摘要：后端可用性/降级原因、当前双轴状态与只读保护目录。"""
-    current = f"当前：{state.mode} · {getattr(state, 'approval', APPROVAL_ON_REQUEST)}"
+    """生成沙箱实况摘要：后端可用性/降级原因、当前双轴状态（含状态条图标）与只读保护目录。"""
+    approval = getattr(state, "approval", APPROVAL_ON_REQUEST)
     probe = state.sandbox_probe() if hasattr(state, "sandbox_probe") else None
+    sandbox_ok = probe.available if probe is not None else True
+    glyph, _ = format_permission_glyph(state.mode, approval=approval, sandbox_available=sandbox_ok)
+    current = f"当前：{glyph} {state.mode} · {approval}"
     if probe is None:
         return current
     if probe.available:
@@ -114,16 +117,20 @@ def _permissions_menu(state: AppState) -> None:
             token = ("preset", mode_val, approval_val)
             if state.mode == mode_val and current_approval == approval_val:
                 default_val = token
-            items.append(picker.Item(token, label, desc))
+            icon = SANDBOX_MODE_GLYPHS.get(mode_val, GLYPH["mode"])
+            items.append(picker.Item(token, f"{icon} {label}", desc))
         items.append(picker.Item(None, "自定义双轴（单项微调并设为启动默认）", header=True))
+        mode_icon = SANDBOX_MODE_GLYPHS.get(state.mode, GLYPH["mode"])
+        approval_icon = APPROVAL_GLYPHS.get(current_approval, "")
+        approval_tag = f"{approval_icon} {current_approval}".strip()
         items.append(picker.Item(
             ("axis", "mode"),
-            f"沙箱写边界  [{state.mode}]",
+            f"沙箱写边界  [{mode_icon} {state.mode}]",
             MODE_DESCRIPTIONS.get(state.mode, ""),
         ))
         items.append(picker.Item(
             ("axis", "approval"),
-            f"审批偏好  [{current_approval}]",
+            f"审批偏好  [{approval_tag}]",
             APPROVAL_DESCRIPTIONS.get(current_approval, ""),
         ))
 
@@ -144,7 +151,14 @@ def _permissions_menu(state: AppState) -> None:
             chosen = _menu(
                 state,
                 "沙箱写边界（切换即设为默认）",
-                [picker.Item(mode, mode, MODE_DESCRIPTIONS.get(mode, "")) for mode in MODES],
+                [
+                    picker.Item(
+                        mode,
+                        f"{SANDBOX_MODE_GLYPHS.get(mode, GLYPH['mode'])} {mode}",
+                        MODE_DESCRIPTIONS.get(mode, ""),
+                    )
+                    for mode in MODES
+                ],
                 default=state.mode,
                 subtitle=sandbox_status_line(state),
             )
@@ -156,7 +170,14 @@ def _permissions_menu(state: AppState) -> None:
             chosen = _menu(
                 state,
                 "审批偏好（切换即设为默认）",
-                [picker.Item(item, item, APPROVAL_DESCRIPTIONS.get(item, "")) for item in APPROVAL_POLICIES],
+                [
+                    picker.Item(
+                        item,
+                        f"{APPROVAL_GLYPHS[item]} {item}" if APPROVAL_GLYPHS.get(item) else item,
+                        APPROVAL_DESCRIPTIONS.get(item, ""),
+                    )
+                    for item in APPROVAL_POLICIES
+                ],
                 default=current_approval,
                 subtitle=sandbox_status_line(state),
             )
