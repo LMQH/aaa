@@ -45,6 +45,15 @@
 
 ## 当前验证证据
 
+### 第 21 项：`/usage` 页签层级、快捷键右对齐与底栏打磨（2026-12-25）
+
+- 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_aux_usage.py tests/test_cli_theme_tokens.py tests/test_usage_ledger.py tests/test_units.py -v`；`uvx --offline ruff==0.17.6 check src/aaa/cli/ui.py src/aaa/cli/report.py src/aaa/cli/commands/usage.py tests/test_aux_usage.py`。
+- 预期依据：一级模型类型页签选中亮青加粗 `◆` + 未选中浅灰 `usage.tab`，右侧以更淡斜体 `usage.keyhint` 右对齐显示 `Shift+Tab / Tab`（中窄屏降级 `S-Tab / Tab` / `Tab`）；二级时间周期页签选中亮白加粗 `▸`（`usage.period.selected`）+ 未选中暗灰，右侧同色同深浅右对齐 `← →`；底部未定价/图例脚注留空行并走 `usage.footnote` 淡化；多页全屏报告面板统一显示底栏操作提示（`Shift+Tab / Tab 切类型 · ← → 切周期 · ↑↓ 滚动 · Esc 关闭`）。
+- 结果：定向回归 **132 项全部 OK**（含主题 token 全量门禁、`/usage` 样式可解析性与新页签层次/对齐/样式隔离断言）；ruff 全过。
+- 证据位置：`src/aaa/cli/{ui,report,commands/usage}.py`、`tests/test_aux_usage.py`。
+- 未覆盖风险：实机各终端主题（`default`/`light`/`contrast`/`neon`/`ansi`）下的 `/usage` 全屏观感待用户用 `scripts/aaa-dev.sh` 目视确认。
+
 ### 第 19 项：状态条工作模式、沙箱图标与思考强度水位图标/动效（2026-12-25）
 
 - 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录与真实 PTY。

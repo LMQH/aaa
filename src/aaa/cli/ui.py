@@ -295,6 +295,11 @@ CLASS_TEMPLATES = {
     # 详情区 diff 行：增删行复用成功/错误语义色。
     "diff.add": "{success}",
     "diff.del": "{error}",
+    # /usage 面板两级页签与辅助提示分层。
+    "usage.tab": "{c3}",
+    "usage.period.selected": "{fg} bold",
+    "usage.keyhint": "{border} italic",
+    "usage.footnote": "{dim}",
 }
 
 # 个别主题对少数类的取舍与共用模板不同，在这里显式覆盖。
@@ -310,10 +315,15 @@ THEME_CLASS_OVERRIDES = {
         "table.total": "bold {accent}",
         "picker.title": "bold {fg}",
         "transcript.thinking": "{thinking}",
+        "usage.keyhint": "{meta}",
     },
     # 霓虹：选择器指针用品红，与提示符同色。
     "neon": {
         "picker.pointer": "bold {prompt}",
+    },
+    # 浅色：浅底上用 dim 斜体保持按键提示柔和可读。
+    "light": {
+        "usage.keyhint": "{dim} italic",
     },
 }
 
@@ -1043,7 +1053,7 @@ def code_theme_for(theme: str = "default") -> str:
 
 
 
-def report_lines(title, lines, scroll, columns, rows, *, footer_hint=True):
+def report_lines(title, lines, scroll, columns, rows, *, footer_hint=True, footer_text=None):
     """只读报告面板：边框、标题、滚动正文与页脚；每行是 (style, text) 片段。"""
     width = max(24, columns)
     inner = width - 4
@@ -1056,7 +1066,7 @@ def report_lines(title, lines, scroll, columns, rows, *, footer_hint=True):
         ("class:picker.title", head),
         ("class:status.sep", "─" * max(0, width - 3 - display_width(head)) + "╮"),
     ]
-    footer = "↑↓ 滚动 · Esc 关闭"
+    footer = footer_text or "↑↓ 滚动 · Esc 关闭"
     if total > body_rows:
         footer += f" · {scroll + 1}–{min(total, scroll + body_rows)}/{total}"
     out = [top]
@@ -1087,7 +1097,7 @@ def report_lines(title, lines, scroll, columns, rows, *, footer_hint=True):
     out.append([("class:status.sep", "├" + "─" * (width - 2) + "┤")])
     out.append([
         ("class:status.sep", "│ "),
-        ("class:picker.hint", pad(footer, inner)),
+        ("class:usage.keyhint", pad(ellipsize(footer, inner), inner)),
         ("class:status.sep", " │"),
     ])
     out.append([("class:status.sep", "╰" + "─" * (width - 2) + "╯")])

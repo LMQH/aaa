@@ -31,8 +31,7 @@ def show(title: str, lines, theme: str = "default", pages=None, *, groups=None) 
         return groups[group_index[0]] if groups else pages
 
     def body_rows() -> int:
-        count = len(page_list()) if page_list() else 0
-        return max(1, get_app().output.get_size().rows - (2 if count else 4))
+        return max(1, get_app().output.get_size().rows - 4)
 
     def content():
         current = page_list()
@@ -102,12 +101,19 @@ def show(title: str, lines, theme: str = "default", pages=None, *, groups=None) 
         def _(event) -> None:
             switch_group(-1)
 
+    if groups:
+        footer_text = "Shift+Tab / Tab 切类型 · ← → 切周期 · ↑↓ 滚动 · Esc 关闭"
+    elif pages:
+        footer_text = "← → 翻页 · ↑↓ 滚动 · Esc 关闭"
+    else:
+        footer_text = "↑↓ 滚动 · Esc 关闭"
+
     def text() -> FormattedText:
         size = get_app().output.get_size()
         body = content()
         scroll[0] = min(scroll[0], max(0, len(body) - body_rows()))
         rows = report_lines(title, body, scroll[0], size.columns, size.rows,
-                            footer_hint=not page_list())
+                            footer_hint=True, footer_text=footer_text)
         fragments = []
         for index, row in enumerate(rows):
             fragments.extend(row)

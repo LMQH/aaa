@@ -344,9 +344,30 @@ class UsageTabsTest(unittest.TestCase):
             row = usage_mod._type_tabs(model_type, 100)
             text = "".join(part for _, part in row)
             self.assertIn("◆", text)
+            self.assertTrue(text.endswith("Shift+Tab / Tab"))
+            self.assertEqual(sum(usage_mod.display_width(part) for _, part in row), 100)
+            # 快捷键提示与未选中页签样式必须区分（不能同深浅同颜色）。
+            hint_style, hint_text = row[-1]
+            self.assertEqual(hint_style, "class:usage.keyhint")
+            self.assertIn("Shift+Tab / Tab", hint_text)
+            unselected_styles = {
+                style for style, part in row[:-1]
+                if part.strip() and "◆" not in part
+            }
+            self.assertTrue(unselected_styles)
+            self.assertNotIn(hint_style, unselected_styles)
             for width in (20, 30, 48):
                 compact = usage_mod._type_tabs(model_type, width)
-                self.assertLessEqual(sum(len(part) for _, part in compact), width * 2)
+                self.assertLessEqual(sum(usage_mod.display_width(part) for _, part in compact), width)
+
+        # 二级周期页签：选中为亮白加粗（usage.period.selected）+ ▸，右侧 ← → 用 usage.keyhint 右对齐。
+        period_row = usage_mod._tabs("day", 100)
+        period_text = "".join(part for _, part in period_row)
+        self.assertIn("▸ 今天", period_text)
+        self.assertTrue(period_text.endswith("← →"))
+        self.assertEqual(sum(usage_mod.display_width(part) for _, part in period_row), 100)
+        self.assertEqual(period_row[0][0], "class:usage.period.selected")
+        self.assertEqual(period_row[-1][0], "class:usage.keyhint")
 
     def test_grouped_usage_loads_filtered_model_type(self) -> None:
         from aaa.cli.commands import usage as usage_mod

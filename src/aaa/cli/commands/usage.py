@@ -17,6 +17,10 @@ from .usage_chart import chart, format_tokens
 PERIOD_LABELS = {"day": "今天", "3d": "近3天", "week": "近一周", "month": "近30天", "all": "累计"}
 PAGE_ORDER = tuple(PERIOD_LABELS)
 MUTED = "class:picker.description"
+TYPE_TAB_STYLE = "class:usage.tab"
+PERIOD_SELECTED = "class:usage.period.selected"
+KEY_HINT = "class:usage.keyhint"
+FOOTNOTE = "class:usage.footnote"
 OTHER = MUTED
 TYPE_LABELS = {
     "all": ("全部", "总"),
@@ -96,25 +100,27 @@ def _pages(period: str, now: datetime, warning: str = "", *, model_type: str = "
 
 
 def _type_tabs(selected: str, width: int):
-    """模型类型页签：宽屏显示全名，中等宽度缩写，极窄时只保留当前页签与序号。"""
+    """模型类型页签（一级）：选中亮青加粗，未选中浅灰，右侧以更淡斜体右对齐展示 Shift+Tab / Tab。"""
     selected_index = TYPE_ORDER.index(selected) if selected in TYPE_ORDER else 0
 
     for index in (0, 1):
         cells = []
         for key in TYPE_ORDER:
             chosen = key == selected
-            style = "class:picker.selected" if chosen else MUTED
+            style = "class:picker.selected" if chosen else TYPE_TAB_STYLE
             cells.append((style, ("◆ " if chosen else "  ") + TYPE_LABELS[key][index]))
         total = sum(display_width(text) for _, text in cells) + len(cells) - 1
         if total <= width:
             row = []
             for pos, (style, text) in enumerate(cells):
                 if pos:
-                    row.append((MUTED, " "))
+                    row.append((TYPE_TAB_STYLE, " "))
                 row.append((style, text))
             remaining = width - total
-            if remaining >= 6:
-                row.append((MUTED, "  Tab"))
+            for hint in ("Shift+Tab / Tab", "S-Tab / Tab", "Tab"):
+                if remaining >= display_width(hint) + 2:
+                    row.append((KEY_HINT, " " * (remaining - display_width(hint)) + hint))
+                    break
             return row
     fallback = f"◆ {TYPE_LABELS[selected][0]} {selected_index + 1}/{len(TYPE_ORDER)}"
     return [("class:picker.selected", ellipsize(fallback, width))]
@@ -125,6 +131,7 @@ def _heading(title, english):
 
 
 def _tabs(period, width):
+    """时间周期页签（二级）：选中亮白加粗，未选中暗灰，右侧与上一行垂直右对齐展示 ← →。"""
     # 为每个页签保留指针位置，切换时文字不跳动。
     labels = list(PERIOD_LABELS.values())
     if width < 39:
@@ -133,14 +140,14 @@ def _tabs(period, width):
     tabs = []
     for name, label in zip(PAGE_ORDER, labels):
         selected = name == period
-        marker = "◆" if selected else " "
+        marker = "▸" if selected else " "
         if width >= 39:
             marker += " "
-        tabs.append(("class:picker.selected" if selected else MUTED, marker + label + " " * gap))
+        tabs.append((PERIOD_SELECTED if selected else MUTED, marker + label + " " * gap))
     tabs[-1] = (tabs[-1][0], tabs[-1][1].rstrip())
     room = width - sum(display_width(text) for _, text in tabs)
-    if room >= 3:
-        tabs.append((MUTED, "← →".rjust(room)))
+    if room >= 5:
+        tabs.append((KEY_HINT, "← →".rjust(room)))
     return tabs
 
 
@@ -297,16 +304,22 @@ def _page(period, data, colors, width, height, now, fractional=True, model_type=
     elif isinstance(data, report.TimeSeries):
         lines.extend(chart(data, width, colors, fractional=fractional))
     lines.extend([[], _heading("模型明细", "Models"), *_models(data, colors, width)])
+    footnotes = []
     if any(colors[r.channel, r.model] == OTHER for r in data.rows):
-        lines.append([(OTHER, "█ "), (MUTED, "其他 · 同色模型合并绘制")])
+        footnotes.append([(OTHER, "█ "), (FOOTNOTE, "其他 · 同色模型合并绘制")])
     if data.unpriced:
         note = f"* {data.unpriced:,} 条记录未定价，未计入费用。"
         if display_width(note) > width:
-            lines.extend([[(MUTED, f"* 未定价 {data.unpriced:,} 条")], [(MUTED, "  未计入费用。")]])
+            footnotes.extend([[(FOOTNOTE, f"* 未定价 {data.unpriced:,} 条")], [(FOOTNOTE, "  未计入费用。")]])
         else:
-            lines.append([(MUTED, note)])
+            footnotes.append([(FOOTNOTE, note)])
+    if footnotes:
+        lines.append([])
+        lines.extend(footnotes)
     if len(lines) > height:
         lines.remove([])
     if len(lines) > height and period != "all":
+        lines.remove([])
+    if len(lines) > height and [] in lines:
         lines.remove([])
     return lines
