@@ -26,11 +26,21 @@ from .provider import MODEL_KIND_LLM
 GovernanceSource = Union[ModelGovernance, Callable[[], ModelGovernance]]
 
 
-def build_entry_model(catalog: Any, entry: TableEntry) -> Model:
+def build_entry_model(catalog: Any, entry: TableEntry, *, http_mode: str = "sync") -> Model:
     """造出条目对应的模型实例；兼容只实现 `build(provider, model_id)` 的替身目录。"""
     builder = getattr(catalog, "build_entry", None)
     if callable(builder):
+        if http_mode != "sync":
+            try:
+                return builder(entry, http_mode=http_mode)
+            except TypeError:
+                pass
         return builder(entry)
+    if http_mode != "sync":
+        try:
+            return catalog.build(entry.provider, entry.model_id, http_mode=http_mode)
+        except TypeError:
+            pass
     return catalog.build(entry.provider, entry.model_id)
 
 
@@ -108,12 +118,12 @@ class ModelBinder:
             fallbacks=(),
         )
 
-    def build_entry(self, entry: TableEntry) -> Model:
-        return build_entry_model(self.catalog, entry)
+    def build_entry(self, entry: TableEntry, *, http_mode: str = "sync") -> Model:
+        return build_entry_model(self.catalog, entry, http_mode=http_mode)
 
-    def build(self, target: ResolvedTarget) -> Model:
+    def build(self, target: ResolvedTarget, *, http_mode: str = "sync") -> Model:
         """构造目标的主模型实例（同 `build_entry(target.primary)`）。"""
-        return build_entry_model(self.catalog, target.primary)
+        return build_entry_model(self.catalog, target.primary, http_mode=http_mode)
 
-    def build_fallbacks(self, target: ResolvedTarget) -> List[Model]:
-        return [build_entry_model(self.catalog, entry) for entry in target.fallbacks]
+    def build_fallbacks(self, target: ResolvedTarget, *, http_mode: str = "sync") -> List[Model]:
+        return [build_entry_model(self.catalog, entry, http_mode=http_mode) for entry in target.fallbacks]

@@ -36,6 +36,7 @@ from ..boundary.policy import (
 )
 from ..extensions import emit_run_failed
 from ..memory import MemoryHost
+from ..model.transport import reset_cancel_scope, set_cancel_scope
 from ..runtime.delegation import (
     DELEGATE_TOOL,
     SAVE_TOOL,
@@ -1309,12 +1310,22 @@ def _drain(
         reasoning_buf.clear()
         reasoning_redacted = False
 
+    def _abort_scope() -> None:
+        scope = handle.get("cancel_scope") if handle is not None else None
+        if scope is not None:
+            try:
+                scope.abort()
+            except Exception:
+                logger.exception("aborting model cancel scope failed")
+
     save_token = save_approvals.set({})
     workflow_save_token = workflow_save_approvals.set({})
     override_token = approved_overrides.set({})
 
     parent_token = parent_run_id.set(None)
     owner_token = batch_owner.set((user_id or "", session_id))
+    cancel_scope = handle.get("cancel_scope") if handle is not None else None
+    scope_token = set_cancel_scope(cancel_scope) if cancel_scope is not None else None
     try:
         events = start_events()
         while True:
@@ -1332,6 +1343,7 @@ def _drain(
                         handle["run_id"] = run_id
                         if (handle.get("cancel_requested") and not handle.get("cancel_gentle")
                                 and not handle.get("cancel_native")):
+                            _abort_scope()
                             agent.cancel_run(run_id=run_id)
                             handle["cancel_native"] = True
                 if isinstance(event, agent_events.ModelRequestStartedEvent):
@@ -1394,6 +1406,7 @@ def _drain(
                     if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
                         # 温和插话的打断点：当前工具结束、或模型要发起新工具时，才请求原生取消。
                         handle["cancel_native"] = True
+                        _abort_scope()
                         agent.cancel_run(run_id=run_id)
                     tool = event.tool
                     name = getattr(tool, "tool_name", None) or "tool"
@@ -1615,6 +1628,7 @@ def _drain(
             if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
                 # 审批暂停点没有正在执行的工具，温和插话在此直接升级为原生取消。
                 handle["cancel_native"] = True
+                _abort_scope()
                 agent.cancel_run(run_id=run_id)
             if handle is not None and handle.get("cancel_requested"):
                 summary["error"] = True
@@ -1654,6 +1668,7 @@ def _drain(
                 metadata=metadata,
             )
     except KeyboardInterrupt:
+        _abort_scope()
         if handle is not None:
             handle["cancel_requested"] = True
         if run_id:
@@ -1685,6 +1700,8 @@ def _drain(
         approved_overrides.reset(override_token)
         parent_run_id.reset(parent_token)
         batch_owner.reset(owner_token)
+        if scope_token is not None:
+            reset_cancel_scope(scope_token)
         if memory is not None and memory_run_token is not None:
             memory.continued_run_id.reset(memory_run_token)
         if handle is not None and handle.get("cancel_requested") and not (

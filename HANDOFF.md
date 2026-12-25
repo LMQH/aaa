@@ -1,6 +1,6 @@
 # HANDOFF
 
-- 更新日期：2026-12-24
+- 更新日期：2026-12-25
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
 - 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派（Agent/Team）与独立 Workflow（定义、只读随包脚本、`workflow-runs.db`、工具族与 `/workflow`）分属独立资产；`wait_agent` 共用后台信箱领取结果，未领取的结果在回合边界交还。独立 Workflow 支持 `inputs` JSON Schema 子集、command/脚本、parallel/condition/loop/router 与步骤级前台 HITL；后台/委派含 `human_review` 启动前拒绝。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.1，GitHub Release、PyPI 与 testPyPI 渠道可用（`amaterasu-agno-agent`）。
 - 当前布局：Agent 家目录 `~/.aaa/agent/agents/<标识>/`（默认 Main Agent `amaterasu`），共享角色库 `~/.aaa/agent/roles/`，注册表 `~/.aaa/agent/agents.json`；用户技能默认只读当前 Agent 的 `skills/`（`skills.user_dirs = "self"`），项目级开发技能 `.aaa/skills/dev/SKILL.md` 需仓库 `skills` 信任。
@@ -44,6 +44,15 @@
 - **待办方向（owner 2026-11-25 列入，动工前先出方案）**：1. 补齐算力模型渠道协议（剩余国际站预置、云 IAM、分协议探测待拆）；2. 按真实需求增强工具能力；3. 内置技能当前 16 个（5 个 `create-*` 创建向导与工程/pstack 技能已补齐），后续按使用场景补充；4. 产品语义对齐 [`docs/product-design.md`](docs/product-design.md)，可选 Router 技术层见 [`docs/router-design.md`](docs/router-design.md)；5. Agent 路径架构与角色体系已实施（[`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）；6. `/team` 命令后续单开讨论，当前不实现；独立 Workflow 与 `/workflow` 已在本轮实施。
 
 ## 当前验证证据
+
+### 第 16 项深化：可中止模型传输层与停止态细化（2026-12-25）
+
+- 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13，httpcore 1.0.9），本地回环 HTTP 假服务与隔离临时目录。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_stop_cancellation.py tests/test_cli_controller.py tests/test_delegation.py tests/test_workflow.py tests/test_units.py -v`；`PYTHONPATH=src:tests .venv/bin/python tests/e2e.py --pty --only P2.14`；`uvx --offline ruff==0.17.6 check src/aaa/model/transport.py src/aaa/model/provider.py src/aaa/model/catalog.py src/aaa/model/binding.py src/aaa/runtime/actors.py src/aaa/cli/controller.py src/aaa/cli/run.py src/aaa/cli/app.py tests/test_stop_cancellation.py`。
+- 预期依据：`docs/stop-and-small-model-design.md` Part A：OpenAI/Anthropic 透传 `max_retries=0` 消除双重重试；同步路径按 `CancelScope` 仅 `shutdown(SHUT_RDWR)` 活跃 socket 唤醒阻塞读并直达 Agno 原生取消收尾（0 重试、连接池可立刻复用、并发双请求互不干扰）；异步子代理不注入同步 `httpx.Client`；停止态活动行文案按阶段细化。
+- 结果：定向回归 **171 项全部 OK**（含 `tests/test_stop_cancellation.py` 11 项：8s prefill 卡死与 8s SSE 中途卡死按取消均 `<1.5s` 退出、`requests==1`、`summary["cancelled"]=True` 且取消后同连接池下轮正常完成，并发隔离与 `stopping_label` 全通过）；P2.14 PTY PASS；ruff 全过。
+- 证据位置：`src/aaa/model/transport.py`、`src/aaa/model/{provider,catalog,binding}.py`、`src/aaa/runtime/actors.py`、`src/aaa/cli/{controller,run,app}.py`、`tests/test_stop_cancellation.py`、`docs/stop-and-small-model-design.md`。
+- 未覆盖风险：Gemini（`google-genai`）无标准 `http_client` 装配口，保持协作式取消；真实 HTTPS 代理隧道下的取消仅验证了保留环境变量 mounts 包装逻辑，未连接外部代理实测；Windows 下 `socket.shutdown(SHUT_RDWR)` 行为未实机验证。
 
 ### 独立 Workflow 资产（2026-12-24）
 

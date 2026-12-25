@@ -1881,7 +1881,7 @@ def _run_application(
                     f"{controller.compaction_elapsed_seconds()}s"
                 )
             elif controller.phase == "stopping":
-                parts.append(f"{_motion_glyph(motion)} 正在停止… · {controller.elapsed_seconds()}s")
+                parts.append(f"{_motion_glyph(motion)} {controller.stopping_label()} · {controller.elapsed_seconds()}s")
             elif controller.busy and controller.approval is None:
                 # stage 由事件显式迁移（controller._track_tools），这里只做状态名到文案的映射。
                 label = STAGE_LABELS.get(controller.stage)

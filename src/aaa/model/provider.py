@@ -16,6 +16,8 @@ from typing import Any, Callable, Dict, Optional, Protocol, Tuple, Type
 
 from agno.models.base import Model
 
+from .transport import build_abortable_http_client
+
 DEFAULT_API = "deepseek"
 
 MODEL_KIND_LLM = "llm"
@@ -463,6 +465,26 @@ def describe_thinking_support(
     )
 
 
+def _apply_transport_options(
+    api_cls: Type[Model],
+    api_name: str,
+    kwargs: Dict[str, Any],
+    *,
+    timeout: Optional[float],
+    http_mode: str = "sync",
+) -> None:
+    """消除 SDK/Agno 双重重试，并在同步路径注入可中止 HTTP 客户端。"""
+    accepted = _accepted_params(api_cls)
+    if accepted is None or "max_retries" in accepted:
+        kwargs["max_retries"] = 0
+    elif api_name == "anthropic" and "client_params" in accepted:
+        client_params = dict(kwargs.get("client_params") or {})
+        client_params.setdefault("max_retries", 0)
+        kwargs["client_params"] = client_params
+    if http_mode == "sync" and (accepted is None or "http_client" in accepted):
+        kwargs["http_client"] = build_abortable_http_client(timeout=timeout)
+
+
 def build_model(
     channel: Channel,
     model: ChannelModel,
@@ -471,18 +493,22 @@ def build_model(
     max_tokens: Optional[int] = None,
     thinking: str = "default",
     timeout: Optional[float] = None,
+    http_mode: str = "sync",
 ) -> Model:
     """渠道 + 模型的唯一构造点：协议查表，超时与重试来自配置。
 
     `max_tokens` 显式给出时覆盖模型条目里的声明（容量字典解析出的值）。
     `thinking == "default"` 时严格零注入任何思考参数。
     `timeout` 显式给出时覆盖 `model.timeout`（目标判定器等短任务用）。
+    `http_mode` 为 `"sync"`（默认）时向支持 `http_client` 的协议注入可中止同步客户端；
+    异步 `arun` 路径传 `"async"`，避免把同步客户端交给异步 SDK。
     """
+    effective_timeout = settings.get("model.timeout") if timeout is None else timeout
     kwargs: Dict[str, Any] = dict(
         id=model.id,
         base_url=channel.base_url,
         api_key=channel.api_key,
-        timeout=settings.get("model.timeout") if timeout is None else timeout,
+        timeout=effective_timeout,
         retries=settings.get("model.retries"),
         delay_between_retries=settings.get("model.retry_delay"),
         exponential_backoff=True,
@@ -495,13 +521,34 @@ def build_model(
     if support.params:
         kwargs.update(support.params)
     api_cls = API_CLASSES[api_name]()
+    _apply_transport_options(
+        api_cls,
+        api_name,
+        kwargs,
+        timeout=effective_timeout,
+        http_mode=http_mode,
+    )
     return api_cls(**_resolve_kwargs(api_cls, kwargs))
 
 
-def build_title_model(channel: Channel, model: ChannelModel, *, timeout: Optional[float] = None) -> Model:
+def build_title_model(
+    channel: Channel,
+    model: ChannelModel,
+    *,
+    timeout: Optional[float] = None,
+    http_mode: str = "sync",
+) -> Model:
     """宿主层裸调用的模型：不参与会话，不套重试策略；可显式指定单次超时。"""
-    api_cls = API_CLASSES[channel.api_for(model)]()
-    kwargs = dict(id=model.id, base_url=channel.base_url, api_key=channel.api_key)
+    api_name = channel.api_for(model)
+    api_cls = API_CLASSES[api_name]()
+    kwargs: Dict[str, Any] = dict(id=model.id, base_url=channel.base_url, api_key=channel.api_key)
     if timeout is not None:
         kwargs["timeout"] = timeout
+    _apply_transport_options(
+        api_cls,
+        api_name,
+        kwargs,
+        timeout=timeout,
+        http_mode=http_mode,
+    )
     return api_cls(**_resolve_kwargs(api_cls, kwargs))

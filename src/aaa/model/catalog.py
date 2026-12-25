@@ -286,7 +286,14 @@ class Catalog:
             return Ambiguous(text, candidates)
         return NotFound(text)
 
-    def build(self, provider: str, model_id: str, *, thinking: str = THINKING_DEFAULT) -> Model:
+    def build(
+        self,
+        provider: str,
+        model_id: str,
+        *,
+        thinking: str = THINKING_DEFAULT,
+        http_mode: str = "sync",
+    ) -> Model:
         channel, model = self.require(provider, model_id)
         return build_model(
             channel,
@@ -294,10 +301,11 @@ class Catalog:
             self._settings,
             max_tokens=self.max_tokens(provider, model_id),
             thinking=thinking,
+            http_mode=http_mode,
         )
 
-    def build_entry(self, entry: TableEntry) -> Model:
-        return self.build(entry.provider, entry.model_id, thinking=entry.thinking)
+    def build_entry(self, entry: TableEntry, *, http_mode: str = "sync") -> Model:
+        return self.build(entry.provider, entry.model_id, thinking=entry.thinking, http_mode=http_mode)
 
     def title_model(self, provider: str, model_id: str) -> Model:
         channel, model = self.require(provider, model_id)

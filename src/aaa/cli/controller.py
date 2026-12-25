@@ -9,6 +9,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from ..model.transport import CancelScope
 from ..tools.builtin.processes import shutdown_all_managed_jobs
 from .errors import display_message
 from .run import tool_summary
@@ -199,7 +200,13 @@ class Controller:
             self.background.reset_wait()
         self.token += 1
         token = self.token
-        handle = {"run_id": None, "cancel_requested": False, "cancel_gentle": False, "cancel_native": False}
+        handle = {
+            "run_id": None,
+            "cancel_requested": False,
+            "cancel_gentle": False,
+            "cancel_native": False,
+            "cancel_scope": CancelScope(),
+        }
         self.after_stop = None
         self.current_text = text
         self.tool_calls = []
@@ -491,6 +498,27 @@ class Controller:
         except Exception:
             logger.exception("stopping managed background jobs failed")
 
+    def _abort_cancel_scope(self) -> None:
+        """中止当前轮次在途的模型 HTTP 连接（跨线程仅 shutdown socket，不 close FD）。"""
+        scope = self.handle.get("cancel_scope") if self.handle is not None else None
+        if scope is not None:
+            try:
+                scope.abort()
+            except Exception:
+                logger.exception("aborting active model cancel scope failed")
+
+    def stopping_label(self) -> str:
+        """停止阶段的活动行文案：区分温和插话、工具终止与模型断连。"""
+        if self.handle is not None and self.handle.get("cancel_gentle"):
+            if self.stage == "tooling" and self.current_tool:
+                return f"等待 {self.current_tool} 结束后打断并发送…（Esc 立即打断）"
+            return "等待当前步骤结束后打断并发送…（Esc 立即打断）"
+        if self.stage == "tooling":
+            return f"正在停止（终止 {self.current_tool or '工具'}）…"
+        if self.stage in ("prefill", "thinking", "streaming"):
+            return "正在停止（断开模型连接）…"
+        return "正在停止…"
+
     def cancel(self):
         """立即打断：直接请求原生取消；温和插话挂起时升级为立即打断。"""
         if not self.busy or self.compacting:
@@ -500,19 +528,24 @@ class Controller:
             if self.handle.get("cancel_gentle"):
                 # 温和插话等不到工具结束（或用户改了主意）：升级为立即打断。
                 self.handle["cancel_gentle"] = False
+                self._abort_cancel_scope()
                 self._request_native_cancel()
                 print(f"{GLYPH['dot']} 已升级为立即打断，等待运行结束…")
                 self.redraw()
+            else:
+                self._abort_cancel_scope()
             return
         self.handle["cancel_requested"] = True
         self.phase = "stopping"
         self.answer(False)
+        self._abort_cancel_scope()
         self._request_native_cancel()
         print(f"{GLYPH['dot']} 已请求停止，等待运行结束…")
         self.redraw()
 
     def _request_native_cancel(self):
         """请求原生取消；run id 未捕获时不标记，由 worker 在捕获点补发。"""
+        self._abort_cancel_scope()
         run_id = self.handle["run_id"]
         if run_id is None:
             return

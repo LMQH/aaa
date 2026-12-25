@@ -249,8 +249,8 @@ class ActorFactory:
                 if fn.entrypoint is not None and not iscoroutinefunction(fn.entrypoint):
                     fn.entrypoint = _offload(fn.entrypoint)
                 tools.append(fn)
-        child_model = self.binder.build(target)
-        child_fallbacks = self.binder.build_fallbacks(target)
+        child_model = self.binder.build(target, http_mode="async")
+        child_fallbacks = self.binder.build_fallbacks(target, http_mode="async")
         options = dict(
             name=name,
             model=child_model,
