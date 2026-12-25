@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import logging
 import socket
 import threading
@@ -235,6 +236,95 @@ class _AbortableByteStream(httpx.SyncByteStream):
         self._inner.close()
 
 
+def _is_valid_tool_arguments(arguments: str) -> bool:
+    if not arguments.strip():
+        return False
+    try:
+        json.loads(arguments)
+    except json.JSONDecodeError:
+        return False
+    return True
+
+
+def sanitize_chat_completion_request(request: httpx.Request) -> httpx.Request:
+    """出站兜底修复 /chat/completions 历史消息中残缺的 tool_calls.function.arguments。
+
+    当模型输出因截断留下未闭合或空白 JSON 字符串时，后续回传历史可能被严格服务端
+    （如本地推理引擎或代理网关）拒绝。仅在确实发现非法参数时才重建请求体；正常请求
+    或任意解析异常一律原样返回原 request 对象，不重序列化字节，避免破坏 prompt cache。
+    """
+    try:
+        if request.method.upper() != "POST":
+            return request
+        if not request.url.path.endswith("/chat/completions"):
+            return request
+        content_type = request.headers.get("content-type", "")
+        if "application/json" not in content_type.lower():
+            return request
+        raw = request.content
+        if not raw:
+            return request
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return request
+
+    if not isinstance(payload, dict):
+        return request
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return request
+
+    repaired = 0
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        tool_calls = message.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            continue
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            func = tc.get("function")
+            if not isinstance(func, dict):
+                continue
+            arguments = func.get("arguments")
+            if not isinstance(arguments, str):
+                continue
+            if _is_valid_tool_arguments(arguments):
+                continue
+            if not arguments.strip():
+                func["arguments"] = "{}"
+            else:
+                func["arguments"] = json.dumps({"_malformed_arguments": arguments}, ensure_ascii=False)
+            repaired += 1
+
+    if repaired == 0:
+        return request
+
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = [
+            (key, value)
+            for key, value in request.headers.multi_items()
+            if key.lower() != "content-length"
+        ]
+        rebuilt = httpx.Request(
+            method=request.method,
+            url=request.url,
+            headers=headers,
+            content=body,
+            extensions=dict(request.extensions),
+        )
+    except Exception:
+        return request
+
+    logger.warning(
+        "出站修复 %d 处残缺的 tool_calls.function.arguments（已包装为合法 JSON）",
+        repaired,
+    )
+    return rebuilt
+
+
 class _AbortableTransportWrapper(httpx.BaseTransport):
     """拦截已取消的请求与流异常，触发 Agno 原生 KeyboardInterrupt 取消收尾。"""
 
@@ -246,6 +336,7 @@ class _AbortableTransportWrapper(httpx.BaseTransport):
         scope = _CURRENT_SCOPE.get()
         if scope is not None and scope.aborted:
             raise KeyboardInterrupt("model request cancelled before send")
+        request = sanitize_chat_completion_request(request)
         try:
             response = self._inner.handle_request(request)
         except httpx.HTTPError:

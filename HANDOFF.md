@@ -45,6 +45,15 @@
 
 ## 当前验证证据
 
+### 第 22 项：压缩防锁死、残缺工具 JSON 出站兜底与 HTML 报错清洗（2026-12-25）
+
+- 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），本地回环严格校验 mock HTTP 服务与隔离临时目录。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_tool_call_sanitize.py tests/test_cli_errors.py tests/test_stop_cancellation.py tests/test_small_model_and_timeout.py tests/test_cli_run_lifecycle.py tests/test_cli_controller.py -v`；`uvx --offline ruff==0.17.6 check src/aaa/runtime/agent.py src/aaa/model/transport.py src/aaa/cli/errors.py tests/test_tool_call_sanitize.py tests/test_cli_errors.py`。
+- 预期依据：`build_agent` 关闭 `Compaction.enforce_min_fold_ratio` 避免满窗跳过压缩；`transport.sanitize_chat_completion_request` 对合法 `/chat/completions` 请求零字节改动，对截断产生的非法 `tool_calls[].function.arguments` 包装为 `{"_malformed_arguments": 原文}`、对纯空白参数归一为 `"{}"` 并更新 `Content-Length`；`cli/errors.display_message` 识别上游 HTML 错误页并按 `<pre>` → `<h1>` → 非泛泛 `<title>` → 正文首行提取可读摘要（完整原文照旧入日志），超长/多行非 HTML 错误压缩并截断至 400 字符以内，短错与静默鉴权行为不变。
+- 结果：定向回归 **91 项全部 OK**（含新增 `test_tool_call_sanitize.py` 5 项含严格服务端 500 对照端到端测试、新增 `test_cli_errors.py` 8 项含 Express/LM Studio 500 HTML 复现）；ruff 全过。
+- 证据位置：`src/aaa/runtime/agent.py`、`src/aaa/model/transport.py`、`src/aaa/cli/errors.py`、`src/aaa/{runtime,model}/DESIGN.md`、`tests/test_tool_call_sanitize.py`、`tests/test_cli_errors.py`。
+- 未覆盖风险：异步 `arun` 后台子代理未使用同步 `httpx.Client`，不经过 `sanitize_chat_completion_request`；真实 LM Studio 满窗恢复链路未在本轮离线验证中实机复跑。
+
 ### 第 21 项：`/usage` 页签层级、快捷键右对齐与底栏打磨（2026-12-25）
 
 - 日期与环境：2026-12-25，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录。

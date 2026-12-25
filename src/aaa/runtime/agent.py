@@ -390,7 +390,8 @@ def build_agent(
         store_compacted_messages=True,
         search_compacted_messages=True,
         on_context_overflow=True,
-        enforce_min_fold_ratio=True,
+        # 对齐 Agno 默认值：避免上下文已满或爆窗时因折叠比低于阈值跳过压缩而锁死。
+        enforce_min_fold_ratio=False,
     )
     vision = vision_of(catalog, provider, model_id)
     base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
