@@ -16,8 +16,11 @@ import contextlib
 import contextvars
 import json
 import logging
+import os
+import select
 import socket
 import threading
+import time
 from typing import Any, Iterator, Optional
 
 import httpcore
@@ -111,6 +114,41 @@ class _TrackedSyncStream(httpcore.NetworkStream):
         except Exception:
             return None
 
+    def _wait_readable_with_cancel(
+        self,
+        sock: Any,
+        scope: CancelScope,
+        timeout: Optional[float],
+    ) -> None:
+        """Windows Winsock 上跨线程 shutdown 不一定立刻唤醒阻塞 recv；用短切片 select 协作等待。"""
+        if sock is None or timeout == 0:
+            return
+        pending = getattr(sock, "pending", None)
+        if callable(pending):
+            try:
+                if pending() > 0:
+                    return
+            except OSError:
+                return
+        deadline = None if timeout is None else (time.monotonic() + float(timeout))
+        while True:
+            if scope.aborted:
+                raise httpcore.ReadError("cancelled")
+            step = 0.05
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise httpcore.ReadTimeout("timed out")
+                step = min(step, remaining)
+            try:
+                readable, _, _ = select.select([sock], [], [], step)
+            except OSError as exc:
+                if scope.aborted:
+                    raise httpcore.ReadError("cancelled") from exc
+                return
+            if readable:
+                return
+
     def read(self, max_bytes: int, timeout: Optional[float] = None) -> bytes:
         scope = _CURRENT_SCOPE.get()
         if scope is not None and scope.aborted:
@@ -119,6 +157,8 @@ class _TrackedSyncStream(httpcore.NetworkStream):
         if scope is not None:
             scope.register(sock)
         try:
+            if scope is not None and os.name == "nt":
+                self._wait_readable_with_cancel(sock, scope, timeout)
             return self._inner.read(max_bytes, timeout=timeout)
         finally:
             if scope is not None:

@@ -519,6 +519,67 @@ class AbortableModelTransportTests(unittest.TestCase):
             server.server_close()
             client.close()
 
+    def test_windows_select_slice_wakes_blocked_read_without_socket_shutdown_wakeup(self) -> None:
+        import socket
+
+        import httpcore
+
+        from aaa.model import transport as transport_mod
+        from aaa.model.transport import (
+            CancelScope,
+            _TrackedSyncStream,
+            use_cancel_scope,
+        )
+
+        # 模拟 Windows Winsock：shutdown 不会唤醒阻塞 recv，全靠 _wait_readable_with_cancel 切片退出。
+        sock_a, sock_b = socket.socketpair()
+        try:
+            class _FakeStream(httpcore.NetworkStream):
+                def read(self, max_bytes: int, timeout=None) -> bytes:
+                    return sock_a.recv(max_bytes)
+
+                def write(self, buffer: bytes, timeout=None) -> None:
+                    sock_a.sendall(buffer)
+
+                def close(self) -> None:
+                    sock_a.close()
+
+                def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+                    return self
+
+                def get_extra_info(self, info: str):
+                    return sock_a if info == "socket" else None
+
+            tracked = _TrackedSyncStream(_FakeStream())
+            scope = CancelScope()
+            result: dict[str, object] = {}
+
+            def reader() -> None:
+                try:
+                    with use_cancel_scope(scope):
+                        result["data"] = tracked.read(16, timeout=5.0)
+                except BaseException as exc:
+                    result["exc"] = type(exc).__name__
+
+            with (
+                mock.patch.object(transport_mod.os, "name", "nt"),
+                mock.patch.object(transport_mod, "_shutdown_socket", lambda _s: None),
+            ):
+                t = threading.Thread(target=reader)
+                started = time.monotonic()
+                t.start()
+                time.sleep(0.12)
+                scope.abort()
+                t.join(timeout=2.0)
+                elapsed = time.monotonic() - started
+
+            self.assertFalse(t.is_alive())
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(result.get("exc"), "ReadError")
+        finally:
+            sock_a.close()
+            sock_b.close()
+
 
 if __name__ == "__main__":
     unittest.main()

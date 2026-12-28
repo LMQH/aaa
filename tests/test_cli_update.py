@@ -244,7 +244,9 @@ class RealUvUpgradeTest(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             env = {
-                "UV_NO_INDEX": "1",
+                "UV_OFFLINE": "1",
+                "UV_NO_CONFIG": "1",
+                "UV_CACHE_DIR": str(root / "cache"),
                 "UV_FIND_LINKS": str(wheels),
                 "UV_TOOL_DIR": str(tools),
                 "UV_TOOL_BIN_DIR": str(bin_dir),
@@ -286,7 +288,9 @@ class RealUvUpgradeTest(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             env = {
-                "UV_NO_INDEX": "1",
+                "UV_OFFLINE": "1",
+                "UV_NO_CONFIG": "1",
+                "UV_CACHE_DIR": str(root / "cache"),
                 "UV_TOOL_DIR": str(tools),
                 "UV_TOOL_BIN_DIR": str(bin_dir),
                 "UV_PYTHON": sys.executable,

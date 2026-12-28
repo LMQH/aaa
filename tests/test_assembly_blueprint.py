@@ -217,6 +217,7 @@ class AssemblyBlueprintAndInsightTests(unittest.TestCase):
             self.assertNotIn("mcp_demo_ping", bp.builtin_tool_names)
             with self.assertRaises(FrozenInstanceError):
                 bp.effective_mode = MODE_WRITE  # type: ignore[misc]
+            db.db_engine.dispose()
 
     def test_plan_mode_and_role_prompt_zero_drift_between_build_agent_and_insight(self) -> None:
         catalog = _sample_catalog()
@@ -305,6 +306,7 @@ class AssemblyBlueprintAndInsightTests(unittest.TestCase):
             self.assertEqual(by["Custom Tools"].count.tokens, 10)
             self.assertIn("1 个 MCP 工具", by["Custom Tools"].source)
             self.assertGreater(by["Built-in Tools"].count.tokens, 0)
+            db.db_engine.dispose()
 
     def test_insight_fallback_without_blueprint_respects_effective_mode_and_role(self) -> None:
         settings = Settings()
