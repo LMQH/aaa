@@ -1,8 +1,8 @@
 # HANDOFF
 
-- 更新日期：2026-12-25
+- 更新日期：2026-12-28
 - 版本控制：git（`origin` → `https://github.com/LMQH/aaa.git`）；`main` 已推送；依赖由 `pyproject.toml` + `uv.lock` 复现。
-- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派（Agent/Team）与独立 Workflow（定义、只读随包脚本、`workflow-runs.db`、工具族与 `/workflow`）分属独立资产；`wait_agent` 共用后台信箱领取结果，未领取的结果在回合边界交还。独立 Workflow 支持 `inputs` JSON Schema 子集、command/脚本、parallel/condition/loop/router 与步骤级前台 HITL；后台/委派含 `human_review` 启动前拒绝。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 16 个（含 5 个 `create-*` 创建向导）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.1，GitHub Release、PyPI 与 testPyPI 渠道可用（`amaterasu-agno-agent`）。
+- 当前状态：主会话由 Agno 原生 `Agent.run()` 驱动。委派（Agent/Team）与独立 Workflow（定义、只读随包脚本、`workflow-runs.db`、工具族与 `/workflow`）分属独立资产；`wait_agent` 共用后台信箱领取结果，未领取的结果在回合边界交还。独立 Workflow 支持 `inputs` JSON Schema 子集、command/脚本、parallel/condition/loop/router 与步骤级前台 HITL；后台/委派含 `human_review` 启动前拒绝。记忆默认关闭；通过 `/memory engine` 选择内置或外置，重启生效。内置技能 17 个（含 5 个 `create-*` 创建向导与 `deep-research` 深度研究）；技能脚本清单可见、`get_skill_script` 只读，执行统一经 `run_shell_command` 的沙箱与审批；`disable-model-invocation: true` 仅用于用户/项目自定义技能。开发自测入口为 `scripts/aaa-dev.sh` / `scripts/aaa-dev.cmd`，测试入口为 `./tests/run.sh` / `scripts/aaa-test.cmd`；已发 v0.1.0–v0.2.1，GitHub Release、PyPI 与 testPyPI 渠道可用（`amaterasu-agno-agent`）。
 - 当前布局：Agent 家目录 `~/.aaa/agent/agents/<标识>/`（默认 Main Agent `amaterasu`），共享角色库 `~/.aaa/agent/roles/`，注册表 `~/.aaa/agent/agents.json`；用户技能默认只读当前 Agent 的 `skills/`（`skills.user_dirs = "self"`），项目级开发技能 `.aaa/skills/dev/SKILL.md` 需仓库 `skills` 信任。
 - 文档分工：`AGENTS.md` 维护项目要求与流程，`docs/architecture.md` 维护系统结构与跨模块约定，模块 `DESIGN.md` 维护本模块机制与不变量，`README.md` 只讲用法。
 
@@ -44,6 +44,15 @@
 - **待办方向（owner 2026-11-25 列入，动工前先出方案）**：1. 补齐算力模型渠道协议（剩余国际站预置、云 IAM、分协议探测待拆）；2. 按真实需求增强工具能力；3. 内置技能当前 16 个（5 个 `create-*` 创建向导与工程/pstack 技能已补齐），后续按使用场景补充；4. 产品语义对齐 [`docs/product-design.md`](docs/product-design.md)，可选 Router 技术层见 [`docs/router-design.md`](docs/router-design.md)；5. Agent 路径架构与角色体系已实施（[`docs/plans/agent-instance-spec.md`](docs/plans/agent-instance-spec.md)）；6. `/team` 命令后续单开讨论，当前不实现；独立 Workflow 与 `/workflow` 已在本轮实施。
 
 ## 当前验证证据
+
+### 第 5 项：Deep Research 技能、`web_fetch` 抓取与只读子代理联网放行（2026-12-28）
+
+- 日期与环境：2026-12-28，macOS arm64，项目 `.venv`（Python 3.13），`httpx.MockTransport` 与隔离临时目录。
+- 命令或人工步骤：`PYTHONPATH=src:tests .venv/bin/python -m unittest tests/test_deep_research_tools.py tests/test_web_search.py tests/test_cli_settings.py tests/test_delegation.py tests/test_small_model_and_timeout.py tests/test_insight.py tests/test_skill_packs.py -v`；`uvx --offline ruff==0.17.6 check src/aaa/tools/builtin/web_fetch.py src/aaa/tools/builtin/web_search.py src/aaa/config/settings.py src/aaa/cli/settings_view.py src/aaa/runtime/agent.py src/aaa/insight/collect.py tests/test_deep_research_tools.py`；`./tests/run.sh`。
+- 预期依据：新增内置 `deep-research` 技能对接 `delegate_task`/`wait_agent`/`web_search`/`web_fetch`；新增内置只读 `web_fetch` 具备公网 IP/重定向 SSRF 防护、HTML 清洗、字符与字节截断、二进制拒绝与协作取消；`web_search` 与 `web_fetch` 均标注 `read_only=True` 使只读委派子代理可异步端到端执行；`tools.web_search` 与 `tools.web_fetch*` 均为 `APPLY_RUNTIME` 且完整映射至 `/config` 6 页签；小模型 `core_only=True` 不挂载。
+- 结果：定向回归 **94 项全部 OK**（含新增 `test_deep_research_tools.py` 7 项，真实 Agno `ActorFactory` + `child.arun()` 子代理端到端连续调用 `web_search` + `web_fetch` 通过，`/config` 6 页签全覆盖门禁通过）；ruff 全过；全量 `./tests/run.sh` 运行 **1247 项，1244 通过、2 跳过**，唯一失败为未触及的既有本机环境用例 `test_cli_update.RealUvUpgradeTest.test_upgrades_exact_version_pinned_install`。
+- 证据位置：`src/aaa/builtin_skills/deep-research/SKILL.md`、`src/aaa/tools/builtin/{web_fetch,web_search}.py`、`src/aaa/config/settings.py`、`src/aaa/cli/settings_view.py`、`src/aaa/runtime/agent.py`、`src/aaa/insight/collect.py`、`src/aaa/tools/DESIGN.md`、`tests/test_deep_research_tools.py`。
+- 未覆盖风险：真实公网站点（含 TLS/CDN/多跳重定向）与真实多子代理联网并发调研未在本轮离线测试中实测。
 
 ### 第 22 项：压缩防锁死、残缺工具 JSON 出站兜底与 HTML 报错清洗（2026-12-25）
 

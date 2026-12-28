@@ -44,7 +44,7 @@ _BUILTIN_CATEGORIES = (
     ("委派", _DELEGATION_TOOLS),
     ("Workflow", _WORKFLOW_TOOLS),
     ("技能", frozenset({"get_skill_instructions", "get_skill_reference", "get_skill_script"})),
-    ("搜索", frozenset({"web_search"})),
+    ("搜索", frozenset({"web_search", "web_fetch"})),
     ("插件创建", _PLUGIN_CREATE_TOOLS),
 )
 

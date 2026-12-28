@@ -41,6 +41,13 @@ from ..roles import AgentRole
 from ..sandbox import Sandbox, default_sandbox
 from ..tools.assemble import build_tools, tool_names
 from ..tools.builtin.powershell import find_powershell
+from ..tools.builtin.web_fetch import (
+    DEFAULT_MAX_CHARS as WEB_FETCH_DEFAULT_MAX_CHARS,
+)
+from ..tools.builtin.web_fetch import (
+    DEFAULT_TIMEOUT_SECONDS as WEB_FETCH_DEFAULT_TIMEOUT,
+)
+from ..tools.builtin.web_fetch import build_web_fetch
 from ..tools.builtin.web_search import build_web_search
 from ..workflow.registry import WorkflowRegistry
 from .delegation import make_delegation_tools
@@ -143,6 +150,25 @@ def tools_for_policy(
     )
     if not core_only and (search := build_web_search(str(settings.get("tools.web_search")))) is not None:
         tools.append(search)
+    if not core_only:
+        try:
+            fetch_enabled = bool(settings.get("tools.web_fetch"))
+        except KeyError:
+            fetch_enabled = True
+        try:
+            fetch_timeout = float(settings.get("tools.web_fetch_timeout"))
+        except KeyError:
+            fetch_timeout = WEB_FETCH_DEFAULT_TIMEOUT
+        try:
+            fetch_max_chars = int(settings.get("tools.web_fetch_max_chars"))
+        except KeyError:
+            fetch_max_chars = WEB_FETCH_DEFAULT_MAX_CHARS
+        if (fetch := build_web_fetch(
+            enabled=fetch_enabled,
+            timeout_seconds=fetch_timeout,
+            default_max_chars=fetch_max_chars,
+        )) is not None:
+            tools.append(fetch)
     return tools
 
 

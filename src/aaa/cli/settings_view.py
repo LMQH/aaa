@@ -92,6 +92,7 @@ COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
     ),
     "tools": (
         "tools.web_search",
+        "tools.web_fetch",
         "tools.shell_timeout",
         "tools.file_max_lines",
         "delegation.background_max_parallel",
@@ -242,6 +243,9 @@ SHORT_LABELS: Dict[str, str] = {
     "knowledge.search_chars": "检索字符预算",
     "knowledge.search_timeout": "检索超时",
     "tools.web_search": "网页搜索服务",
+    "tools.web_fetch": "网页原文抓取",
+    "tools.web_fetch_timeout": "网页抓取超时",
+    "tools.web_fetch_max_chars": "网页抓取字符上限",
     "tools.shell_timeout": "命令执行超时",
     "tools.shell_output_bytes": "命令输出上限",
     "tools.shell_tail": "命令末尾行数",

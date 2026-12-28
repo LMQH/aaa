@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict
 
 from agno.tools.function import Function
 
+from ...boundary.policy import set_tool_meta
+
 # DeepSeek 的搜索接口：Agno 没有对应工具包，直接按官方文档调用。
 DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DEEPSEEK_TIMEOUT_SECONDS = 30
@@ -222,4 +224,5 @@ def build_web_search(provider: str) -> Function | None:
 
     tool = Function.from_callable(web_search)
     tool.requires_confirmation = True
+    set_tool_meta(tool, read_only=True)
     return tool

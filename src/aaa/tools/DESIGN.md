@@ -58,9 +58,11 @@ tools/
 
 `todo_add(items, phase)`、`todo_list()`、`todo_start(index)`、`todo_done(index)`：状态存于 `run_context.session_state["todos"]`，三档常驻。
 
-### 网页搜索（`builtin/web_search.py`）
+### 网页搜索与原文抓取（`builtin/web_search.py`、`builtin/web_fetch.py`）
 
-`tools.web_search` 取 `off`（默认）或 12 家已接入服务（`keenable`、`baidu`、`exa`、`tavily`、`serply`、`searchapi`、`sofya`、`perplexity`、`parallel`、`valyu`、`oxylabs`、`deepseek`），重启生效。开启后经 Agno 确认暂停审批后发送查询，结果收敛为标题、URL 和摘要；非交互模式不能批准。
+- `tools.web_search` 取 `off`（默认）或 12 家已接入服务（`keenable`、`baidu`、`exa`、`tavily`、`serply`、`searchapi`、`sofya`、`perplexity`、`parallel`、`valyu`、`oxylabs`、`deepseek`），运行时热生效（`APPLY_RUNTIME`）。结果收敛为标题、URL 和摘要。
+- `tools.web_fetch`（默认 `true`，`APPLY_RUNTIME`）提供公开 HTTP(S) 网页与文档原文抓取，受 `tools.web_fetch_timeout`（默认 20s）、原始 2 MiB 字节上限与 `tools.web_fetch_max_chars`（默认 20,000 字符）约束；逐跳重定向均校验证实为公网 IP（阻断本机/内网/云元数据 SSRF），清洗 HTML 脚本/样式/标签输出可读正文，并经 `run_context.run_id` 响应协作式取消；小模型适配模式（`core_only=True`）不装配。
+- `web_search` 与 `web_fetch` 均登记 `set_tool_meta(fn, read_only=True)`（同时保留 Agno `requires_confirmation=True`），使主会话受限 `on-request`/`never` 与委派子代理（`read-only` + `APPROVAL_NEVER`）均可安全放行联网调研，不再被子代理 `_unavailable` 硬拒。
 
 ## 读图
 
