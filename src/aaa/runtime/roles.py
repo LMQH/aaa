@@ -7,33 +7,17 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from agno.tools.function import Function
 
 from ..model.binding import ModelBinder
-from ..model.catalog import Ambiguous, Resolved, resolve_of
+from ..model.catalog import Ambiguous, Resolved, resolve_model_spec
 from ..model.governance import (
     MODEL_KIND_LLM,
     ROLE_CHAT,
     SERVICE_AGENT,
-    THINKING_DEFAULT,
-    THINKING_LEVELS,
     ModelGovernance,
     ModelTargetUnavailableError,
     ResolvedTarget,
     TableEntry,
 )
 from ..roles import MODEL_AUTO, ROLE_TIERS, AgentRole
-
-
-def _parse_direct_ref(catalog, text: str):
-    """解析角色直绑模型 `provider/model[:thinking]`，避免含冒号模型名被误切。"""
-    resolved = resolve_of(catalog, text, kind=MODEL_KIND_LLM)
-    if isinstance(resolved, Resolved):
-        return resolved, THINKING_DEFAULT
-    if ":" in text:
-        head, suffix = text.rsplit(":", 1)
-        if suffix in THINKING_LEVELS:
-            candidate = resolve_of(catalog, head, kind=MODEL_KIND_LLM)
-            if isinstance(candidate, Resolved):
-                return candidate, suffix
-    return resolved, THINKING_DEFAULT
 
 
 def resolve_role_target(
@@ -54,7 +38,7 @@ def resolve_role_target(
         return binder.table(
             upper.lower(), service_type=service_type, role_id=ROLE_CHAT,
         )
-    resolved, thinking = _parse_direct_ref(catalog, model)
+    resolved, thinking = resolve_model_spec(catalog, model, kind=MODEL_KIND_LLM)
     if isinstance(resolved, Ambiguous):
         names = "、".join(ref.display for ref in resolved.candidates)
         raise ModelTargetUnavailableError(

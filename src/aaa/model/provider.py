@@ -15,10 +15,15 @@ from inspect import Parameter, signature
 from typing import Any, Callable, Dict, Optional, Protocol, Tuple, Type
 
 from agno.models.base import Model
+from agno.models.openai.like import OpenAILike
 
 from .transport import build_abortable_http_client
 
 DEFAULT_API = "deepseek"
+
+
+class GLM(OpenAILike):
+    """智谱 GLM（OpenAI 兼容端点）的最小适配：不覆盖采样与 thinking 参数。"""
 
 MODEL_KIND_LLM = "llm"
 MODEL_KIND_EMBEDDING = "embedding"
@@ -49,7 +54,7 @@ API_CLASSES: Dict[str, Callable[[], Type[Model]]] = {
     "minimax": _api_class("agno.models.minimax", "MiniMax", "agno"),
     "openrouter": _api_class("agno.models.openrouter", "OpenRouter", "agno"),
     "siliconflow": _api_class("agno.models.siliconflow", "Siliconflow", "agno"),
-    "glm": _api_class("aaa.model.glm", "GLM", "agno"),
+    "glm": _api_class("aaa.model.provider", "GLM", "agno"),
     "openai": _api_class("agno.models.openai", "OpenAIChat", "openai"),
     "anthropic": _api_class("agno.models.anthropic", "Claude", "anthropic"),
     "gemini": _api_class("agno.models.google", "Gemini", "google-genai"),

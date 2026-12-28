@@ -1,10 +1,10 @@
 """命令分派：把 `/x` 路由到各命令族，行首 `>` 透传给用户 shell；路由本身保持薄。"""
 
 from ...config.loader import SECRET_FILE
+from .. import agents_view
 from ..compaction import format_compaction_result, record_result_usage
 from ..state import AppState, PartialConfigSaveError
 from ..ui import GLYPH, clear_terminal, print_help
-from .agents import _agents_command
 from .channel import configure
 from .export import _export_command
 from .extensions import _mcp_command, _panel_command, _plugin_command, _skills_command
@@ -137,7 +137,7 @@ def handle_command(state: AppState, text: str) -> bool:
         return True
 
     if text == "/agents" or text.startswith("/agents "):
-        _agents_command(state, text[len("/agents"):].strip())
+        agents_view.run(state)
         return True
 
     if text.split(None, 1)[:1] == ["/knowledge"]:

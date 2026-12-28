@@ -8,9 +8,9 @@ from agno.models.base import Model
 from agno.models.openai.like import OpenAILike
 
 from aaa.cli.commands import channel as channel_mod
-from aaa.model.glm import GLM
 from aaa.model.provider import (
     API_CLASSES,
+    GLM,
     GROUP_AGGREGATOR,
     GROUP_DIRECT,
     GROUP_LOCAL,

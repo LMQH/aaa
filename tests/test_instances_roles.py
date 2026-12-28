@@ -466,12 +466,13 @@ class RoleRuntimeTest(unittest.TestCase):
 
     def test_cli_panels_list_roles_and_instances(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, _PathsPatch(Path(tmp)):
-            from aaa.cli.commands import agents as agents_cmd
+            from aaa.cli import agents_view
+            from aaa.cli.commands import handle_command
 
             role_lib.save_role(role_lib.AgentRole(id="qa", name="QA", description="验收"), creating=True)
             state = SimpleNamespace(instance_id="amaterasu", settings=config_settings.Settings())
-            with patch.object(agents_cmd.agents_view, "run") as run:
-                agents_cmd._agents_command(state)
+            with patch.object(agents_view, "run") as run:
+                self.assertTrue(handle_command(state, "/agents"))
             run.assert_called_once_with(state)
             self.assertEqual([r.id for r in role_lib.list_roles()], ["default", "qa"])
 

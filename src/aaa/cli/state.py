@@ -288,6 +288,17 @@ class PartialConfigSaveError(RuntimeError):
     """双文件配置保存时第二步写盘失败且第一步回滚也失败。"""
 
 
+@dataclass(frozen=True)
+class _RuntimeCommitResult:
+    """内部配置/治理试构事务的提交结果。"""
+
+    governance: ModelGovernance
+    catalog: Catalog
+    main_target: Optional[ResolvedTarget]
+    rebuilt: bool
+    reverted_deep: Tuple[str, ...]
+
+
 @dataclass
 class AppState:
     """一次进程内的全部可变状态：配置、模型、权限与当前会话执行体。"""
@@ -1280,6 +1291,139 @@ class AppState:
         cwd = Path.cwd().resolve()
         return Path(cwd.anchor) if cwd.anchor else Path("/")
 
+    def _ensure_deep_valid(
+        self,
+        catalog: Catalog,
+        gov: ModelGovernance,
+        secret_default: ModelRef,
+    ) -> Tuple[ModelGovernance, Tuple[str, ...]]:
+        """校验 `deep` 表是否可用；失效时按统一规则将指向 `deep` 的角色退回 `default`。"""
+        try:
+            ModelBinder(catalog, gov, secret_default).table(CHAT_TABLE_DEEP)
+            return gov, ()
+        except ModelTargetUnavailableError:
+            return gov.revert_deep_bindings()
+
+    def _swap_runtime_target(self, target: ResolvedTarget, runnable: Agent) -> None:
+        """提交已通过试构与写盘的主运行态字段。"""
+        self.provider, self.model_id = target.primary.provider, target.primary.model_id
+        self.active_main_target = target
+        self.runnable = runnable
+        self._refresh_completer()
+        self.context_tokens = None
+
+    def _commit_runtime_change(
+        self,
+        *,
+        config: Optional[Dict] = None,
+        governance: Optional[ModelGovernance] = None,
+        rebuild_catalog: bool = False,
+        need_rebuild: Optional[bool] = None,
+        persist_secret: bool = False,
+        persist_settings: bool = False,
+    ) -> _RuntimeCommitResult:
+        """统一配置/治理试构事务：校验并按需回退 deep -> 试构 Catalog/目标/runnable -> 原子写盘 -> 原子交换内存。
+
+        - `need_rebuild=True`：始终试构并重建主执行体（`apply_config`、`apply_settings(rebuild=True)`）。
+        - `need_rebuild=False`：纯非重建路径（如 `ui.theme`），跳过目录与执行体重建，仅落盘。
+        - `need_rebuild=None`：按主/内置记忆解析签名变化决定是否重建（`apply_governance`）。
+        - 双文件写盘（`secret.yaml` + `config.toml`）若第二步失败则用旧配置自动回滚第一步；
+          回滚也失败抛 `PartialConfigSaveError`。任何试构或写盘失败都不会污染当前内存状态。
+        """
+        target_config = self.config if config is None else config
+        target_secret_default = (
+            ModelRef(target_config["default"]["provider"], target_config["default"]["model"])
+            if config is not None
+            else self.secret_default_ref()
+        )
+        effective_gov = self.settings.governance() if governance is None else governance
+        reverted_deep: Tuple[str, ...] = ()
+        target_catalog = self.catalog
+        new_main: Optional[ResolvedTarget] = None
+        should_rebuild = False
+        candidate_runnable: Optional[Agent] = None
+
+        if need_rebuild is not False:
+            if rebuild_catalog:
+                target_catalog = from_config(
+                    target_config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE)
+                )
+            effective_gov, reverted_deep = self._ensure_deep_valid(
+                target_catalog, effective_gov, target_secret_default
+            )
+            new_main = resolve_role_target(
+                self.role_obj, "main", effective_gov, target_catalog, target_secret_default
+            )
+            if need_rebuild is None:
+                old_main = self.resolved_main_target()
+                old_mem = self.resolved_memory_target()
+                new_mem = (
+                    ModelBinder(target_catalog, effective_gov, target_secret_default).role(ROLE_MEMORY)
+                    if self.memory == "builtin"
+                    else None
+                )
+                # 只要实际解析结果变化（含间接表依赖如空 fast 回落 default），即触发试构与重建
+                should_rebuild = (
+                    old_main.signature != new_main.signature
+                    or (old_mem.signature if old_mem else None) != (new_mem.signature if new_mem else None)
+                )
+            else:
+                should_rebuild = True
+
+        gov_changed = governance is not None or bool(reverted_deep)
+        candidate_settings = (
+            self.settings.with_governance(effective_gov) if gov_changed else self.settings
+        )
+
+        if should_rebuild and new_main is not None:
+            target_scope = (
+                scope_of(target_catalog, target_config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
+                if (config is not None or rebuild_catalog)
+                else self.scope()
+            )
+            candidate_runnable = self._build_runnable_for(
+                target_catalog, candidate_settings, new_main, target_secret_default, target_scope,
+            )
+
+        # 校验与试构通过后再写盘；双文件写入若第二步失败则回滚第一步，避免留下半写状态
+        should_save_settings = persist_settings or bool(reverted_deep)
+        if persist_secret:
+            save_config(target_config)
+        if should_save_settings:
+            try:
+                save(candidate_settings)
+            except Exception as exc:
+                if persist_secret:
+                    try:
+                        save_config(self.config)
+                    except Exception as rollback_exc:
+                        raise PartialConfigSaveError(
+                            f"{SECRET_FILE} 已写入，但写入 {CONFIG_FILE} 失败（{exc}）"
+                            f"且回滚 {SECRET_FILE} 失败（{rollback_exc}）；请检查配置文件"
+                        ) from exc
+                    raise RuntimeError(
+                        f"写入 {CONFIG_FILE} 失败（{exc}），已自动回滚 {SECRET_FILE}；配置未保存"
+                    ) from exc
+                raise
+
+        # 落盘成功后原子交换内存字段
+        if gov_changed:
+            self.settings.set_governance(effective_gov)
+        if config is not None:
+            self.config = target_config
+        if target_catalog is not self.catalog:
+            self.catalog = target_catalog
+        if should_rebuild and new_main is not None and candidate_runnable is not None:
+            self._swap_runtime_target(new_main, candidate_runnable)
+
+        return _RuntimeCommitResult(
+            governance=effective_gov,
+            catalog=target_catalog,
+            main_target=new_main,
+            rebuilt=should_rebuild,
+            reverted_deep=reverted_deep,
+        )
+
     def set_model_table(self, table_name: str, *, persist: bool = True) -> ResolvedTarget:
         """将主对话切换到指定 LLM 档位表：先校验与试构，通过后再写盘。"""
         gov = self.settings.governance()
@@ -1292,11 +1436,7 @@ class AppState:
         if persist:
             save(candidate_settings)
             self.settings.set_governance(candidate_gov)
-        self.provider, self.model_id = target.primary.provider, target.primary.model_id
-        self.active_main_target = target
-        self.runnable = candidate_runnable
-        self._refresh_completer()
-        self.context_tokens = None
+        self._swap_runtime_target(target, candidate_runnable)
         return target
 
     def set_model(
@@ -1320,65 +1460,29 @@ class AppState:
         if persist:
             save(candidate_settings)
             self.settings.set_governance(candidate_gov)
-        self.provider, self.model_id = provider, model_id
-        self.active_main_target = target
-        self.runnable = candidate_runnable
-        self._refresh_completer()
-        self.context_tokens = None
+        self._swap_runtime_target(target, candidate_runnable)
         return target
 
     def apply_governance(self, new_gov: ModelGovernance) -> Dict[str, Any]:
         """保存第 2/3 层模型治理变更：保存前试构受影响消费端，失败绝不落盘。"""
         old_gov = self.settings.governance()
-        secret_default = self.secret_default_ref()
-
-        binder = ModelBinder(self.catalog, new_gov, secret_default)
-        reverted_deep: Tuple[str, ...] = ()
-        try:
-            binder.table(CHAT_TABLE_DEEP)
-            deep_ok = True
-        except ModelTargetUnavailableError:
-            deep_ok = False
-        if not deep_ok:
-            new_gov, reverted_deep = new_gov.revert_deep_bindings()
-            binder = ModelBinder(self.catalog, new_gov, secret_default)
-
-        old_main = self.resolved_main_target()
-        old_mem = self.resolved_memory_target()
-
-        new_main = resolve_role_target(self.role_obj, "main", new_gov, self.catalog, secret_default)
-        new_mem = binder.role(ROLE_MEMORY) if self.memory == "builtin" else None
-
-        # 只要实际解析结果变化（含间接表依赖如空 fast 回落 default），即触发试构与重建
-        need_rebuild = (
-            old_main.signature != new_main.signature
-            or (old_mem.signature if old_mem else None) != (new_mem.signature if new_mem else None)
+        committed = self._commit_runtime_change(
+            governance=new_gov,
+            rebuild_catalog=False,
+            need_rebuild=None,
+            persist_secret=False,
+            persist_settings=True,
         )
-
-        candidate_settings = self.settings.with_governance(new_gov)
-        candidate_runnable = None
-        if need_rebuild:
-            candidate_runnable = self._build_runnable_for(
-                self.catalog, candidate_settings, new_main, secret_default, self.scope(),
-            )
-
-        # 校验与试构通过后先写盘，写盘成功后再更新内存状态
-        save(candidate_settings)
-        self.settings.set_governance(new_gov)
-
-        if need_rebuild and candidate_runnable is not None:
-            self.provider, self.model_id = new_main.primary.provider, new_main.primary.model_id
-            self.active_main_target = new_main
-            self.runnable = candidate_runnable
-            self._refresh_completer()
-            self.context_tokens = None
+        effective_gov = committed.governance
+        assert committed.main_target is not None
+        new_main = committed.main_target
 
         restart_roles: List[str] = []
         immediate_roles: List[str] = []
         for spec in ROLE_SPECS:
             if spec.id == ROLE_CHAT:
                 continue
-            if old_gov.role(spec.id) == new_gov.role(spec.id) and old_gov.tables == new_gov.tables:
+            if old_gov.role(spec.id) == effective_gov.role(spec.id) and old_gov.tables == effective_gov.tables:
                 continue
             if spec.id == ROLE_MEMORY:
                 if isinstance(self.memory, MemoryHost):
@@ -1390,8 +1494,8 @@ class AppState:
 
         warnings = list(new_main.warnings) + list(audit_target(new_main, self.catalog))
         return {
-            "rebuilt": need_rebuild,
-            "reverted_deep": reverted_deep,
+            "rebuilt": committed.rebuilt,
+            "reverted_deep": committed.reverted_deep,
             "restart_roles": tuple(dict.fromkeys(restart_roles)),
             "immediate_roles": tuple(dict.fromkeys(immediate_roles)),
             "warnings": tuple(dict.fromkeys(warnings)),
@@ -1411,80 +1515,33 @@ class AppState:
 
     def apply_config(self, config: Dict, *, persist_secret: bool = False) -> Tuple[str, ...]:
         """渠道编辑后先试构再写盘：失败不改现有配置；删渠道致在用 deep 全失效时自动安全退回 default。"""
-        new_catalog = from_config(config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
-        default = config["default"]
-        new_secret_default = ModelRef(default["provider"], default["model"])
-        new_scope = scope_of(new_catalog, config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
-
-        gov = self.settings.governance()
-        reverted_deep: Tuple[str, ...] = ()
-        try:
-            ModelBinder(new_catalog, gov, new_secret_default).table(CHAT_TABLE_DEEP)
-            deep_ok = True
-        except ModelTargetUnavailableError:
-            deep_ok = False
-        if not deep_ok:
-            gov, reverted_deep = gov.revert_deep_bindings()
-
-        new_main = resolve_role_target(self.role_obj, "main", gov, new_catalog, new_secret_default)
-        candidate_settings = self.settings.with_governance(gov) if reverted_deep else self.settings
-        candidate_runnable = self._build_runnable_for(
-            new_catalog, candidate_settings, new_main, new_secret_default, new_scope,
+        committed = self._commit_runtime_change(
+            config=config,
+            rebuild_catalog=True,
+            need_rebuild=True,
+            persist_secret=persist_secret,
+            persist_settings=False,
         )
-
-        # 先试构通过再写盘；双文件写入若第二步失败则回滚第一步，避免留下半写状态
-        if persist_secret:
-            save_config(config)
-        if reverted_deep:
-            try:
-                save(candidate_settings)
-            except Exception as exc:
-                if persist_secret:
-                    try:
-                        save_config(self.config)
-                    except Exception as rollback_exc:
-                        raise PartialConfigSaveError(
-                            f"{SECRET_FILE} 已写入，但写入 {CONFIG_FILE} 失败（{exc}）"
-                            f"且回滚 {SECRET_FILE} 失败（{rollback_exc}）；请检查配置文件"
-                        ) from exc
-                    raise RuntimeError(
-                        f"写入 {CONFIG_FILE} 失败（{exc}），已自动回滚 {SECRET_FILE}；配置未保存"
-                    ) from exc
-                raise
-            self.settings.set_governance(gov)
-
-        self.config = config
-        self.catalog = new_catalog
-        self.provider, self.model_id = new_main.primary.provider, new_main.primary.model_id
-        self.active_main_target = new_main
-        self.runnable = candidate_runnable
-        self._refresh_completer()
-        self.context_tokens = None
+        assert committed.main_target is not None
+        new_main = committed.main_target
 
         notes: List[str] = []
-        if reverted_deep:
-            notes.append(f"模型表 deep 已无有效模型，已将 {', '.join(reverted_deep)} 自动退回 default 表")
+        if committed.reverted_deep:
+            notes.append(
+                f"模型表 deep 已无有效模型，已将 {', '.join(committed.reverted_deep)} 自动退回 default 表"
+            )
         notes.extend(new_main.warnings)
-        notes.extend(audit_target(new_main, new_catalog))
+        notes.extend(audit_target(new_main, committed.catalog))
         return tuple(dict.fromkeys(notes))
 
-    def apply_settings(self) -> None:
-        """配置改完：先试构，再落盘。"""
-        new_catalog = from_config(self.config, self.settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
-        new_main = resolve_role_target(
-            self.role_obj, "main", self.settings.governance(), new_catalog, self.secret_default_ref()
+    def apply_settings(self, *, rebuild: bool = True) -> None:
+        """配置改完：先试构（若需重建），再落盘；重建路径下在用 deep 失效时与治理变更一致安全退回 default。"""
+        self._commit_runtime_change(
+            rebuild_catalog=rebuild,
+            need_rebuild=rebuild,
+            persist_secret=False,
+            persist_settings=True,
         )
-        new_scope = scope_of(new_catalog, self.config.get("enabled_models") or [], kind=MODEL_KIND_LLM)
-        candidate_runnable = self._build_runnable_for(
-            new_catalog, self.settings, new_main, self.secret_default_ref(), new_scope,
-        )
-        save(self.settings)
-        self.catalog = new_catalog
-        self.provider, self.model_id = new_main.primary.provider, new_main.primary.model_id
-        self.active_main_target = new_main
-        self.runnable = candidate_runnable
-        self._refresh_completer()
-        self.context_tokens = None
 
     def reload_catalog(self) -> None:
         """能力字典刷新后重建目录与执行体：窗口与图片能力都可能变了。"""

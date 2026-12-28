@@ -1,4 +1,4 @@
-"""命令类工具（shell / powershell）共享的沙箱准入与执行结果整理辅助。"""
+"""命令类工具（shell / powershell）共享的沙箱准入、前台执行与输出收敛辅助。"""
 
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -9,9 +9,14 @@ from ...boundary.policy import (
     consume_override,
     override_key,
 )
-from ...sandbox import Sandbox
+from ...sandbox import Sandbox, SandboxResult
+from ...sandbox._process import decode_output, run_managed_subprocess
 
 CANCELLED_ERROR = "Error: 已取消（用户停止）"
+_TRUNCATED_SUFFIX = "\n[output truncated]"
+_BACKGROUND_TIMEOUT_HINT = (
+    "For long-running commands, call again with background=true and poll job_output."
+)
 
 
 def cancel_check_for(run_context: Any) -> Optional[Callable[[], bool]]:
@@ -58,6 +63,54 @@ def resolve_command_execution(
     return False, None
 
 
+def truncate_output(output: str, max_output_bytes: int) -> str:
+    """按上限截断命令文本输出，避免重复追加截断标记。"""
+    if len(output) <= max_output_bytes:
+        return output
+    if output.endswith(_TRUNCATED_SUFFIX) and len(output) <= max_output_bytes + len(_TRUNCATED_SUFFIX):
+        return output
+    return output[:max_output_bytes] + _TRUNCATED_SUFFIX
+
+
+def tail_output(output: str, tail: int) -> str:
+    """保留输出末尾 `tail` 行。"""
+    return "\n".join(output.split("\n")[-tail:])
+
+
+def _format_command_result(
+    res: SandboxResult,
+    *,
+    timeout_seconds: int,
+    max_output_bytes: int,
+    tail: int,
+    encoding: Optional[str] = None,
+    timeout_hint: Optional[str] = None,
+    fallback_error: str = "命令执行失败",
+) -> str:
+    if res.status == "cancelled":
+        return CANCELLED_ERROR
+    if res.status == "denied":
+        return (
+            f"Error: {res.reason or '沙箱拒绝写入'}。"
+            "如需在沙箱外执行，请在下一次调用显式传 escalate=true 并附 justification 理由申请审批。"
+        )
+    if res.status == "unavailable":
+        return f"Error: 沙箱不可用（{res.reason or '未知原因'}）"
+    if res.status == "failed":
+        if res.reason and "timeout" in res.reason.lower():
+            if timeout_hint:
+                return f"Error: timeout after {timeout_seconds}s. {timeout_hint}"
+            return f"Error: timeout after {timeout_seconds}s"
+        return f"Error: {res.reason or fallback_error}"
+    stdout = decode_output(res.stdout, encoding)
+    stderr = decode_output(res.stderr, encoding)
+    if res.exit_code == 0:
+        output = stdout
+    else:
+        output = (stderr or stdout).strip() or f"Error: exit code {res.exit_code}"
+    return tail_output(truncate_output(output, max_output_bytes), tail)
+
+
 def run_via_sandbox(
     sandbox: Sandbox,
     argv: Sequence[str],
@@ -75,28 +128,75 @@ def run_via_sandbox(
     res = sandbox.run(
         argv, cwd=cwd, policy=policy, timeout=timeout_seconds, cancel_check=cancel_check,
     )
-    if res.status == "cancelled":
-        return CANCELLED_ERROR
-    if res.status == "denied":
-        return (
-            f"Error: {res.reason or '沙箱拒绝写入'}。"
-            "如需在沙箱外执行，请在下一次调用显式传 escalate=true 并附 justification 理由申请审批。"
+    return _format_command_result(
+        res,
+        timeout_seconds=timeout_seconds,
+        max_output_bytes=max_output_bytes,
+        tail=tail_lines,
+        encoding=encoding,
+        timeout_hint=_BACKGROUND_TIMEOUT_HINT if background_hint else None,
+        fallback_error="沙箱执行失败",
+    )
+
+
+def run_foreground_command(
+    tool_name: str,
+    args_dict: Mapping[str, Any],
+    argv: Sequence[str],
+    *,
+    cwd: Optional[Path],
+    policy: Optional[SandboxPolicy],
+    sandbox: Optional[Sandbox],
+    timeout_seconds: int,
+    max_output_bytes: int,
+    tail: int,
+    escalate: bool = False,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    timeout_hint: Optional[str] = None,
+    encoding: Optional[str] = None,
+) -> str:
+    """统一执行前台命令（准入裁决 -> 沙箱或受管直跑 -> 终态与输出收敛）。"""
+    bypass, err = resolve_command_execution(
+        tool_name,
+        args_dict,
+        base_dir=cwd,
+        policy=policy,
+        sandbox=sandbox,
+        escalate=escalate,
+    )
+    if err:
+        return err
+    cwd_path = Path(cwd) if cwd else Path.cwd()
+    if not bypass and sandbox is not None and policy is not None:
+        res = sandbox.run(
+            argv,
+            cwd=cwd_path,
+            policy=policy,
+            timeout=timeout_seconds,
+            cancel_check=cancel_check,
         )
-    if res.status == "unavailable":
-        return f"Error: 沙箱不可用（{res.reason or '未知原因'}）"
-    if res.status == "failed":
-        if background_hint and res.reason and "timeout" in res.reason.lower():
-            return (
-                f"Error: timeout after {timeout_seconds}s. "
-                "For long-running commands, call again with background=true and poll job_output."
-            )
-        return f"Error: {res.reason or '沙箱执行失败'}"
-    stdout = res.stdout.decode(encoding, "replace")
-    stderr = res.stderr.decode(encoding, "replace")
-    if res.exit_code == 0:
-        output = stdout
-    else:
-        output = (stderr or stdout).strip() or f"Error: exit code {res.exit_code}"
-    if len(output) > max_output_bytes:
-        output = output[:max_output_bytes] + "\n[output truncated]"
-    return "\n".join(output.split("\n")[-tail_lines:])
+        return _format_command_result(
+            res,
+            timeout_seconds=timeout_seconds,
+            max_output_bytes=max_output_bytes,
+            tail=tail,
+            encoding=encoding,
+            timeout_hint=timeout_hint,
+            fallback_error="沙箱执行失败",
+        )
+    res = run_managed_subprocess(
+        argv,
+        cwd=cwd_path if cwd is not None else None,
+        timeout=timeout_seconds,
+        max_output_bytes=max_output_bytes,
+        cancel_check=cancel_check,
+    )
+    return _format_command_result(
+        res,
+        timeout_seconds=timeout_seconds,
+        max_output_bytes=max_output_bytes,
+        tail=tail,
+        encoding=encoding,
+        timeout_hint=timeout_hint,
+        fallback_error="命令执行失败",
+    )

@@ -45,6 +45,15 @@
 
 ## 当前验证证据
 
+### 架构深化重构（C1–C6 全量落地，2026-12-28）
+
+- 日期与环境：2026-12-28，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录与真实 PTY。
+- 命令或人工步骤：`uvx --offline ruff==0.17.6 check src/ tests/`；`./tests/run.sh`；真实 PTY 用例 `P2.14`、`P2.15`、`P5.1`。
+- 预期依据：架构深化评审 6 项候选全部落地且不破坏既有外部契约与 `AGENTS.md` 红线——C1 抽离零 `prompt_toolkit` 依赖的无头 `InteractiveCoordinator`（`cli/app.py` 净减 833 行）并新增 17 项无 TTY 单元测试；C2 `plan_agent_assembly`/`AgentBlueprint` 统一 `runtime/agent.py` 与 `insight/collect.py` 修复 `plan`/角色漂移；C3 `sandbox._process.run_managed_subprocess` + `kill_process_tree` + `run_foreground_command` 统一前台 shell/PowerShell/Workflow 命令执行并补齐 Windows 树杀与 Workflow 协作取消；C4 深化 `config/settings.Key` 消除 7 张平行影子表并修复 `log.level` 外泄校验；C5 `cli/run.py` 抽离 `_RunContextScopes` 与 `_EventStreamReducer` 并消除三 adapter Emitter 的 `isinstance` 嗅探；C6 统一 `resolve_model_spec`、修复 `capabilities.py` 漏网 `ultra`、共享单份 `ActorFactory` 与 `runtime/_subactor_support.py`，并统一 `AppState._commit_runtime_change` 配置事务。
+- 结果：全仓库 `ruff check src/ tests/` 全通过；全量 `./tests/run.sh` 共运行 **1290 项（新增 43 项架构与行为单测），1287 项通过、2 项跳过**，唯一失败仍为未触及的既有本机环境用例 `test_cli_update.RealUvUpgradeTest.test_upgrades_exact_version_pinned_install`；真实 PTY 用例 `P2.14`、`P2.15`、`P5.1` 全部 PASS。
+- 证据位置：`src/aaa/cli/{session_coordinator,app,state,run,settings_view,commands/settings}.py`、`src/aaa/config/settings.py`、`src/aaa/model/{catalog,capabilities}.py`、`src/aaa/runtime/{agent,_subactor_support,roles,actors,delegation,delegation_background,workflow_runtime,workflow_tools}.py`、`src/aaa/insight/collect.py`、`src/aaa/sandbox/{_process,_posix}.py`、`src/aaa/tools/builtin/{_sandbox_exec,processes,powershell}.py`、`src/aaa/workflow/assembly.py`、`tests/{test_interactive_coordinator,test_assembly_blueprint,test_foreground_runner,test_cli_settings,test_cli_run_lifecycle,test_model_governance}.py`。
+- 未覆盖风险：Windows 实机下的 `taskkill /T /F` 与 `PowerShellTools` 进程树清理仅经 mock 单元测试验证。经 owner 确认已删除极浅转发文件 `src/aaa/model/glm.py`（合入 `provider.py`）与 `src/aaa/cli/commands/agents.py`（`dispatch.py` 直接调用 `agents_view.run`）。
+
 ### 第 5 项：Deep Research 技能、`web_fetch` 抓取与只读子代理联网放行（2026-12-28）
 
 - 日期与环境：2026-12-28，macOS arm64，项目 `.venv`（Python 3.13），`httpx.MockTransport` 与隔离临时目录。

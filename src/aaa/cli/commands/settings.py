@@ -34,20 +34,13 @@ def _apply_setting(state: AppState, path: str) -> str:
 
 def set_setting(state: AppState, path: str, raw: str) -> tuple:
     """校验并写入一项设置；返回 (成功, 提示)。"""
-    if path == "memory.source":
-        return False, "记忆引擎请通过 /memory（或 /memory engine <引擎>）修改。"
-    if path == "knowledge.source":
-        return False, "知识库引擎请通过 /knowledge（或 /knowledge engine <引擎>）修改。"
-    if path in ("boundary.default_mode", "boundary.default_approval"):
-        return False, "权限与审批请通过 /permissions 管理。"
+    key = BY_PATH.get(path)
+    if key is not None and (key.hidden or key.readonly_hint):
+        return False, key.readonly_hint or f"{path} 不支持通过 /config 直接修改。"
     if path == "ui.banner_animation":
         available = set(animations.discover(_animation_dirs(state)))
         if raw not in available:
             return False, f"未知动画：{raw}（可用：{'、'.join(sorted(available))}）"
-    if path == "log.level":
-        raw = raw.strip().upper()
-        if raw not in ("DEBUG", "INFO", "WARNING", "ERROR"):
-            return False, "log.level 只能是：DEBUG、INFO、WARNING、ERROR"
     if path == "skills.user_dirs":
         missing = [str(p) for p in parse_skill_dirs(raw) if not p.is_dir()]
         if missing:
@@ -80,13 +73,12 @@ def _animation_dirs(state: Optional[AppState] = None) -> tuple:
     return tuple(dirs)
 
 
-_ANIMATION_DESCRIPTIONS = {animations.DEFAULT: "默认", "sharingan": "写轮眼，启动！", "skyblock": "空岛"}
-
-
 def animation_choices(state: Optional[AppState] = None) -> Dict[str, str]:
     """可切换的启动动画 → 展示名；`/config start` 补全与选择器共用。"""
+    key = BY_PATH["ui.banner_animation"]
+    descs = dict(key.option_descriptions)
     return {
-        name: _ANIMATION_DESCRIPTIONS.get(name, "启动动画")
+        name: ("默认" if name == key.default else descs.get(name, "启动动画"))
         for name in sorted(animations.discover(_animation_dirs(state)))
     }
 

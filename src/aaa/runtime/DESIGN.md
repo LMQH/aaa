@@ -6,7 +6,7 @@
 
 ## 拥有者与不变量
 
-- `build_agent` 是主 Agent 的唯一装配入口。
+- `build_agent` 是主 Agent 的唯一装配入口；内部经 `plan_agent_assembly` 产出不可变 `AgentBlueprint`（统一承接窗口、`SmallModelProfile`、系统指令、技能束、工具归属与压缩参数，同时挂接供 `insight.collect` 经 `blueprint_of` 只读复用），并在一次装配内为委派与 Workflow 构造唯一共享 `ActorFactory`。委派与 Workflow 共用的摘要预算落盘（`budgeted_summary`）与所有者键函数收敛在 `runtime/_subactor_support.py`。
 - **工作模式（已实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。协作模式更名为工作模式，提示词块改为 `<work_mode name="…">`；目标契约并入 `goal` 工作模式状态，移除独立 `<active_goal>` 注入轴。宿主按用户权限、角色工具范围与模式阶段约束取交集，`plan` 与 `goal` 澄清强制只读且只收窄不修改权限配置。模型档位/模型切换安全暂停后重建执行体并保留契约与有效证据，角色身份不热切，恢复暂停目标时检查当前生效角色职责与契约是否兼容、不兼容保持暂停；压缩/恢复/重建后重新注入独立保存的任务状态，不依赖压缩摘要。`judge` 是通用判定模型类型，判定与主执行使用独立调用、上下文且无工具。现行注入规则在实施前保持。
 - 切换模型、权限模式、交互偏好、工作模式，或目标条件注入发生变化，均重建执行体，不原地改模型或 fallback 配置；工作模式只改提示词，不改权限轴、交互偏好轴与工具面，也不改会话 id。
 - 持久化固定为当前 Agent 的 `~/.aaa/agent/agents/<标识>/data/sessions.db`（`SqliteDb`）；`metadata={"cwd": …}` 写进会话记录，是 `-c` 的目录归属依据。

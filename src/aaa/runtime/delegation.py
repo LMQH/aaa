@@ -29,6 +29,8 @@ from ..model.governance import (
 from ..model.provider import MODEL_KIND_LLM
 from ..sandbox import Sandbox
 from ..workflow.definition import iter_command_steps as iter_workflow_command_steps
+from ._subactor_support import budgeted_summary as _budgeted_summary
+from ._subactor_support import owner_of as _owner
 from .actors import ActorFactory
 from .delegation_live_log import create_live_transcripts
 from .delegation_registry import DelegationRegistry, encode, validate
@@ -55,10 +57,6 @@ batch_owner: ContextVar[tuple[str, str] | None] = ContextVar("delegation_batch_o
 _logger = logging.getLogger(__name__)
 
 
-def _owner(context):
-    return (context.user_id or "", context.session_id)
-
-
 def _validate_batch_tasks(tasks: list) -> str | None:
     """批量质量门：返回拒绝理由，通过时返回 None。"""
     if len(tasks) < 2:
@@ -77,33 +75,6 @@ def _validate_batch_tasks(tasks: list) -> str | None:
     return None
 
 
-def _budgeted_summary(content: str, budget: int, spill: Path):
-    """单任务结果超出字符预算时按行对齐保留头 75% 尾 25%，全文落盘，给出回读路径。"""
-    if len(content) <= budget:
-        return {"content": content}
-    try:
-        spill.parent.mkdir(parents=True, exist_ok=True)
-        spill.write_text(content, encoding="utf-8")
-    except OSError:
-        spill = None
-    head_budget = int(budget * 0.75)
-    head, tail = content[:head_budget], content[-(budget - head_budget):]
-    cut = head.rfind("\n")
-    if cut > head_budget * 0.5:
-        head = head[:cut + 1]
-    line_break = tail.find("\n")
-    if 0 <= line_break < len(tail) * 0.5:
-        tail = tail[line_break + 1:]
-    if head and tail and not head.endswith("\n"):
-        head = head[:budget - len(tail) - 1] + "\n"
-    footer = f"\n[结果超出 {budget} 字符预算，已截断"
-    footer += f"；全文见 {spill}，可用 read_file 回读]" if spill is not None else "]"
-    result = {"content": head + tail + footer}
-    if spill is not None:
-        result["summary_spill"] = str(spill)
-    return result
-
-
 def make_delegation_tools(
     registry: DelegationRegistry, catalog, models, default_model, build_tools, settings,
     mode: str = "read-only", base=None, background_runner=None,
@@ -113,16 +84,18 @@ def make_delegation_tools(
     secret_default_ref: Optional[ModelRef] = None,
     skills=None,
     workflows=None,
+    actor_factory: Optional[ActorFactory] = None,
 ):
     effective_base = Path(base).resolve() if base is not None else Path.cwd().resolve()
     effective_parent = parent_policy or sandbox_policy(mode, effective_base)
-    actor_factory = ActorFactory(
-        catalog, models, default_model, build_tools, settings,
-        mode=mode, base=effective_base, parent_policy=effective_parent,
-        sandbox=sandbox, sandbox_available=sandbox_available,
-        governance=governance, secret_default_ref=secret_default_ref,
-        skills=skills, approval=APPROVAL_NEVER,
-    )
+    if actor_factory is None:
+        actor_factory = ActorFactory(
+            catalog, models, default_model, build_tools, settings,
+            mode=mode, base=effective_base, parent_policy=effective_parent,
+            sandbox=sandbox, sandbox_available=sandbox_available,
+            governance=governance, secret_default_ref=secret_default_ref,
+            skills=skills, approval=APPROVAL_NEVER,
+        )
     binder = actor_factory.binder
     names = actor_factory.names
 

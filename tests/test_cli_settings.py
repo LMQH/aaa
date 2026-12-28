@@ -8,8 +8,9 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from aaa.cli import settings_view as sv
+from aaa.cli.commands import settings as settings_cmd
 from aaa.cli.ui import display_width
-from aaa.config.settings import KEYS, Settings
+from aaa.config.settings import BY_PATH, KEYS, Settings
 
 
 def _state(settings):
@@ -95,6 +96,67 @@ class CoverageAndRowsTest(unittest.TestCase):
         self.assertEqual(sv.choices_for(kb_source), [])
         log_level = next(k for k in KEYS if k.path == "log.level")
         self.assertEqual(sv.choices_for(log_level), ["DEBUG", "INFO", "WARNING", "ERROR"])
+
+    def test_log_level_validation_and_normalization_live_in_settings(self):
+        with self.assertRaises(ValueError):
+            self.settings.set("log.level", "BOGUS")
+        self.settings.set("log.level", "debug")
+        self.assertEqual(self.settings.get("log.level"), "DEBUG")
+        self.settings.set("log.level", " warning ")
+        self.assertEqual(self.settings.get("log.level"), "WARNING")
+
+        loaded = Settings({"log.level": "error"})
+        self.assertEqual(loaded.get("log.level"), "ERROR")
+        self.assertEqual(loaded.warnings, [])
+
+        invalid = Settings({"log.level": "BOGUS"})
+        self.assertEqual(invalid.get("log.level"), "INFO")
+        self.assertTrue(any("log.level" in w for w in invalid.warnings))
+
+    def test_key_schema_drives_readonly_hidden_and_option_descriptions(self):
+        # hidden 与 readonly_hint 由 Key 规范驱动，keys_of 与 set_setting 共用同一真源。
+        self.assertEqual(sv.EXCLUDED_KEYS, frozenset(k.path for k in KEYS if k.hidden))
+        self.assertEqual(self.settings.keys_of("boundary"), [])
+        self.assertNotIn("memory.source", {k.path for k in self.settings.keys_of("memory")})
+        self.assertNotIn("knowledge.source", {k.path for k in self.settings.keys_of("knowledge")})
+
+        state = _state(self.settings)
+        for path, expected_cmd in (
+            ("memory.source", "/memory"),
+            ("knowledge.source", "/knowledge"),
+            ("boundary.default_mode", "/permissions"),
+            ("boundary.default_approval", "/permissions"),
+        ):
+            ok, msg = settings_cmd.set_setting(state, path, "anything")
+            self.assertFalse(ok)
+            self.assertEqual(msg, BY_PATH[path].readonly_hint)
+            self.assertIn(expected_cmd, msg)
+
+        # 主题与动画选项说明均来自 Key.option_descriptions。
+        theme_key = BY_PATH["ui.theme"]
+        self.assertEqual(
+            sv.option_description("ui.theme", "default", default_value=theme_key.default),
+            "默认深色配色（默认）",
+        )
+        self.assertEqual(
+            sv.option_description("ui.theme", "neon", default_value=theme_key.default),
+            "霓虹深色配色（品红 / 青色点缀）",
+        )
+
+        anim_key = BY_PATH["ui.banner_animation"]
+        anim_choices = settings_cmd.animation_choices(state)
+        self.assertEqual(anim_choices["default"], "默认")
+        self.assertEqual(
+            sv.option_description("ui.banner_animation", "default", default_value=anim_key.default),
+            "默认",
+        )
+        for name, desc in anim_key.option_descriptions:
+            self.assertEqual(
+                sv.option_description("ui.banner_animation", name, default_value=anim_key.default),
+                desc,
+            )
+            if name in anim_choices:
+                self.assertEqual(anim_choices[name], desc)
 
 
 class RenderTest(unittest.TestCase):

@@ -14,7 +14,7 @@ from typing import Dict, Iterable, List, Optional, Tuple, Union
 from agno.models.base import Model
 
 from . import capabilities
-from .governance import THINKING_DEFAULT, TableEntry
+from .governance import THINKING_DEFAULT, THINKING_LEVELS, TableEntry
 from .provider import (
     DEFAULT_API,
     MODEL_KIND_LLM,
@@ -324,6 +324,34 @@ def resolve_of(
         return catalog.resolve(text, pool, kind=kind)
     except TypeError:
         return catalog.resolve(text, pool)
+
+
+def resolve_model_spec(
+    catalog,
+    text: str,
+    pool: Optional[Iterable[ModelRef]] = None,
+    *,
+    kind: Optional[str] = None,
+    thinking_levels: Iterable[str] = THINKING_LEVELS,
+) -> Tuple[Resolution, str]:
+    """冒号安全解析 `ref` 或 `ref:thinking`：先整体匹配，未命中且后缀为合法思考档时再切分。"""
+    cleaned = (text or "").strip()
+    resolved = resolve_of(catalog, cleaned, pool, kind=kind)
+    if isinstance(resolved, (Resolved, Ambiguous)):
+        return resolved, THINKING_DEFAULT
+    if ":" in cleaned:
+        head, raw_suffix = cleaned.rsplit(":", 1)
+        suffix = raw_suffix.strip().lower()
+        allowed = (
+            thinking_levels
+            if thinking_levels is THINKING_LEVELS
+            else tuple(str(level).strip().lower() for level in thinking_levels)
+        )
+        if suffix in allowed:
+            candidate = resolve_of(catalog, head, pool, kind=kind)
+            if isinstance(candidate, (Resolved, Ambiguous)):
+                return candidate, suffix
+    return resolved, THINKING_DEFAULT
 
 
 def scope_of(catalog, patterns: Iterable[str], *, kind: Optional[str] = None) -> Tuple[ModelRef, ...]:

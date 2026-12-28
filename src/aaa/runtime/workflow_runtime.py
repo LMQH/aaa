@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from pathlib import Path
 from typing import Optional
@@ -25,6 +24,8 @@ from ..workflow.definition import (
     validate_inputs,
 )
 from ..workflow.registry import WorkflowRegistry
+from ._subactor_support import budgeted_summary as _budgeted_summary
+from ._subactor_support import user_key as _user_key
 from .actors import ActorFactory
 from .delegation_registry import identifier as delegation_identifier
 from .delegation_registry import validate as validate_delegation_bundle
@@ -33,37 +34,6 @@ from .roles import role_skill_text
 logger = logging.getLogger(__name__)
 
 LOGS_ROOT = LOG_DIR
-
-
-def _user_key(owner: tuple[str, str]) -> str:
-    return json.dumps(owner, ensure_ascii=False, separators=(",", ":"))
-
-
-def _budgeted_summary(content: str, budget: int, spill: Path):
-    """结果超出字符预算时按行对齐保留头 75% 尾 25%，全文落盘，给出回读路径。"""
-    if len(content) <= budget:
-        return {"content": content}
-    try:
-        spill.parent.mkdir(parents=True, exist_ok=True)
-        spill.write_text(content, encoding="utf-8")
-    except OSError:
-        spill = None
-    head_budget = int(budget * 0.75)
-    head, tail = content[:head_budget], content[-(budget - head_budget):]
-    cut = head.rfind("\n")
-    if cut > head_budget * 0.5:
-        head = head[:cut + 1]
-    line_break = tail.find("\n")
-    if 0 <= line_break < len(tail) * 0.5:
-        tail = tail[line_break + 1:]
-    if head and tail and not head.endswith("\n"):
-        head = head[:budget - len(tail) - 1] + "\n"
-    footer = f"\n[结果超出 {budget} 字符预算，已截断"
-    footer += f"；全文见 {spill}，可用 read_file 回读]" if spill is not None else "]"
-    result = {"content": head + tail + footer}
-    if spill is not None:
-        result["summary_spill"] = str(spill)
-    return result
 
 
 class _RunFactory:
@@ -121,6 +91,7 @@ class WorkflowRuntime:
         skills=None,
         approval: str = APPROVAL_NEVER,
         ask_approval=None,
+        actor_factory: Optional[ActorFactory] = None,
     ):
         self.registry = registry
         self.delegation = delegation
@@ -137,7 +108,7 @@ class WorkflowRuntime:
         self.approval = approval
         self.ask_approval = ask_approval
         self.skills = skills
-        self.actor_factory = ActorFactory(
+        self.actor_factory = actor_factory if actor_factory is not None else ActorFactory(
             catalog, models, default_model, build_tools, settings,
             mode=mode, base=self.base, parent_policy=self.parent_policy,
             sandbox=self.sandbox, sandbox_available=sandbox_available,
@@ -566,11 +537,12 @@ def make_workflow_runtime(
     skills=None,
     approval: str = APPROVAL_NEVER,
     ask_approval=None,
+    actor_factory: Optional[ActorFactory] = None,
 ) -> WorkflowRuntime:
     return WorkflowRuntime(
         registry, delegation, catalog, models, default_model, build_tools, settings,
         mode=mode, base=base, parent_policy=parent_policy, sandbox=sandbox,
         sandbox_available=sandbox_available, background_runner=background_runner,
         governance=governance, secret_default_ref=secret_default_ref, skills=skills,
-        approval=approval, ask_approval=ask_approval,
+        approval=approval, ask_approval=ask_approval, actor_factory=actor_factory,
     )

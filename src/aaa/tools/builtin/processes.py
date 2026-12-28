@@ -6,7 +6,6 @@
 """
 
 import atexit
-import locale
 import os
 import shlex
 import subprocess
@@ -22,16 +21,18 @@ from agno.tools.shell import ShellTools
 
 from ...boundary.policy import SandboxPolicy
 from ...sandbox import Sandbox, SandboxUnavailableError
-from ...sandbox._process import communicate_with_cancel
+from ...sandbox._process import default_output_encoding, kill_process_tree
 from ._sandbox_exec import (
-    CANCELLED_ERROR,
     cancel_check_for,
     resolve_command_execution,
-    run_via_sandbox,
+    run_foreground_command,
 )
 
-# 与前台保持一致：前台用 Popen(text=True) 按区域编码解码，后台也按同一编码解。
-_ENCODING = locale.getencoding() if hasattr(locale, "getencoding") else locale.getpreferredencoding(False)
+# 与前台保持一致：后台任务也按同一区域编码解码输出。
+_ENCODING = default_output_encoding()
+_BACKGROUND_TIMEOUT_HINT = (
+    "For long-running commands, call again with background=true and poll job_output."
+)
 
 _IS_WINDOWS = os.name == "nt"
 if _IS_WINDOWS:
@@ -148,30 +149,6 @@ if _IS_WINDOWS:
                 self._api.CloseHandle(self.handle)
                 self.handle = None
 
-    def _kill_tree(pid: int) -> None:
-        """没有 Job Object 时的兜底：taskkill 连带子进程一起杀。"""
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                timeout=10,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-def _kill_foreground_process(process: subprocess.Popen) -> None:
-    """终止前台命令的整棵进程树（取消与超时共用）。"""
-    if _IS_WINDOWS:
-        if process.poll() is None:
-            _kill_tree(process.pid)
-        return
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-
-
 # 前台命令超时：超过即杀整个进程组。长任务用 background=True。
 TIMEOUT_SECONDS = 120
 # 单次返回给模型的输出上限。要高于 Agno 卸载阈值（16k 字符），
@@ -284,66 +261,26 @@ class ProcessTools(ShellTools):
             justification: Short reason shown to the user when escalate=true.
         """
         lines = int(tail) if tail else self.default_tail
-        bypass, err = self._resolve_execution_mode(args, escalate)
-        if err:
-            return err
         if background:
+            bypass, err = self._resolve_execution_mode(args, escalate)
+            if err:
+                return err
             return self._start_job(args, bypass_sandbox=bypass)
-        cancel_check = cancel_check_for(run_context)
-        cwd_path = Path(self.base_dir) if self.base_dir else Path.cwd()
-        if not bypass and self.sandbox is not None and self.policy is not None:
-            return run_via_sandbox(
-                self.sandbox,
-                args,
-                cwd=cwd_path,
-                policy=self.policy,
-                timeout_seconds=self.timeout_seconds,
-                max_output_bytes=self.max_output_bytes,
-                tail_lines=lines,
-                encoding=_ENCODING,
-                background_hint=True,
-                cancel_check=cancel_check,
-            )
-
-        cwd = str(self.base_dir) if self.base_dir else None
-        # POSIX 建新会话、按进程组回收；Windows 建独立进程组并隐藏窗口，超时走整树终止。
-        platform_args = (
-            {"creationflags": _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW}
-            if _IS_WINDOWS
-            else {"start_new_session": True}
+        return run_foreground_command(
+            "run_shell_command",
+            {"args": args},
+            args,
+            cwd=self.base_dir,
+            policy=self.policy,
+            sandbox=self.sandbox,
+            timeout_seconds=self.timeout_seconds,
+            max_output_bytes=self.max_output_bytes,
+            tail=lines,
+            escalate=escalate,
+            cancel_check=cancel_check_for(run_context),
+            timeout_hint=_BACKGROUND_TIMEOUT_HINT,
+            encoding=_ENCODING,
         )
-        try:
-            process = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                cwd=cwd,
-                **platform_args,
-            )
-            stdout, stderr, state = communicate_with_cancel(
-                process,
-                timeout=self.timeout_seconds,
-                cancel_check=cancel_check,
-                kill=_kill_foreground_process,
-            )
-            if state == "cancelled":
-                return CANCELLED_ERROR
-            if state == "timeout":
-                return (
-                    f"Error: timeout after {self.timeout_seconds}s. "
-                    "For long-running commands, call again with background=true and poll job_output."
-                )
-        except Exception as exc:
-            return f"Error: {exc}"
-
-        if process.returncode == 0:
-            output = stdout
-        else:
-            output = (stderr or stdout).strip() or f"Error: exit code {process.returncode}"
-        if len(output) > self.max_output_bytes:
-            output = output[: self.max_output_bytes] + "\n[output truncated]"
-        return "\n".join(output.split("\n")[-lines:])
 
     # ------------------------------------------------------------ 后台
 
@@ -436,7 +373,7 @@ class ProcessTools(ShellTools):
             if job.tree is not None:
                 job.tree.kill()
             else:
-                _kill_tree(job.process.pid)
+                kill_process_tree(job.process)
             return
         os.killpg(job.process.pid, signal.SIGKILL)
 

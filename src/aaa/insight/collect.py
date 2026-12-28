@@ -12,6 +12,7 @@ from ..config.paths import APPEND_SYSTEM_PROMPT_FILE, SYSTEM_PROMPT_FILE
 from ..context.params import compact_threshold, resolve_small_model_profile
 from ..memory.host import MemoryHost
 from ..runtime.agent import (
+    blueprint_of,
     extension_prompt_blocks,
     skills_for_mode,
     system_instructions,
@@ -19,6 +20,7 @@ from ..runtime.agent import (
     tools_for_policy,
 )
 from ..runtime.prompt import project_instructions
+from ..runtime.roles import role_prompt_block
 from .tokens import (
     CountResult,
     count_text,
@@ -159,6 +161,23 @@ def _has_file_text(path: Path) -> bool:
         return False
 
 
+def _effective_mode_of(state: Any) -> str:
+    """优先取运行时实际生效的沙箱模式（如 plan 强制只读），替身无该方法时退回 state.mode。"""
+    resolver = getattr(state, "effective_sandbox_mode", None)
+    if callable(resolver):
+        try:
+            mode = str(resolver() or "").strip()
+            if mode:
+                return mode
+        except Exception:
+            pass
+    return str(getattr(state, "mode", "") or "")
+
+
+def _role_of(state: Any) -> Any:
+    return getattr(state, "role_obj", None)
+
+
 def _sandbox_available(state: Any) -> bool:
     sandbox = getattr(state, "sandbox", None)
     if sandbox is None:
@@ -281,6 +300,8 @@ def _base_prompt_source(
     collab_mode: str,
     collab_prompt: str,
     active_goal: str,
+    role_id: str = "",
+    role_prompt: str = "",
     memory: Any,
     knowledge: Any,
     blocks_text: str,
@@ -290,6 +311,8 @@ def _base_prompt_source(
         parts.append("APPEND_SYSTEM.md")
     if project_instructions(project_max_chars):
         parts.append("项目 AGENTS.md")
+    if role_prompt:
+        parts.append(f"角色 ({role_id})" if role_id else "角色提示")
     if collab_mode != "default" and collab_prompt:
         parts.append(f"工作模式 ({collab_mode})")
     if active_goal:
@@ -310,63 +333,98 @@ def collect(state: Any) -> Insight:
     tools = list(getattr(agent, "tools", None) or ())
     memory = getattr(state, "memory", None)
     knowledge = getattr(state, "knowledge", None)
-    window = _window_of(state)
-    profile = resolve_small_model_profile(window or 0, state.settings)
-    project_max_chars = profile.project_max_chars
-    approval = getattr(state, "approval", APPROVAL_ON_REQUEST) or APPROVAL_ON_REQUEST
-    sandbox_ok = _sandbox_available(state)
-    collab_mode = getattr(state, "work_mode", "default") or "default"
-    collab_prompt = _work_mode_prompt(state, collab_mode)
-    active_goal = _active_goal(state)
+    blueprint = blueprint_of(agent)
 
-    instructions = system_instructions(
-        state.mode, tools, memory, knowledge,
-        project_max_chars=project_max_chars,
-        approval=approval,
-        sandbox_available=sandbox_ok,
-        work_mode=collab_mode,
-        work_mode_prompt=collab_prompt,
-        active_goal=active_goal,
-        compact=profile.active,
-    )
-    base_note = ""
-    if callable(instructions):
-        # 外置记忆把 instructions 传成每轮渲染闭包（召回块按轮注入 Agno）；
-        # 静态估算用空上下文取正文，召回块每轮变化无法静态计数，构成列注明。
-        instructions = instructions(None)
-        base_note = "召回块未计入"
-    blocks_text = (
-        ""
-        if profile.active
-        else extension_prompt_blocks(
-            getattr(state, "extension_registry", None), state.mode,
-            cap=project_max_chars,
-            work_mode=collab_mode,
+    if blueprint is not None:
+        window = blueprint.window if blueprint.window > 0 else _window_of(state)
+        compact_at = (
+            blueprint.compact_at
+            if blueprint.compact_at > 0
+            else _compact_at_of(window, getattr(state, "settings", None))
         )
-    )
-    if blocks_text:
-        instructions = f"{instructions}\n\n{blocks_text}"
+        profile = blueprint.profile
+        project_max_chars = profile.project_max_chars
+        collab_mode = blueprint.work_mode
+        collab_prompt = blueprint.work_mode_prompt
+        active_goal = blueprint.active_goal
+        role_id = blueprint.role_id
+        role_prompt = blueprint.role_prompt
+        blocks_text = blueprint.extension_blocks
+        instructions = blueprint.instructions
+        base_note = ""
+        if callable(instructions):
+            # 外置记忆把 instructions 传成每轮渲染闭包（召回块按轮注入 Agno）；
+            # 静态估算用空上下文取正文，召回块每轮变化无法静态计数，构成列注明。
+            instructions = instructions(None)
+            base_note = "召回块未计入"
+        skills_bundle = blueprint.skills_bundle
+        memory_tools = set(blueprint.memory_tool_names)
+        builtin_names = set(blueprint.builtin_tool_names)
+    else:
+        window = _window_of(state)
+        compact_at = _compact_at_of(window, getattr(state, "settings", None))
+        profile = resolve_small_model_profile(window or 0, state.settings)
+        project_max_chars = profile.project_max_chars
+        effective_mode = _effective_mode_of(state)
+        approval = getattr(state, "approval", APPROVAL_ON_REQUEST) or APPROVAL_ON_REQUEST
+        sandbox_ok = _sandbox_available(state)
+        collab_mode = getattr(state, "work_mode", "default") or "default"
+        collab_prompt = _work_mode_prompt(state, collab_mode)
+        active_goal = _active_goal(state)
+        role = _role_of(state)
+        role_id = str(getattr(role, "id", "") or "")
+        role_prompt = role_prompt_block(role, getattr(state, "plugin_skills", None))
 
-    skills_bundle = None if profile.active else skills_for_mode(getattr(state, "plugin_skills", None), state.mode)
+        instructions = system_instructions(
+            effective_mode, tools, memory, knowledge,
+            project_max_chars=project_max_chars,
+            approval=approval,
+            sandbox_available=sandbox_ok,
+            work_mode=collab_mode,
+            work_mode_prompt=collab_prompt,
+            active_goal=active_goal,
+            role_prompt=role_prompt,
+            compact=profile.active,
+        )
+        base_note = ""
+        if callable(instructions):
+            instructions = instructions(None)
+            base_note = "召回块未计入"
+        blocks_text = (
+            ""
+            if profile.active
+            else extension_prompt_blocks(
+                getattr(state, "extension_registry", None), effective_mode,
+                cap=project_max_chars,
+                work_mode=collab_mode,
+            )
+        )
+        if blocks_text:
+            instructions = f"{instructions}\n\n{blocks_text}"
+
+        skills_bundle = (
+            None if profile.active
+            else skills_for_mode(getattr(state, "plugin_skills", None), effective_mode)
+        )
+        memory_tools = _memory_tool_names(memory)
+        try:
+            builtin_names = set(tool_names(tools_for_policy(sandbox_policy(effective_mode), state.settings)))
+        except Exception:
+            builtin_names = set()
+            warnings.append("内置工具清单读取失败，工具未按内置/自定义分栏")
+        builtin_names |= _PLUGIN_CREATE_TOOLS | memory_tools
+        if getattr(state, "delegation", None) is not None:
+            builtin_names |= _DELEGATION_TOOLS
+        if getattr(state, "workflows", None) is not None:
+            builtin_names |= _WORKFLOW_TOOLS
+        if memory == "builtin":
+            builtin_names.add("update_user_memory")
+        if knowledge is not None:
+            builtin_names.add("search_knowledge_base")
+
     snippet_fn = getattr(skills_bundle, "get_system_prompt_snippet", None)
     skill_text = snippet_fn() if callable(snippet_fn) else ""
     skill_n = 0 if profile.active else _skill_count(state, skills_bundle)
-
-    memory_tools = _memory_tool_names(memory)
-    try:
-        builtin_names = set(tool_names(tools_for_policy(sandbox_policy(state.mode), state.settings)))
-    except Exception:
-        builtin_names = set()
-        warnings.append("内置工具清单读取失败，工具未按内置/自定义分栏")
-    builtin_names |= _PLUGIN_CREATE_TOOLS | memory_tools
-    if getattr(state, "delegation", None) is not None:
-        builtin_names |= _DELEGATION_TOOLS
-    if getattr(state, "workflows", None) is not None:
-        builtin_names |= _WORKFLOW_TOOLS
-    if memory == "builtin":
-        builtin_names.add("update_user_memory")
-    if knowledge is not None:
-        builtin_names.add("search_knowledge_base")
 
     payloads = tool_schema_payloads(tools)
     skills_tools_fn = getattr(skills_bundle, "get_tools", None)
@@ -431,6 +489,8 @@ def collect(state: Any) -> Insight:
         collab_mode=collab_mode,
         collab_prompt=collab_prompt,
         active_goal=active_goal,
+        role_id=role_id,
+        role_prompt=role_prompt,
         memory=memory,
         knowledge=knowledge,
         blocks_text=blocks_text,
@@ -496,7 +556,7 @@ def collect(state: Any) -> Insight:
         provider=str(getattr(state, "provider", "") or ""),
         model_id=str(getattr(state, "model_id", "") or ""),
         window=window,
-        compact_at=_compact_at_of(window, getattr(state, "settings", None)),
+        compact_at=compact_at,
         runs_count=len(runs),
         usage=usage,
         segments=segments,

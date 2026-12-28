@@ -1,7 +1,6 @@
 """Observe Agno background runs and route their terminal records to the CLI."""
 
 import asyncio
-import json
 import logging
 from contextvars import Context
 from pathlib import Path
@@ -13,13 +12,10 @@ from agno.run.base import RunStatus
 from agno.run.concurrency import set_background_max_concurrency
 
 from ..config.paths import DELEGATION_RUNS_FILE, WORKFLOW_RUNS_FILE
+from ._subactor_support import user_key as _user_key
 
 logger = logging.getLogger(__name__)
 _TERMINAL = {RunStatus.completed, RunStatus.error, RunStatus.cancelled}
-
-
-def _user_key(owner: tuple[str, str]) -> str:
-    return json.dumps(owner, ensure_ascii=False, separators=(",", ":"))
 
 
 def _public(metadata):

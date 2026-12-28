@@ -1247,6 +1247,118 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             self.assertIn("已写入", str(caught_partial.exception))
             self.assertIn("回滚", str(caught_partial.exception))
 
+    def test_apply_settings_rebuild_deep_fallback_and_non_rebuild_skips_rebuild(self) -> None:
+        """apply_settings(rebuild=False) 不无故重建；rebuild=True 在 deep 失效时与治理变更一致安全退回 default。"""
+        from aaa.cli import state as state_mod
+
+        with TemporaryDirectory() as tmp:
+            gov = (
+                default_governance()
+                .with_table(CHAT_TABLE_DEFAULT, [TableEntry("alpha", "chat-a")])
+                .with_table(CHAT_TABLE_DEEP, [TableEntry("beta", "chat-b", "high")])
+                .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
+            )
+            state, _, _ = self._make_state(Path(tmp), gov=gov)
+            before_catalog = state.catalog
+            before_runnable = state.runnable
+            state.context_tokens = 4321
+
+            # 1) 纯非重建设置（如 ui.theme）走 rebuild=False：只写盘，不重建 Catalog/runnable，不动运行态
+            state.settings.set("ui.theme", "neon")
+            with (
+                patch.object(state, "_build_runnable_for", side_effect=AssertionError("should not rebuild")),
+                patch.object(state_mod, "from_config", side_effect=AssertionError("should not rebuild catalog")),
+            ):
+                state.apply_settings(rebuild=False)
+            self.assertEqual(config_settings.load_settings().get("ui.theme"), "neon")
+            self.assertIs(state.runnable, before_runnable)
+            self.assertIs(state.catalog, before_catalog)
+            self.assertEqual(state.context_tokens, 4321)
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
+
+            # 2) rebuild=True 且在用 deep 已失效（对应渠道/模型不可用）：统一安全退回 default 并重建落盘
+            state.config = {
+                "version": 2,
+                "default": {"provider": "alpha", "model": "chat-a"},
+                "enabled_models": [],
+                "providers": {"alpha": state.config["providers"]["alpha"]},
+            }
+            state.settings.set("model.default_context_window", 64_000)
+            state.apply_settings(rebuild=True)
+
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+            reloaded = config_settings.load_settings()
+            self.assertEqual(reloaded.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEFAULT))
+            self.assertEqual(reloaded.get("model.default_context_window"), 64_000)
+            self.assertEqual(state.provider, "alpha")
+            self.assertEqual(state.model_id, "chat-a")
+            self.assertIsNot(state.catalog, before_catalog)
+            self.assertIsNot(state.runnable, before_runnable)
+            self.assertIsNone(state.context_tokens)
+
+    def test_apply_settings_write_and_build_failure_leaves_disk_and_memory_untouched(self) -> None:
+        """apply_settings 在试构失败或写盘失败时零内存污染、不落盘，且不提前提交 deep 回退。"""
+        from aaa.cli import state as state_mod
+
+        with TemporaryDirectory() as tmp:
+            gov = (
+                default_governance()
+                .with_table(CHAT_TABLE_DEFAULT, [TableEntry("alpha", "chat-a")])
+                .with_table(CHAT_TABLE_DEEP, [TableEntry("beta", "chat-b", "high")])
+                .with_role(ROLE_CHAT, RoleBinding.for_table(CHAT_TABLE_DEEP))
+            )
+            state, cfg_file, _ = self._make_state(Path(tmp), gov=gov)
+            before_cfg = cfg_file.read_text(encoding="utf-8")
+            before_catalog = state.catalog
+            before_runnable = state.runnable
+            before_target = state.active_main_target
+            state.context_tokens = 999
+
+            # 模拟 deep 失效场景，验证失败路径不会提前把内存中的 ROLE_CHAT 改成 default
+            state.config = {
+                "version": 2,
+                "default": {"provider": "alpha", "model": "chat-a"},
+                "enabled_models": [],
+                "providers": {"alpha": state.config["providers"]["alpha"]},
+            }
+            state.settings.set("model.timeout", 180)
+
+            # 1) 试构失败：绝不写盘，内存 catalog/runnable/target/governance/context_tokens 均不改变
+            with patch.object(state, "_build_runnable_for", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    state.apply_settings(rebuild=True)
+            self.assertEqual(cfg_file.read_text(encoding="utf-8"), before_cfg)
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertIs(state.catalog, before_catalog)
+            self.assertIs(state.runnable, before_runnable)
+            self.assertIs(state.active_main_target, before_target)
+            self.assertEqual(state.provider, "beta")
+            self.assertEqual(state.model_id, "chat-b")
+            self.assertEqual(state.context_tokens, 999)
+
+            # 2) rebuild=True 写盘失败：磁盘与内存运行态及 governance 均零污染
+            with patch.object(state_mod, "save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    state.apply_settings(rebuild=True)
+            self.assertEqual(cfg_file.read_text(encoding="utf-8"), before_cfg)
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertIs(state.catalog, before_catalog)
+            self.assertIs(state.runnable, before_runnable)
+            self.assertIs(state.active_main_target, before_target)
+            self.assertEqual(state.provider, "beta")
+            self.assertEqual(state.model_id, "chat-b")
+            self.assertEqual(state.context_tokens, 999)
+
+            # 3) rebuild=False 写盘失败：磁盘与运行态同样零污染
+            with patch.object(state_mod, "save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    state.apply_settings(rebuild=False)
+            self.assertEqual(cfg_file.read_text(encoding="utf-8"), before_cfg)
+            self.assertEqual(state.settings.governance().role(ROLE_CHAT), RoleBinding.for_table(CHAT_TABLE_DEEP))
+            self.assertIs(state.catalog, before_catalog)
+            self.assertIs(state.runnable, before_runnable)
+            self.assertEqual(state.context_tokens, 999)
+
     def test_cli_main_mode_json_empty_deep_emits_error_event_and_exits_2(self) -> None:
         """从 CLI main() 入口执行 --mode json --model deep 空表时，stdout 产出结构化 error 事件且退出码为 2。"""
         import io

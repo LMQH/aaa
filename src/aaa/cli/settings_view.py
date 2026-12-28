@@ -9,7 +9,18 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+from types import MappingProxyType
+from typing import (
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from prompt_toolkit.application import get_app
 from prompt_toolkit.formatted_text import FormattedText
@@ -32,9 +43,7 @@ from .ui import (
 )
 
 # 6 个语义页签，覆盖全部 `/config` 管辖的配置项（由单测强制校验零遗漏）；
-# 权限与审批项由 `/permissions` 独占管理，不在 `/config` 重复展示。
-EXCLUDED_KEYS: Set[str] = {"boundary.default_mode", "boundary.default_approval"}
-
+# 键的常用/高级、短名、只读提示、隐藏与选项说明均以 `config/settings.py` 的 `Key` 为唯一真源。
 TABS: Tuple[Tuple[str, str, str], ...] = (
     ("ui", "外观", "◈"),
     ("model", "模型与上下文", "◆"),
@@ -54,231 +63,18 @@ GROUP_KEYS: Dict[str, Tuple[str, ...]] = {
     "extensions": ("project", "skills", "extensions", "log"),
 }
 
-# 每页默认展示的「常用设置」有序白名单；其余键自动归入同页「高级调优」折叠段。
-COMMON_KEYS: Dict[str, Tuple[str, ...]] = {
-    "ui": (
-        "ui.theme",
-        "ui.thinking_detail",
-        "ui.tool_detail",
-        "ui.activity_detail",
-        "ui.motion",
-        "ui.images",
-        "ui.external_renderers",
-        "ui.paste_mode",
-        "ui.paste_default",
-        "ui.banner_enabled",
-        "ui.banner_animate",
-        "ui.banner_animation",
-        "ui.logo",
-        "ui.token_counters",
-    ),
-    "model": (
-        "model.small_model_mode",
-        "context.auto_compact",
-        "context.history_runs",
-        "context.threshold_ratio",
-        "context.compaction_budget",
-        "images.max_per_request",
-        "model.timeout",
-        "model.retries",
-    ),
-    "memory": (
-        "memory.source",
-        "memory.user_id",
-        "memory.delete_memories",
-        "memory.clear_memories",
-        "knowledge.source",
-        "knowledge.vector_db",
-    ),
-    "tools": (
-        "tools.web_search",
-        "tools.web_fetch",
-        "tools.shell_timeout",
-        "tools.file_max_lines",
-        "delegation.background_max_parallel",
-        "delegation.timeout",
-    ),
-    "boundary": (
-        "cli.confirm_detail",
-        "sessions.list_limit",
-        "goal.token_budget",
-        "goal.max_turns",
-    ),
-    "extensions": (
-        "project.enabled",
-        "project.instructions_max_chars",
-        "skills.user_enabled",
-        "skills.user_dirs",
-        "log.level",
-    ),
-}
-
-# 由专用命令管理的只读展示项（点击给引导提示，不在 /config 内直接编辑报错）。
-READONLY_HINTS: Dict[str, str] = {
-    "memory.source": "请通过 /memory 命令切换记忆引擎",
-    "knowledge.source": "请通过 /knowledge 命令切换知识库引擎",
-}
-
-# 枚举子菜单选项说明（键名 -> {选项值: 中文说明}）。
-OPTION_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
-    "ui.theme": {
-        "default": "默认深色配色",
-        "contrast": "高对比配色（适配投影或低对比终端）",
-        "neon": "霓虹深色配色（品红 / 青色点缀）",
-        "light": "浅色终端专用配色",
-        "ansi": "终端原生 16 色，无背景色块",
-    },
-    "ui.thinking_detail": {
-        "off": "隐藏思考过程，仅在状态行显示思考中",
-        "summary": "思考中状态行显示字数，结束后落一行摘要（Ctrl-O 看全文）",
-        "full": "在对话主流流式输出完整思考过程（弱化斜体）",
-    },
-    "ui.tool_detail": {
-        "minimal": "仅保留合并后的单行执行结果",
-        "compact": "树状两行展示调用意图与结果摘要",
-        "verbose": "展开结构化参数、着色 diff 与返回正文前 N 行预览",
-    },
-    "ui.activity_detail": {
-        "off": "仅保留模型降级切换告警，其余活动静默",
-        "compact": "显示自动压缩、内置记忆更新与文末引用来源",
-        "verbose": "额外显示钩子起止耗时与每步模型请求指标",
-    },
-    "ui.motion": {
-        "full": "低帧率动态旋转与按秒计时",
-        "reduced": "静态图标与按秒计时",
-        "none": "纯静态提示，无定时器刷新",
-    },
-    "ui.banner_animation": {
-        "sharingan": "写轮眼，启动！",
-        "skyblock": "空岛",
-    },
-    "ui.paste_mode": {
-        "ask": "长文本粘贴时弹菜单选择处理方式",
-        "silent": "长文本粘贴时不询问，直接使用默认动作",
-    },
-    "ui.paste_default": {
-        "fold": "输入框只留标签，发送时在原位置展开全文",
-        "raw": "把原文直接插入输入框，可以继续编辑",
-        "file": "保存为本地临时文件，消息里只给路径，模型按需读取",
-    },
-    "tools.web_search": {
-        "off": "关闭公开网页搜索工具",
-    },
-    "knowledge.vector_db": {
-        "lancedb": "内置本地 LanceDB 向量存储",
-    },
-    "log.level": {
-        "DEBUG": "详细调试日志",
-        "INFO": "常规运行日志",
-        "WARNING": "仅告警与错误",
-        "ERROR": "仅错误日志",
-    },
-}
-
-# 额外提供子菜单候选的键（例如在 settings.py 为自由 str 但有明确可选集）。
-EXTRA_CHOICES: Dict[str, Tuple[str, ...]] = {
-    "log.level": ("DEBUG", "INFO", "WARNING", "ERROR"),
-}
-
-# 短中文名覆盖（未列出的键自动取 key.label 括号前摘要）。
-SHORT_LABELS: Dict[str, str] = {
-    "ui.theme": "配色主题",
-    "ui.thinking_detail": "思考过程显露",
-    "ui.tool_detail": "工具过程显露",
-    "ui.activity_detail": "系统活动显露",
-    "ui.tool_preview_lines": "工具预览行数",
-    "ui.motion": "运行态动效",
-    "ui.logo": "状态条标识",
-    "ui.token_counters": "状态条用量计数",
-    "ui.images": "终端内联图片",
-    "ui.external_renderers": "外部渲染器",
-    "ui.banner_enabled": "启动横幅",
-    "ui.banner_animate": "横幅动画",
-    "ui.banner_animation": "启动动画风格",
-    "ui.banner_duration": "动画时长",
-    "ui.git_interval": "Git 刷新间隔",
-    "ui.git_timeout": "Git 查询超时",
-    "ui.exit_confirm_window": "双击退出窗口",
-    "ui.tool_detail_lines": "工具详情行数",
-    "ui.image_max_kb": "图片体积上限",
-    "ui.render_timeout": "外部渲染超时",
-    "ui.completion_rows": "补全菜单行数",
-    "ui.paste_mode": "长文本粘贴处理",
-    "ui.paste_default": "粘贴默认动作",
-    "ui.paste_trigger_lines": "粘贴触发行数",
-    "ui.paste_trigger_chars": "粘贴触发字符数",
-    "ui.toolbar_width": "状态条目录宽",
-    "ui.bar_min_width": "上下文条最小宽",
-    "ui.bar_max_width": "上下文条最大宽",
-    "context.history_runs": "保留尾轮数",
-    "context.compaction_budget": "压缩保留预算",
-    "context.threshold_ratio": "压缩触发比例",
-    "context.threshold_reserve": "压缩预留余量",
-    "context.auto_compact": "自动压缩上下文",
-    "images.max_per_request": "单轮图片预算",
-    "model.timeout": "模型请求超时",
-    "model.retries": "模型重试次数",
-    "model.retry_delay": "重试等待间隔",
-    "model.default_context_window": "默认上下文窗口",
-    "model.small_model_mode": "小模型适配模式",
-    "model.small_model_window_threshold": "小模型窗口阈值",
-    "model.small_model_tool_call_limit": "小模型工具步数上限",
-    "memory.source": "记忆引擎",
-    "memory.user_id": "记忆用户标识",
-    "memory.data_root": "记忆数据目录",
-    "memory.delete_memories": "允许删单条记忆",
-    "memory.clear_memories": "允许清空记忆",
-    "memory.recall_limit": "每轮召回条数",
-    "memory.recall_chars": "召回字符预算",
-    "memory.recall_timeout": "召回超时",
-    "memory.observe_timeout": "观察提交超时",
-    "memory.tool_timeout": "记忆工具超时",
-    "memory.close_timeout": "记忆退出超时",
-    "memory.list_limit": "记忆每页条数",
-    "knowledge.source": "知识库引擎",
-    "knowledge.data_root": "知识库目录",
-    "knowledge.vector_db": "向量存储后端",
-    "knowledge.embed_timeout": "嵌入请求超时",
-    "knowledge.search_limit": "检索返回条数",
-    "knowledge.search_chars": "检索字符预算",
-    "knowledge.search_timeout": "检索超时",
-    "tools.web_search": "网页搜索服务",
-    "tools.web_fetch": "网页原文抓取",
-    "tools.web_fetch_timeout": "网页抓取超时",
-    "tools.web_fetch_max_chars": "网页抓取字符上限",
-    "tools.shell_timeout": "命令执行超时",
-    "tools.shell_output_bytes": "命令输出上限",
-    "tools.shell_tail": "命令末尾行数",
-    "tools.file_max_lines": "文件读取行数",
-    "tools.file_max_length": "文件字符上限",
-    "tools.file_max_image_bytes": "读图字节上限",
-    "delegation.background_max_parallel": "后台委派并发",
-    "delegation.timeout": "委派取消等待",
-    "delegation.cancel_poll": "取消轮询间隔",
-    "delegation.wait_min_ms": "等待下限",
-    "delegation.wait_default_ms": "默认等待时长",
-    "delegation.wait_max_ms": "等待上限",
-    "delegation.summary_max_chars": "委派摘要上限",
-    "workflow.timeout": "Workflow 取消等待",
-    "workflow.cancel_poll": "Workflow 轮询间隔",
-    "workflow.summary_max_chars": "Workflow 摘要上限",
-    "workflow.run_list_limit": "运行记录条数",
-    "cli.confirm_detail": "委派详情确认",
-    "cli.passthrough_output_max_chars": "透传输出上限",
-    "sessions.list_limit": "会话列表条数",
-    "sessions.id_length": "会话 ID 长度",
-    "sessions.title_length": "会话标题上限",
-    "sessions.search_limit": "会话扫描上限",
-    "project.enabled": "项目级扩展发现",
-    "project.instructions_max_chars": "AGENTS.md 上限",
-    "skills.user_enabled": "用户级技能发现",
-    "skills.user_dirs": "用户级技能目录",
-    "extensions.mcp_timeout": "MCP 调用超时",
-    "extensions.hook_timeout": "扩展拦截超时",
-    "log.level": "日志级别",
-    "log.max_bytes": "日志轮转大小",
-    "log.db_warn_bytes": "会话库告警大小",
-}
+# 从 `config.settings.KEYS` 派生的只读视图，供外部查询与测试兼容，不再手工维护平行副本。
+EXCLUDED_KEYS: FrozenSet[str] = frozenset(key.path for key in KEYS if key.hidden)
+COMMON_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
+    tab_id: tuple(
+        key.path for key in KEYS
+        if not key.hidden and key.common and key.group in GROUP_KEYS[tab_id]
+    )
+    for tab_id, _label, _icon in TABS
+})
+SHORT_LABELS: Mapping[str, str] = MappingProxyType({
+    key.path: key.title for key in KEYS if key.title
+})
 
 _ADV_PREFIX = "__advanced__:"
 
@@ -307,8 +103,9 @@ class Row:
 
 def short_title(key) -> str:
     """列表行展示的简明中文名。"""
-    if key.path in SHORT_LABELS:
-        return SHORT_LABELS[key.path]
+    title = getattr(key, "title", "")
+    if title:
+        return title
     label = str(getattr(key, "label", key.short) or key.short)
     for sep in ("（", "("):
         if sep in label:
@@ -337,35 +134,31 @@ def tab_of_key(path: str) -> str:
 
 
 def _tab_keys(settings, tab_id: str) -> Tuple[List[object], List[object]]:
-    """把指定页签的键分成 (常用列表, 高级列表)，按白名单保序；不含 `/permissions` 独占键。"""
+    """把指定页签的键分成 (常用列表, 高级列表)，按 KEYS 声明顺序保序；不含 hidden 键。"""
     groups = set(GROUP_KEYS.get(tab_id, (tab_id,)))
-    all_keys: List[object] = [
-        key for key in KEYS
-        if key.group in groups and key.path not in EXCLUDED_KEYS
-    ]
-    by_path = {key.path: key for key in all_keys}
-    common_paths = COMMON_KEYS.get(tab_id, ())
-    common = [by_path[path] for path in common_paths if path in by_path]
-    common_set = {key.path for key in common}
-    advanced = [key for key in all_keys if key.path not in common_set]
+    common: List[object] = []
+    advanced: List[object] = []
+    for key in KEYS:
+        if key.hidden or key.group not in groups:
+            continue
+        (common if key.common else advanced).append(key)
     return common, advanced
 
 
 def choices_for(key, runtime_choices: Optional[Dict[str, Sequence[str]]] = None) -> List[str]:
     """该配置项的候选列表；非空表示打开枚举子菜单。"""
-    if key.path in READONLY_HINTS or key.kind == "bool":
+    if getattr(key, "readonly_hint", "") or key.kind == "bool":
         return []
     if runtime_choices and key.path in runtime_choices:
         return list(runtime_choices[key.path])
     if key.choices is not None:
         return [str(item) for item in key.choices()]
-    if key.path in EXTRA_CHOICES:
-        return list(EXTRA_CHOICES[key.path])
     return []
 
 
 def option_description(path: str, value: str, *, default_value: object = None) -> str:
-    desc = OPTION_DESCRIPTIONS.get(path, {}).get(value, "")
+    key = BY_PATH.get(path)
+    desc = dict(key.option_descriptions).get(value, "") if key is not None else ""
     is_default = _raw_format(default_value) == value
     if is_default and desc:
         return f"{desc}（默认）"
@@ -583,7 +376,7 @@ def _body_list(settings, view: View, rows: List[Row], width: int, height: int) -
             key = row.key
             val = settings.get(row.path)
             modified = val != key.default
-            readonly = row.path in READONLY_HINTS
+            readonly = bool(getattr(key, "readonly_hint", ""))
             marker = "❯ " if selected else "  "
             title_style = "class:picker.title" if selected else ""
             val_text = format_value(val)
@@ -709,7 +502,7 @@ def description_lines(settings, view: View, rows: List[Row], width: int) -> List
 
     key = row.key
     tag = "重启生效" if str(getattr(key, "apply", "")) == "restart" else "立即生效"
-    readonly = READONLY_HINTS.get(key.path)
+    readonly = getattr(key, "readonly_hint", "")
     line1_left = f"{key.path} · 默认 {_raw_format(key.default)}"
     if key.kind in ("int", "float") and (key.minimum is not None or key.maximum is not None):
         low = "-" if key.minimum is None else str(key.minimum)
@@ -833,10 +626,11 @@ def run(
                 view.expanded_tabs.add(view.tab)
             view.message = ""
             return
-        if row.path in READONLY_HINTS:
-            view.message = READONLY_HINTS[row.path]
-            return
         key = row.key
+        readonly = getattr(key, "readonly_hint", "")
+        if readonly:
+            view.message = readonly
+            return
         if key.kind == "bool":
             save_change(row.path, "false" if state.settings.get(row.path) else "true")
             return

@@ -11,6 +11,7 @@ from agno.tools.function import Function
 
 from ..boundary.policy import signature
 from ..workflow.definition import describe_definition, describe_save_workflow
+from ._subactor_support import owner_of as _owner
 from .delegation import batch_owner, parent_run_id
 from .delegation_registry import encode
 
@@ -22,10 +23,6 @@ RUN_WORKFLOW_TOOL = "run_workflow"
 workflow_save_approvals: ContextVar[dict[str, int] | None] = ContextVar(
     "workflow_save_approvals", default=None,
 )
-
-
-def _owner(context):
-    return (context.user_id or "", context.session_id)
 
 
 def _describe_run(runtime, args: dict, detail: bool = False) -> str:

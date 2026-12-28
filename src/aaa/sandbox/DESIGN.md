@@ -23,7 +23,7 @@ OS 级**子进程写隔离**执行层：
 - 平台隔离：macOS / Linux / Windows 适配器彼此独立；能力差异如实上报，不伪装同强度。
 - 违规结构化返回：被沙箱拦下的子进程操作返回可辨识的 `denied` 状态与原因，不吞异常、不抛穿宿主进程。
 - 进程树生命周期兼容：前台超时/取消回收、后台任务（`background=True`）及退出清理保持整组终止语义，不因沙箱包装留下孤儿进程。
-- 前台执行支持可选 `cancel_check` 回调：`sandbox._process.communicate_with_cancel` 短间隔轮询取消，命中时终止整个进程组并返回 `status="cancelled"`；不传回调时行为与既有超时语义一致。
+- 前台执行统一收敛在 `sandbox._process.run_managed_subprocess` 与 `kill_process_tree`：POSIX 采用 `start_new_session` + `killpg` 进程组回收，Windows 采用 `CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F` 整树回收（兜底 `process.kill`）；经 `communicate_with_cancel` 支持协作取消、超时与输出截断并返回 `SandboxResult`，同时供 POSIX 沙箱、前台 shell/PowerShell 与 Workflow 命令步骤共用。
 
 ## 三、对外接口
 

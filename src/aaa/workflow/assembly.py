@@ -6,12 +6,11 @@ import asyncio
 import logging
 import os
 import shutil
-import signal
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from agno.run import RunContext
 from agno.run.cancel import is_cancelled
 from agno.workflow import (
     Condition,
@@ -35,6 +34,7 @@ from ..boundary.policy import (
     narrow_sandbox_policy,
 )
 from ..sandbox import SandboxResult
+from ..sandbox._process import run_managed_subprocess
 from .definition import (
     compile_condition_evaluator,
     compile_input_schema,
@@ -44,6 +44,7 @@ from .definition import (
 )
 
 logger = logging.getLogger(__name__)
+_TRUNCATED_SUFFIX = "\n[output truncated]"
 
 
 def to_human_review(raw, kind: str) -> Optional[HumanReview]:
@@ -53,36 +54,6 @@ def to_human_review(raw, kind: str) -> Optional[HumanReview]:
         # Parallel 不支持暂停字段；校验已拒绝非空暂停字段，这里只保留默认行为。
         return None
     return HumanReview(**raw)
-
-
-def _run_direct_subprocess(argv, *, cwd: Path, env: dict[str, str], stdin: bytes, timeout: float) -> SandboxResult:
-    """`danger-full-access` 模式下的受控子进程执行（超时强杀进程组，无沙箱写拦截）。"""
-    kwargs = dict(
-        cwd=str(cwd),
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if os.name != "nt":
-        kwargs["start_new_session"] = True
-    try:
-        proc = subprocess.Popen(list(argv), **kwargs)
-    except OSError as exc:
-        return SandboxResult(status="failed", reason=str(exc))
-    try:
-        stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
-        return SandboxResult(status="ok", exit_code=proc.returncode, stdout=stdout or b"", stderr=stderr or b"")
-    except subprocess.TimeoutExpired:
-        try:
-            if os.name != "nt":
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
-        except ProcessLookupError:
-            pass
-        proc.communicate()
-        return SandboxResult(status="failed", reason=f"timeout after {timeout}s")
 
 
 def _resolve_interpreter(script_name: str, explicit: Optional[str]) -> str:
@@ -105,8 +76,10 @@ def _format_command_output(res: SandboxResult, max_bytes: int, tail_lines: int) 
     else:
         parts = [part.rstrip() for part in (stdout, stderr) if part.strip()]
         output = "\n".join(parts) if parts else f"Error: exit code {res.exit_code}"
-    if len(output) > max_bytes:
-        output = output[:max_bytes] + "\n[output truncated]"
+    if len(output) > max_bytes and not (
+        output.endswith(_TRUNCATED_SUFFIX) and len(output) <= max_bytes + len(_TRUNCATED_SUFFIX)
+    ):
+        output = output[:max_bytes] + _TRUNCATED_SUFFIX
     lines = output.split("\n")
     if len(lines) > tail_lines:
         output = "\n".join(lines[-tail_lines:])
@@ -302,8 +275,16 @@ class WorkflowAssembler:
             prefix = "（子任务没有审批通道）" if approval_mode == APPROVAL_NEVER else ""
             return f"command:{label} 未执行{prefix}：{reason}"
 
-        async def run_command_step(step_input: StepInput) -> StepOutput:
-            if cancel_id and is_cancelled(cancel_id):
+        async def run_command_step(
+            step_input: StepInput,
+            run_context: Optional[RunContext] = None,
+        ) -> StepOutput:
+            ctx_run_id = getattr(run_context, "run_id", None) if run_context is not None else None
+            cancel_ids = tuple(dict.fromkeys(str(cid) for cid in (cancel_id, ctx_run_id) if cid))
+            cancel_check: Optional[Callable[[], bool]] = (
+                (lambda: any(is_cancelled(cid) for cid in cancel_ids)) if cancel_ids else None
+            )
+            if cancel_check is not None and cancel_check():
                 return StepOutput(content="步骤未执行：运行已取消", success=False, error="cancelled", stop=True)
 
             if "command" in spec:
@@ -361,15 +342,31 @@ class WorkflowAssembler:
             event("command_start", f"{label} · {summary_cmd[:160]}")
             if step_policy.mode == MODE_FULL:
                 res = await asyncio.to_thread(
-                    _run_direct_subprocess, argv,
-                    cwd=base, env=step_env, stdin=stdin_bytes, timeout=effective_timeout,
+                    run_managed_subprocess,
+                    argv,
+                    cwd=base,
+                    env=step_env,
+                    stdin_data=stdin_bytes,
+                    timeout=effective_timeout,
+                    max_output_bytes=max_bytes,
+                    cancel_check=cancel_check,
                 )
             else:
                 res = await asyncio.to_thread(
-                    self.factory.sandbox.run, argv,
-                    cwd=base, policy=step_policy, env=step_env, stdin=stdin_bytes, timeout=effective_timeout,
+                    self.factory.sandbox.run,
+                    argv,
+                    cwd=base,
+                    policy=step_policy,
+                    env=step_env,
+                    stdin=stdin_bytes,
+                    timeout=effective_timeout,
+                    cancel_check=cancel_check,
                 )
 
+            if res.status == "cancelled":
+                text = f"command:{label} 已取消（用户停止）"
+                event("command_cancelled", f"{label} · 已取消")
+                return StepOutput(content=text, success=False, error="cancelled", stop=True)
             if res.status == "denied":
                 text = f"command:{label} 被 OS 沙箱拒绝：{res.reason or '禁止越界写入'}"
                 reasons.append(text)

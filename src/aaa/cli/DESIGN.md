@@ -166,10 +166,11 @@ Agno 拥有执行点；CLI 只改调度、事件投影与审批通道，不改�
 
 | 拥有者 | 持有与写入 |
 |---|---|
-| `AppState` | 会话、选模、权限、配置、主 Agent、扩展发现结果、会话工作目录与待发的透传记录；只由 UI 调度线程改变 |
+| `AppState` | 会话、选模、权限、配置、主 Agent、扩展发现结果、会话工作目录与待发的透传记录；配置/治理变更经统一 `_commit_runtime_change` 试构→原子落盘→状态交换事务 |
+| `InteractiveCoordinator`（`cli/session_coordinator.py`） | 无头交互协调器（零 `prompt_toolkit` 依赖）：输入分派状态机、宿主自动压缩（handoff/preflight）、轮次/续跑/分叉/计划审查与空闲预测/回顾调度；经 `SessionUI` 窄协议驱动终端外壳与无 TTY 单元测试 |
 | `Controller` | 当前运行、生命周期、队列、停止后发送的消息、当前运行的请求与工具调用记录、审批选择状态、退出意图；单个 UI 事件循环串行修改 |
-| `run` 工作线程 | 消费 Agno 原生迭代器，发布视图事件；不读终端、不改界面 |
-| `ui` / `tool_details` | 主屏布局、样式、宽度与最近工具详情；不装配 Agent、不写会话库 |
+| `run` 工作线程 | 经 `_RunContextScopes` 与 `_EventStreamReducer` 消费 Agno 原生迭代器，按 Emitter 能力协议（`interactive_events`/`supports_approval_prompt`/`emit_partial_warning`，零 `isinstance` 嗅探）发布视图事件；不读终端、不改界面 |
+| `ui` / `tool_details` / `app` 外壳 | 主屏布局、键位、样式、宽度与最近工具详情；不装配 Agent、不写会话库 |
 | Agno / usage | 保存会话与运行；usage 拥有金额与账本，CLI 只读显示 |
 
 - 运行记录结构：`token + session_id + run_id（可空）+ cancel_requested + cancel_gentle + cancel_native`；阶段 `idle → starting → running ↔ approval → stopping → idle`。

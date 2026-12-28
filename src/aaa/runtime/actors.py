@@ -24,12 +24,10 @@ from ..boundary.policy import (
     sandbox_policy,
 )
 from ..model.binding import ModelBinder
-from ..model.catalog import ModelRef, Resolved, resolve_of, vision_of
+from ..model.catalog import ModelRef, Resolved, resolve_model_spec, vision_of
 from ..model.governance import (
     CHAT_TABLES,
     ROLE_CHAT,
-    THINKING_DEFAULT,
-    THINKING_LEVELS,
     ModelGovernance,
     ResolvedTarget,
     TableEntry,
@@ -166,14 +164,9 @@ class ActorFactory:
         lowered = raw_model.lower()
         if lowered in CHAT_TABLES:
             return self.binder.table(lowered, role_id=ROLE_CHAT)
-        thinking = THINKING_DEFAULT
-        resolved = resolve_of(self.catalog, raw_model, self.models, kind=MODEL_KIND_LLM)
-        if not isinstance(resolved, Resolved) and ":" in raw_model:
-            head, suffix = raw_model.rsplit(":", 1)
-            if suffix in THINKING_LEVELS:
-                candidate = resolve_of(self.catalog, head, self.models, kind=MODEL_KIND_LLM)
-                if isinstance(candidate, Resolved):
-                    resolved, thinking = candidate, suffix
+        resolved, thinking = resolve_model_spec(
+            self.catalog, raw_model, self.models, kind=MODEL_KIND_LLM,
+        )
         if not isinstance(resolved, Resolved):
             raise ValueError(f"委派模型不在可用 chat 范围或名称不唯一：{spec['model']}")
         return self.binder.unpinned(

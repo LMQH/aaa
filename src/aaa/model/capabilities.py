@@ -16,6 +16,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+from .governance import THINKING_LEVELS
+
 SCHEMA = 2
 SNAPSHOT_FILE = Path(__file__).with_name("catalog_data.json.gz")
 SOURCE_URL = "https://models.dev/api.json"
@@ -143,8 +145,16 @@ def fetch(url: str = SOURCE_URL, timeout: float = 60.0) -> dict:
     return payload
 
 
+_EFFORT_SUFFIX_WORDS = tuple(
+    sorted(
+        (level for level in THINKING_LEVELS if level not in ("default", "off", "on")),
+        key=len,
+        reverse=True,
+    )
+)
 _INDEX_SUFFIX = re.compile(
-    r"\((?:max|high|medium|low|xhigh|minimal|non[\s-]?reasoning)[^)]*\)", re.IGNORECASE
+    r"\((?:" + "|".join(re.escape(level) for level in _EFFORT_SUFFIX_WORDS) + r"|non[\s-]?reasoning)[^)]*\)",
+    re.IGNORECASE,
 )
 
 

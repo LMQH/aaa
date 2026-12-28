@@ -27,8 +27,10 @@ from fixtures import FakeModel, text
 
 from aaa.cli.args import parse_args
 from aaa.cli.run import (
+    HumanEmitter,
     JsonEmitter,
     PlainEmitter,
+    _RunContextScopes,
     approve_requirements,
     stream_continue,
     stream_run,
@@ -712,6 +714,255 @@ class NonInteractiveShellTest(unittest.TestCase):
     def test_plain_emitter_never_approves_shell(self):
         emitter = PlainEmitter()
         self.assertFalse(emitter.ask_approval("run_shell_command", {"args": ["rm", "-f", "x"]}))
+
+
+class _CustomNonInteractiveAdapter:
+    """不继承 PlainEmitter/JsonEmitter，仅通过能力接口声明非交互行为的第三方 adapter。"""
+
+    interactive_events = False
+    supports_approval_prompt = False
+
+    def __init__(self):
+        self.events = []
+        self.approval_notices = []
+        self.partial_warnings = []
+        self.closed = False
+
+    def event(self, kind, **data):
+        self.events.append((kind, data))
+
+    def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
+        self.approval_notices.append({
+            "name": name,
+            "args": args,
+            "description": description,
+            "allow_always": allow_always,
+            "mandatory": mandatory,
+        })
+        # 故意返回 True，验证 supports_approval_prompt=False 仍强制走非交互拒绝。
+        return True
+
+    def emit_partial_warning(self, message: str) -> None:
+        self.partial_warnings.append(message)
+
+    def close(self):
+        self.closed = True
+
+
+class EmitterCapabilitySeamTest(unittest.TestCase):
+    """三 adapter 能力契约与无 isinstance 特判的第三方 Emitter seam 验证。"""
+
+    def test_builtin_emitters_declare_explicit_capabilities(self):
+        self.assertIs(HumanEmitter.interactive_events, True)
+        self.assertIs(HumanEmitter.supports_approval_prompt, True)
+        self.assertTrue(callable(HumanEmitter.emit_partial_warning))
+
+        for cls in (PlainEmitter, JsonEmitter):
+            self.assertIs(cls.interactive_events, False)
+            self.assertIs(cls.supports_approval_prompt, False)
+            self.assertTrue(callable(cls.emit_partial_warning))
+
+    def test_custom_non_interactive_adapter_uses_capability_seam_without_isinstance(self):
+        adapter = _CustomNonInteractiveAdapter()
+        self.assertNotIsInstance(adapter, (PlainEmitter, JsonEmitter, HumanEmitter))
+
+        tool = ToolExecution(
+            tool_call_id="c1",
+            tool_name="read_file",
+            tool_args={"path": "a.py"},
+            result="Error: file not found",
+        )
+        events = [
+            agent_events.PreHookStartedEvent(run_id="r1", pre_hook_name="recall"),
+            agent_events.PreHookCompletedEvent(run_id="r1", pre_hook_name="recall"),
+            agent_events.ModelRequestStartedEvent(run_id="r1", model="fallback-m", model_provider="p"),
+            agent_events.RunContentEvent(run_id="r1", content=None, reasoning_content="内部推理"),
+            ToolCallStartedEvent(run_id="r1", tool=tool),
+            ToolCallCompletedEvent(run_id="r1", tool=tool),
+            agent_events.RunContentEvent(run_id="r1", content="部分正文"),
+            agent_events.ModelRequestCompletedEvent(run_id="r1", model="fallback-m", input_tokens=50, output_tokens=10),
+            agent_events.MemoryUpdateCompletedEvent(run_id="r1", memories=["记住一条"]),
+            RunCancelledEvent(run_id="r1"),
+        ]
+        agent = Agent(events)
+        agent.model = SimpleNamespace(id="primary-m")
+
+        result = stream_run(agent, "hello", "s1", emitter=adapter)
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(adapter.closed)
+
+        kinds = [kind for kind, _ in adapter.events]
+        self.assertEqual(kinds, ["model_start", "tool_start", "tool_done", "content", "cancelled"])
+        # 非交互能力关闭交互私有字段与细粒度活动事件。
+        self.assertEqual(adapter.events[0][1], {})
+        self.assertEqual(set(adapter.events[1][1]), {"tool", "args"})
+        self.assertEqual(set(adapter.events[2][1]), {"tool", "duration"})
+
+        # 部分输出告警经 emit_partial_warning 能力方法派发，而非塞进事件流。
+        self.assertEqual(len(adapter.partial_warnings), 1)
+        self.assertIn("未确认保存", adapter.partial_warnings[0])
+        self.assertFalse(any(kind == "warning" for kind, _ in adapter.events))
+
+        # 非交互拒绝 seam：APPROVAL_NEVER 与 APPROVAL_ON_REQUEST 下均不因未继承内置类而漏通知或放行。
+        from aaa.boundary.policy import APPROVAL_NEVER, APPROVAL_ON_REQUEST, MODE_FULL
+
+        req_never = SimpleNamespace(
+            tool_execution=ToolExecution(tool_name="run_shell_command", tool_args={"args": ["rm", "-rf", "x"]}),
+            confirm=mock.Mock(),
+            reject=mock.Mock(),
+        )
+        approve_requirements(
+            [req_never],
+            approved=set(),
+            emitter=adapter,
+            judge_base=Path.cwd(),
+            judge_mode=MODE_FULL,
+            approval=APPROVAL_NEVER,
+        )
+        req_never.confirm.assert_not_called()
+        req_never.reject.assert_called_once()
+        self.assertEqual(len(adapter.approval_notices), 1)
+        self.assertEqual(adapter.approval_notices[0]["name"], "run_shell_command")
+        self.assertFalse(adapter.approval_notices[0]["allow_always"])
+        self.assertTrue(adapter.approval_notices[0]["mandatory"])
+
+        req_confirm = SimpleNamespace(
+            tool_execution=ToolExecution(tool_name="create_skill", tool_args={"name": "s"}),
+            confirm=mock.Mock(),
+            reject=mock.Mock(),
+        )
+        approve_requirements(
+            [req_confirm],
+            approved=set(),
+            emitter=adapter,
+            approval=APPROVAL_ON_REQUEST,
+        )
+        req_confirm.confirm.assert_not_called()
+        req_confirm.reject.assert_called_once()
+        self.assertEqual(len(adapter.approval_notices), 2)
+        self.assertEqual(adapter.approval_notices[1]["name"], "create_skill")
+
+    def test_duck_typed_interactive_adapter_defaults_remain_compatible(self):
+        # 模拟 controller.InteractiveEmitter：不声明能力属性与 emit_partial_warning。
+        emitter = Emitter()
+        events = [
+            agent_events.RunContentEvent(run_id="r1", content=None, reasoning_content="先分析"),
+            agent_events.RunContentEvent(run_id="r1", content="部分输出"),
+            RunCancelledEvent(run_id="r1"),
+        ]
+        result = stream_run(Agent(events), "hi", "s1", emitter=emitter)
+        self.assertTrue(result["cancelled"])
+        kinds = [kind for kind, _ in emitter.events]
+        self.assertIn("reasoning_start", kinds)
+        self.assertIn("reasoning_done", kinds)
+        self.assertTrue(any(kind == "warning" and "未确认保存" in data["message"] for kind, data in emitter.events))
+
+
+class RunContextScopesTest(unittest.TestCase):
+    """_RunContextScopes 异常退出与半途进入失败时，所有 ContextVar 干净复位。"""
+
+    def test_all_contextvars_reset_after_exception(self):
+        from contextvars import ContextVar
+
+        from aaa.boundary.policy import approved_overrides
+        from aaa.model.transport import (
+            CancelScope,
+            current_cancel_scope,
+            reset_cancel_scope,
+            set_cancel_scope,
+        )
+        from aaa.runtime.delegation import batch_owner, parent_run_id, save_approvals
+        from aaa.runtime.workflow_tools import workflow_save_approvals
+
+        continued_var: ContextVar = ContextVar("test_continued_run_id", default="outer-continued")
+        fake_memory = SimpleNamespace(continued_run_id=continued_var)
+
+        outer_save = {"outer": 1}
+        outer_wf = {"outer_wf": 1}
+        outer_override = {"outer_ov": 1}
+        outer_scope = CancelScope()
+        inner_scope = CancelScope()
+
+        t_save = save_approvals.set(outer_save)
+        t_wf = workflow_save_approvals.set(outer_wf)
+        t_ov = approved_overrides.set(outer_override)
+        t_parent = parent_run_id.set("outer-run")
+        t_owner = batch_owner.set(("outer-user", "outer-session"))
+        t_scope = set_cancel_scope(outer_scope)
+        t_mem = continued_var.set("outer-continued")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                with _RunContextScopes(
+                    session_id="inner-session",
+                    user_id="inner-user",
+                    memory=fake_memory,
+                    cancel_scope=inner_scope,
+                ) as scopes:
+                    self.assertIsNot(save_approvals.get(), outer_save)
+                    self.assertIsNot(workflow_save_approvals.get(), outer_wf)
+                    self.assertIsNot(approved_overrides.get(), outer_override)
+                    self.assertIsNone(parent_run_id.get())
+                    self.assertEqual(batch_owner.get(), ("inner-user", "inner-session"))
+                    self.assertIs(current_cancel_scope(), inner_scope)
+
+                    save_approvals.get()["inner"] = 2
+                    workflow_save_approvals.get()["inner"] = 2
+                    approved_overrides.get()["inner"] = 2
+                    scopes.bind_run_id("inner-run", continued=True)
+                    self.assertEqual(parent_run_id.get(), "inner-run")
+                    self.assertEqual(continued_var.get(), "inner-run")
+                    raise RuntimeError("boom")
+
+            self.assertIs(save_approvals.get(), outer_save)
+            self.assertIs(workflow_save_approvals.get(), outer_wf)
+            self.assertIs(approved_overrides.get(), outer_override)
+            self.assertEqual(parent_run_id.get(), "outer-run")
+            self.assertEqual(batch_owner.get(), ("outer-user", "outer-session"))
+            self.assertIs(current_cancel_scope(), outer_scope)
+            self.assertEqual(continued_var.get(), "outer-continued")
+        finally:
+            continued_var.reset(t_mem)
+            reset_cancel_scope(t_scope)
+            batch_owner.reset(t_owner)
+            parent_run_id.reset(t_parent)
+            approved_overrides.reset(t_ov)
+            workflow_save_approvals.reset(t_wf)
+            save_approvals.reset(t_save)
+
+    def test_partial_enter_failure_rolls_back_acquired_contextvars(self):
+        from aaa.boundary.policy import approved_overrides
+        from aaa.runtime.delegation import batch_owner, parent_run_id, save_approvals
+        from aaa.runtime.workflow_tools import workflow_save_approvals
+
+        outer_save = {"keep": 1}
+        outer_wf = {"keep": 2}
+        outer_ov = {"keep": 3}
+        t_save = save_approvals.set(outer_save)
+        t_wf = workflow_save_approvals.set(outer_wf)
+        t_ov = approved_overrides.set(outer_ov)
+        t_parent = parent_run_id.set("keep-run")
+        t_owner = batch_owner.set(("keep-u", "keep-s"))
+        try:
+            with patch("aaa.cli.run.set_cancel_scope", side_effect=RuntimeError("scope setup failed")):
+                with self.assertRaisesRegex(RuntimeError, "scope setup failed"):
+                    with _RunContextScopes(
+                        session_id="inner-s",
+                        user_id="inner-u",
+                        cancel_scope=object(),
+                    ):
+                        pass
+
+            self.assertIs(save_approvals.get(), outer_save)
+            self.assertIs(workflow_save_approvals.get(), outer_wf)
+            self.assertIs(approved_overrides.get(), outer_ov)
+            self.assertEqual(parent_run_id.get(), "keep-run")
+            self.assertEqual(batch_owner.get(), ("keep-u", "keep-s"))
+        finally:
+            batch_owner.reset(t_owner)
+            parent_run_id.reset(t_parent)
+            approved_overrides.reset(t_ov)
+            workflow_save_approvals.reset(t_wf)
+            save_approvals.reset(t_save)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 
 ## 拥有者与不变量
 
-- **只读复用**：各段内容经 `runtime.agent`、`runtime.prompt`、`tools.assemble`、`context.params` 等现行装配入口同源生成，禁止复制拼装逻辑；对 `Toolkit` 惰性注册的 `Function` 与纯函数工具经 `Function.from_callable` 派生只读副本提取 schema，不改写原对象。
+- **只读复用**：优先直接消费 `runtime.agent.blueprint_of(state.runnable)` 产出的不可变 `AgentBlueprint`（唯一事实源：含实际 `effective_mode`、`role_prompt`、`instructions`、`skills_bundle`、`SmallModelProfile` 与工具归属），不再重跑 `system_instructions` / `tools_for_policy` 造成与 `plan`/角色语义漂移；对未附带蓝图的精简测试替身平滑回退。对 `Toolkit` 惰性注册的 `Function` 与纯函数工具经 `Function.from_callable` 派生只读副本提取 schema，不改写原对象。
 - **口径一致**：计数复用 Agno 的 `agno.utils.tokens`（与压缩阈值同源），不另造分词器；本地计数在概览与合计标注 `≈`，单段触发字节降级粗估时以 `*` 区分；权威值只取最近一轮 Agno run 的 `metrics`。
 - **固定语义顺序**：十个类目分为「固定开销」与「对话历史」两组，严格按固定语义顺序输出，不按 token 数重排。
 - **不重复计数、不设占位行**：记忆静态引导归入基础提示词并在构成列标明；运行期动态召回不落历史，不设单独的「见 1」占位行。

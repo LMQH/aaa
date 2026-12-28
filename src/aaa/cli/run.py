@@ -25,7 +25,9 @@ from ..boundary.policy import (
     JUDGED_TOOLS,
     MODE_FULL,
     MODE_READ,
+    READ_TOOLS,
     SHELL_TOOLS,
+    WRITE_TOOLS,
     SandboxPolicy,
     approved_overrides,
     get_tool_meta,
@@ -69,6 +71,9 @@ from .ui import (
 # 运行期异常落 ~/.aaa/logs/aaa.log（logging_setup 给 "aaa" 挂了文件 handler）。
 logger = logging.getLogger("aaa")
 
+# 内置文件与检索工具名集合，源自 boundary.policy（对应 tools.builtin.files.WorkspaceTools 装配的全部文件工具）。
+_FILE_TOOLS = READ_TOOLS | WRITE_TOOLS
+
 
 def _first_str(args: dict, *keys: str) -> str:
     for key in keys:
@@ -107,7 +112,7 @@ def tool_summary(name: str, args) -> str:
         pattern = _first_str(args, "pattern")
         path = _first_str(args, "path") or "."
         return f"{name} {pattern} · {path}".rstrip()
-    if name in ("write_file", "read_file", "delete_file", "move_file", "list_files"):
+    if name in _FILE_TOOLS:
         dst = _first_str(args, "dst")
         path = _first_str(args, "path", "src", "file_path", "file", "directory")
         return f"{name} {path}{f' → {dst}' if dst else ''}".rstrip()
@@ -331,6 +336,9 @@ def _args_diff(name: str, args) -> Optional[str]:
 
 class HumanEmitter:
     """交互渲染：状态行、流式正文、思考过程、工具树与系统活动。"""
+
+    interactive_events: bool = True
+    supports_approval_prompt: bool = True
 
     def __init__(self, theme=None, settings_get=None) -> None:
         self.status = StatusLine()
@@ -761,6 +769,9 @@ class HumanEmitter:
         except (EOFError, KeyboardInterrupt):
             return False
 
+    def emit_partial_warning(self, message: str) -> None:
+        self.event("warning", message=message)
+
     def close(self) -> None:
         self.status.clear()
         self._close_thinking_stream()
@@ -772,6 +783,9 @@ class HumanEmitter:
 
 class PlainEmitter:
     """非交互正文输出：只把助手回复写到 stdout，工具活动进日志。"""
+
+    interactive_events: bool = False
+    supports_approval_prompt: bool = False
 
     def event(self, kind: str, **data) -> None:
         if kind == "content":
@@ -789,8 +803,15 @@ class PlainEmitter:
 
     def ask_approval(self, name: str, args, description: Optional[str] = None,
                      allow_always: bool = True, mandatory: bool = False) -> bool:
-        logger.warning("非交互模式无法确认工具 %s，已拒绝", name)
+        detail = description.removeprefix(f"{name}：") if isinstance(description, str) else ""
+        if detail:
+            logger.warning("非交互模式无法确认工具 %s，已拒绝（%s）", name, detail)
+        else:
+            logger.warning("非交互模式无法确认工具 %s，已拒绝", name)
         return False
+
+    def emit_partial_warning(self, message: str) -> None:
+        print(message, file=sys.stderr)
 
     def close(self) -> None:
         sys.stdout.write("\n")
@@ -799,6 +820,9 @@ class PlainEmitter:
 
 class JsonEmitter:
     """非交互结构化输出：每行一个事件，末行由调用方补 result。"""
+
+    interactive_events: bool = False
+    supports_approval_prompt: bool = False
 
     def event(self, kind: str, **data) -> None:
         record = {"type": kind}
@@ -821,8 +845,32 @@ class JsonEmitter:
         print(json.dumps(record, ensure_ascii=False), flush=True)
         return False
 
+    def emit_partial_warning(self, message: str) -> None:
+        print(message, file=sys.stderr)
+
     def close(self) -> None:
         pass
+
+
+def _emitter_interactive_events(emitter) -> bool:
+    """读取 emitter 是否消费交互态细粒度事件；未知自定义 emitter 缺省按交互态兼容。"""
+    return bool(getattr(emitter, "interactive_events", True))
+
+
+def _emitter_supports_approval_prompt(emitter) -> bool:
+    """读取 emitter 是否支持交互审批提示；未知自定义 emitter 缺省按支持兼容。"""
+    return bool(getattr(emitter, "supports_approval_prompt", True))
+
+
+def _emit_partial_warning(emitter, message: str) -> None:
+    """发送部分输出未确认告警；优先走 adapter 能力方法，缺省按交互态回退。"""
+    handler = getattr(emitter, "emit_partial_warning", None)
+    if callable(handler):
+        handler(message)
+    elif _emitter_interactive_events(emitter):
+        emitter.event("warning", message=message)
+    else:
+        print(message, file=sys.stderr)
 
 
 ALWAYS_ALLOW = "always"  # 审批第三档：本会话不再询问此工具（按工具名，不落盘）
@@ -879,7 +927,14 @@ def approve_requirements(
     - `confirm`：询问用户，批准后对越界写/提权/降级命令颁发单次覆盖令牌。
     """
 
+    supports_approval_prompt = _emitter_supports_approval_prompt(emitter)
+
     def ask(name, args, description=None, allow_always=True, mandatory=False) -> bool:
+        if not supports_approval_prompt:
+            emitter.ask_approval(
+                name, args, description=description, allow_always=False, mandatory=True,
+            )
+            return False
         choice = emitter.ask_approval(
             name, args, description=description, allow_always=allow_always, mandatory=mandatory,
         )
@@ -890,10 +945,10 @@ def approve_requirements(
         return True
 
     def record_deny(name, args, reason: str) -> None:
-        if isinstance(emitter, PlainEmitter):
-            logger.warning("非交互模式无法确认工具 %s，已拒绝（%s）", name, reason)
-        elif isinstance(emitter, JsonEmitter):
-            emitter.ask_approval(name, args, description=f"{name}：{reason}", allow_always=False, mandatory=True)
+        if not supports_approval_prompt:
+            emitter.ask_approval(
+                name, args, description=f"{name}：{reason}", allow_always=False, mandatory=True,
+            )
 
     effective_base = Path(judge_base) if judge_base is not None else Path.cwd()
 
@@ -946,9 +1001,7 @@ def approve_requirements(
             if (
                 grants is not None
                 and approval != APPROVAL_NEVER
-                and emitter.ask_approval(
-                    name, args, description=description, allow_always=False, mandatory=True,
-                )
+                and ask(name, args, description=description, allow_always=False, mandatory=True)
             ):
                 if settle(True):
                     grants[key] = grants.get(key, 0) + 1
@@ -1225,6 +1278,487 @@ def stream_continue(
     )
 
 
+class _RunContextScopes:
+    """一轮运行期间 ContextVar 作用域的统一守卫，异常退出时全部复位。"""
+
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        user_id: Optional[str],
+        memory: Optional[MemoryHost] = None,
+        cancel_scope=None,
+    ) -> None:
+        self._session_id = session_id
+        self._user_id = user_id
+        self._memory = memory
+        self._cancel_scope = cancel_scope
+        self._save_token = None
+        self._workflow_save_token = None
+        self._override_token = None
+        self._parent_token = None
+        self._owner_token = None
+        self._scope_token = None
+        self._memory_run_token = None
+
+    def __enter__(self) -> "_RunContextScopes":
+        try:
+            self._save_token = save_approvals.set({})
+            self._workflow_save_token = workflow_save_approvals.set({})
+            self._override_token = approved_overrides.set({})
+            self._parent_token = parent_run_id.set(None)
+            self._owner_token = batch_owner.set((self._user_id or "", self._session_id))
+            if self._cancel_scope is not None:
+                self._scope_token = set_cancel_scope(self._cancel_scope)
+        except BaseException:
+            self._reset()
+            raise
+        return self
+
+    def bind_run_id(self, run_id: Optional[str], *, continued: bool = False) -> None:
+        if run_id is not None:
+            parent_run_id.set(run_id)
+        if continued and self._memory is not None and self._memory_run_token is None:
+            # Agno 分叉的工具上下文可能还带原 run id；事件给出实际执行的 id。
+            self._memory_run_token = self._memory.continued_run_id.set(run_id)
+
+    def _reset(self) -> None:
+        if self._memory is not None and self._memory_run_token is not None:
+            self._memory.continued_run_id.reset(self._memory_run_token)
+            self._memory_run_token = None
+        if self._scope_token is not None:
+            reset_cancel_scope(self._scope_token)
+            self._scope_token = None
+        if self._owner_token is not None:
+            batch_owner.reset(self._owner_token)
+            self._owner_token = None
+        if self._parent_token is not None:
+            parent_run_id.reset(self._parent_token)
+            self._parent_token = None
+        if self._override_token is not None:
+            approved_overrides.reset(self._override_token)
+            self._override_token = None
+        if self._workflow_save_token is not None:
+            workflow_save_approvals.reset(self._workflow_save_token)
+            self._workflow_save_token = None
+        if self._save_token is not None:
+            save_approvals.reset(self._save_token)
+            self._save_token = None
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._reset()
+
+
+class _EventStreamReducer:
+    """将 Agno 事件流归约为 emitter 事件、工具日志、推理块、引用与用量汇总。"""
+
+    def __init__(
+        self,
+        render,
+        *,
+        primary_model: Optional[str] = None,
+        on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    ) -> None:
+        self.render = render
+        self.interactive_render = _emitter_interactive_events(render)
+        self.primary_model = primary_model
+        self.on_usage = on_usage
+        self.tool_start: Dict[str, float] = {}
+        self.hook_start: Dict[tuple, float] = {}
+        self.tool_log: List[dict] = []
+        self.tool_log_entries: Dict[str, dict] = {}
+        self.summary: Dict[str, Any] = {"error_type": None, "error_id": None}
+        self.pieces: List[str] = []
+        self.completed = False
+        self._fallback_notified: Optional[str] = None
+        self._model_req_started: Optional[float] = None
+        self._reasoning_active = False
+        self._reasoning_started: Optional[float] = None
+        self._reasoning_buf: List[str] = []
+        self._reasoning_redacted = False
+        self._citations_seen: List[Dict[str, str]] = []
+        self._citations_keys: Set[tuple] = set()
+
+    def _collect_citations(self, raw_citations) -> None:
+        if not self.interactive_render or raw_citations is None:
+            return
+        for item in _extract_citations(raw_citations):
+            dedup = (item.get("title", ""), item.get("url", ""))
+            if dedup not in self._citations_keys:
+                self._citations_keys.add(dedup)
+                self._citations_seen.append(item)
+
+    def _open_reasoning(self) -> None:
+        self._reasoning_active = True
+        self._reasoning_started = time.monotonic()
+        self._reasoning_buf.clear()
+        self._reasoning_redacted = False
+        self.render.event("reasoning_start")
+
+    def _emit_reasoning_chunk(self, chunk: str = "", *, redacted: bool = False) -> None:
+        if not self.interactive_render:
+            return
+        if not self._reasoning_active:
+            self._open_reasoning()
+        if redacted:
+            self._reasoning_redacted = True
+            self.render.event("reasoning_delta", text="", redacted=True)
+        elif chunk:
+            self._reasoning_buf.append(chunk)
+            self.render.event("reasoning_delta", text=chunk, redacted=False)
+
+    def close_reasoning(self) -> None:
+        if not self._reasoning_active:
+            return
+        duration = (
+            max(0.0, time.monotonic() - self._reasoning_started)
+            if self._reasoning_started is not None
+            else 0.0
+        )
+        text = "".join(self._reasoning_buf)
+        if self.interactive_render:
+            self.render.event(
+                "reasoning_done",
+                text=text,
+                duration=duration,
+                redacted=self._reasoning_redacted and not text.strip(),
+            )
+        self._reasoning_active = False
+        self._reasoning_started = None
+        self._reasoning_buf.clear()
+        self._reasoning_redacted = False
+
+    def _handle_model_start(self, event) -> None:
+        self.close_reasoning()
+        self._model_req_started = time.monotonic()
+        req_model = getattr(event, "model", None)
+        req_provider = getattr(event, "model_provider", None)
+        if (
+            self.interactive_render
+            and self.primary_model
+            and req_model
+            and req_model != self.primary_model
+            and req_model != self._fallback_notified
+        ):
+            self._fallback_notified = req_model
+            self.render.event(
+                "model_fallback",
+                primary=self.primary_model,
+                model=req_model,
+                provider=req_provider,
+            )
+        if self.interactive_render:
+            self.render.event("model_start", model=req_model, provider=req_provider)
+        else:
+            self.render.event("model_start")
+
+    def _handle_content(self, event) -> None:
+        if getattr(event, "reasoning_content", None):
+            raw_reasoning = str(event.reasoning_content)
+            if _looks_redacted_blob(raw_reasoning):
+                self._emit_reasoning_chunk("", redacted=True)
+            else:
+                self._emit_reasoning_chunk(raw_reasoning)
+        if getattr(event, "redacted_reasoning_content", None):
+            self._emit_reasoning_chunk("", redacted=True)
+        if getattr(event, "citations", None):
+            self._collect_citations(event.citations)
+        if event.content:
+            self.close_reasoning()
+            self.pieces.append(str(event.content))
+            self.render.event("content", text=str(event.content))
+        if self.interactive_render and getattr(event, "image", None) is not None:
+            self.render.event("media_images", images=[event.image])
+
+    def _handle_tool_event(self, event, on_tool_boundary: Optional[Callable[[], None]]) -> None:
+        self.close_reasoning()
+        if on_tool_boundary is not None:
+            on_tool_boundary()
+        tool = event.tool
+        name = getattr(tool, "tool_name", None) or "tool"
+        call_id = getattr(tool, "tool_call_id", None)
+        key = call_id or name
+        private = {} if not self.interactive_render else {"call_id": call_id}
+        if isinstance(event, agent_events.ToolCallStartedEvent):
+            self.tool_start[key] = time.monotonic()
+            entry = {
+                "tool": name,
+                "args": getattr(tool, "tool_args", None),
+                "result": None,
+                "error": None,
+            }
+            self.tool_log.append(entry)
+            self.tool_log_entries[key] = entry
+            self.render.event("tool_start", tool=name, args=getattr(tool, "tool_args", None), **private)
+        elif isinstance(event, agent_events.ToolCallErrorEvent):
+            result_value = getattr(tool, "result", None)
+            entry = self.tool_log_entries.get(key)
+            if entry is not None:
+                entry["error"] = str(event.error or getattr(tool, "tool_call_error", None) or "工具出错")
+                entry["result"] = result_value
+            if private:
+                private["result"] = result_value
+            self.render.event(
+                "tool_error",
+                tool=name,
+                duration=_tool_duration(tool, self.tool_start.pop(key, None)),
+                error=event.error,
+                **private,
+            )
+        else:
+            result_value = getattr(tool, "result", None)
+            if result_value is None:
+                result_value = getattr(event, "content", None)
+            entry = self.tool_log_entries.get(key)
+            if entry is not None:
+                entry["result"] = result_value
+                error_value = getattr(tool, "tool_call_error", None)
+                if error_value:
+                    entry["error"] = str(error_value)
+            if private:
+                private["result"] = result_value
+                result = private["result"]
+                private["error"] = getattr(tool, "tool_call_error", None) or (
+                    result if isinstance(result, str) and name in _FILE_TOOLS
+                    and result.startswith("Error") else None
+                )
+                if getattr(event, "images", None):
+                    private["images"] = event.images
+            self.render.event(
+                "tool_done",
+                tool=name,
+                duration=_tool_duration(tool, self.tool_start.pop(key, None)),
+                **private,
+            )
+            if name == WAIT_TOOL:
+                batch_note = _batch_change_note(
+                    getattr(tool, "result", None) or getattr(event, "content", None)
+                )
+                if batch_note:
+                    self.render.event("warning", message=batch_note)
+
+    def _handle_model_completed(self, event) -> None:
+        self.close_reasoning()
+        if self.interactive_render and getattr(event, "reasoning_tokens", None):
+            self.render.event("reasoning_tokens", tokens=event.reasoning_tokens)
+        if getattr(event, "input_tokens", None):
+            self.summary["context_tokens"] = event.input_tokens
+        if self.on_usage is not None:
+            # 状态条按请求累计用量与花费；回调出问题不能影响这一轮运行。
+            try:
+                self.on_usage(
+                    tuple(
+                        getattr(event, name, 0) or 0
+                        for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+                    ),
+                    getattr(event, "model_provider", None),
+                )
+            except Exception:
+                logger.exception("usage callback failed")
+        if self.interactive_render:
+            elapsed = time.monotonic() - self._model_req_started if self._model_req_started is not None else None
+            self.render.event(
+                "model_done",
+                model=getattr(event, "model", None),
+                provider=getattr(event, "model_provider", None),
+                input_tokens=getattr(event, "input_tokens", None),
+                output_tokens=getattr(event, "output_tokens", None),
+                total_tokens=getattr(event, "total_tokens", None),
+                reasoning_tokens=getattr(event, "reasoning_tokens", None),
+                cache_read_tokens=getattr(event, "cache_read_tokens", None),
+                cache_write_tokens=getattr(event, "cache_write_tokens", None),
+                ttft=getattr(event, "time_to_first_token", None),
+                duration=elapsed,
+            )
+
+    def _handle_activity_event(self, event) -> bool:
+        if isinstance(event, agent_events.CompactionStartedEvent):
+            self.close_reasoning()
+            if self.interactive_render:
+                self.render.event("activity_start", category="compaction", label=ACTIVITY_LABELS["compaction"])
+            return True
+        if isinstance(event, agent_events.CompactionCompletedEvent):
+            if self.interactive_render:
+                self.render.event(
+                    "activity_done",
+                    category="compaction",
+                    messages_compacted=getattr(event, "messages_compacted", None),
+                    tokens_before=getattr(event, "tokens_before", None),
+                    tokens_after=getattr(event, "tokens_after", None),
+                    archived=getattr(event, "archived", None),
+                )
+            return True
+        if isinstance(event, agent_events.MemoryUpdateStartedEvent):
+            self.close_reasoning()
+            if self.interactive_render:
+                self.render.event("activity_start", category="memory", label=ACTIVITY_LABELS["memory"])
+            return True
+        if isinstance(event, agent_events.MemoryUpdateCompletedEvent):
+            if self.interactive_render:
+                memories = getattr(event, "memories", None) or []
+                self.render.event(
+                    "activity_done",
+                    category="memory",
+                    count=len(memories),
+                    items=_extract_memory_items(memories),
+                )
+            return True
+        if isinstance(event, agent_events.PreHookStartedEvent):
+            if self.interactive_render:
+                name = str(getattr(event, "pre_hook_name", None) or "")
+                self.hook_start[("pre", name)] = time.monotonic()
+                self.render.event(
+                    "activity_start", category="hook", phase="pre", name=name,
+                    label=f"前置钩子 {name}…" if name else "前置钩子…",
+                )
+            return True
+        if isinstance(event, agent_events.PreHookCompletedEvent):
+            if self.interactive_render:
+                name = str(getattr(event, "pre_hook_name", None) or "")
+                started = self.hook_start.pop(("pre", name), None)
+                dur = time.monotonic() - started if started is not None else None
+                self.render.event("activity_done", category="hook", phase="pre", name=name, duration=dur)
+            return True
+        if isinstance(event, agent_events.PostHookStartedEvent):
+            self.close_reasoning()
+            if self.interactive_render:
+                name = str(getattr(event, "post_hook_name", None) or "")
+                self.hook_start[("post", name)] = time.monotonic()
+                self.render.event(
+                    "activity_start", category="hook", phase="post", name=name,
+                    label=f"后置钩子 {name}…" if name else "后置钩子…",
+                )
+            return True
+        if isinstance(event, agent_events.PostHookCompletedEvent):
+            if self.interactive_render:
+                name = str(getattr(event, "post_hook_name", None) or "")
+                started = self.hook_start.pop(("post", name), None)
+                dur = time.monotonic() - started if started is not None else None
+                self.render.event("activity_done", category="hook", phase="post", name=name, duration=dur)
+            return True
+        if isinstance(event, agent_events.CompressionStartedEvent):
+            if self.interactive_render:
+                self.render.event("activity_start", category="compression", label=ACTIVITY_LABELS["compression"])
+            return True
+        if isinstance(event, agent_events.CompressionCompletedEvent):
+            if self.interactive_render:
+                self.render.event(
+                    "activity_done",
+                    category="compression",
+                    tool_results_compressed=getattr(event, "tool_results_compressed", None),
+                    original_size=getattr(event, "original_size", None),
+                    compressed_size=getattr(event, "compressed_size", None),
+                )
+            return True
+        if isinstance(event, agent_events.SessionSummaryStartedEvent):
+            if self.interactive_render:
+                self.render.event(
+                    "activity_start", category="session_summary", label=ACTIVITY_LABELS["session_summary"],
+                )
+            return True
+        if isinstance(event, agent_events.SessionSummaryCompletedEvent):
+            if self.interactive_render:
+                self.render.event("activity_done", category="session_summary")
+            return True
+        if isinstance(event, agent_events.CustomEvent):
+            if self.interactive_render:
+                msg = (
+                    getattr(event, "message", None)
+                    or getattr(event, "label", None)
+                    or getattr(event, "content", None)
+                )
+                if msg:
+                    self.render.event("activity_done", category="custom", message=str(msg))
+            return True
+        return False
+
+    def _handle_run_completed(self, event) -> None:
+        self.close_reasoning()
+        if getattr(event, "citations", None):
+            self._collect_citations(event.citations)
+        if self.interactive_render and self._citations_seen:
+            self.render.event("citations", items=list(self._citations_seen))
+            self._citations_seen.clear()
+            self._citations_keys.clear()
+        if self.interactive_render and getattr(event, "images", None):
+            self.render.event("media_images", images=event.images)
+        if not self.summary.get("cancelled"):
+            self.completed = True
+        metrics = getattr(event, "metrics", None)
+        if metrics is not None:
+            self.summary["tokens"] = getattr(metrics, "total_tokens", 0) or 0
+            self.summary["duration"] = getattr(metrics, "duration", 0) or 0
+            usage = _usage_of(metrics)
+            if usage is not None:
+                self.summary["usage"] = usage
+
+    def _handle_run_error(self, event) -> None:
+        self.close_reasoning()
+        error_type, error_id = identify_event(event)
+        logger.error("run error: error_type=%s error_id=%s message=%s",
+                     error_type, error_id, event.content or "run error")
+        self.summary["error"] = True
+        self.summary["error_type"] = error_type
+        self.summary["error_id"] = error_id
+        self.render.event("error", message=event.content, error_type=error_type, error_id=error_id)
+
+    def _handle_run_cancelled(self) -> None:
+        self.close_reasoning()
+        logger.warning("run cancelled")
+        self.summary["cancelled"] = True
+        self.render.event("cancelled")
+
+    def consume(self, event, *, on_tool_boundary: Optional[Callable[[], None]] = None):
+        """消费单条 Agno 事件；遇到 RunPausedEvent 返回暂停事件，其余返回 None。"""
+        if isinstance(event, agent_events.ModelRequestStartedEvent):
+            self._handle_model_start(event)
+        elif isinstance(event, agent_events.ReasoningStartedEvent):
+            if self.interactive_render and not self._reasoning_active:
+                self._open_reasoning()
+        elif isinstance(event, agent_events.ReasoningContentDeltaEvent):
+            if getattr(event, "reasoning_content", None):
+                self._emit_reasoning_chunk(str(event.reasoning_content))
+        elif isinstance(event, agent_events.ReasoningStepEvent):
+            delta = _extract_reasoning_step_delta(
+                getattr(event, "content", None),
+                getattr(event, "reasoning_content", ""),
+                "".join(self._reasoning_buf),
+            )
+            if delta:
+                self._emit_reasoning_chunk(delta)
+        elif isinstance(event, agent_events.ReasoningCompletedEvent):
+            self.close_reasoning()
+        elif isinstance(event, agent_events.RunContentEvent):
+            self._handle_content(event)
+        elif isinstance(event, (
+            agent_events.ToolCallStartedEvent,
+            agent_events.ToolCallCompletedEvent,
+            agent_events.ToolCallErrorEvent,
+        )) and event.tool:
+            self._handle_tool_event(event, on_tool_boundary)
+        elif isinstance(event, agent_events.ModelRequestCompletedEvent):
+            self._handle_model_completed(event)
+        elif self._handle_activity_event(event):
+            pass
+        elif isinstance(event, agent_events.RunPausedEvent):
+            self.close_reasoning()
+            return event
+        elif isinstance(event, agent_events.RunCompletedEvent):
+            self._handle_run_completed(event)
+        elif isinstance(event, agent_events.RunErrorEvent):
+            self._handle_run_error(event)
+        elif isinstance(event, agent_events.RunCancelledEvent):
+            self._handle_run_cancelled()
+        return None
+
+    def finalize(self, run_id: Optional[str]) -> Dict:
+        self.summary["content"] = "".join(self.pieces)
+        self.summary["tool_log"] = self.tool_log
+        if run_id:
+            self.summary["run_id"] = run_id
+        return self.summary
+
+
 def _drain(
     agent: Agent,
     start_events,
@@ -1245,70 +1779,17 @@ def _drain(
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
-    tool_start: Dict[str, float] = {}
-    hook_start: Dict[tuple, float] = {}
-    tool_log: list = []
-    tool_log_entries: Dict[str, dict] = {}
-    summary: Dict = {"error_type": None, "error_id": None}
-    memory_run_token = None
+    reducer = _EventStreamReducer(
+        render,
+        primary_model=getattr(getattr(agent, "model", None), "id", None),
+        on_usage=on_usage,
+    )
+    summary = reducer.summary
     run_id: Optional[str] = None
-    pieces: list = []
-    completed = False
-    retired_events: list = []  # 被替换下来的旧事件流，保持引用到本轮结束
-    interactive_render = not isinstance(render, (PlainEmitter, JsonEmitter))
-    primary_model = getattr(getattr(agent, "model", None), "id", None)
-    fallback_notified: Optional[str] = None
-    model_req_started: Optional[float] = None
-    reasoning_active = False
-    reasoning_started: Optional[float] = None
-    reasoning_buf: List[str] = []
-    reasoning_redacted = False
-    citations_seen: List[Dict[str, str]] = []
-    citations_keys: Set[tuple] = set()
-
-    def _collect_citations(raw_citations) -> None:
-        if not interactive_render or raw_citations is None:
-            return
-        for item in _extract_citations(raw_citations):
-            dedup = (item.get("title", ""), item.get("url", ""))
-            if dedup not in citations_keys:
-                citations_keys.add(dedup)
-                citations_seen.append(item)
-
-    def _emit_reasoning_chunk(chunk: str = "", *, redacted: bool = False) -> None:
-        nonlocal reasoning_active, reasoning_started, reasoning_redacted
-        if not interactive_render:
-            return
-        if not reasoning_active:
-            reasoning_active = True
-            reasoning_started = time.monotonic()
-            reasoning_buf.clear()
-            reasoning_redacted = False
-            render.event("reasoning_start")
-        if redacted:
-            reasoning_redacted = True
-            render.event("reasoning_delta", text="", redacted=True)
-        elif chunk:
-            reasoning_buf.append(chunk)
-            render.event("reasoning_delta", text=chunk, redacted=False)
-
-    def _close_reasoning() -> None:
-        nonlocal reasoning_active, reasoning_started, reasoning_redacted
-        if not reasoning_active:
-            return
-        duration = max(0.0, time.monotonic() - reasoning_started) if reasoning_started is not None else 0.0
-        text = "".join(reasoning_buf)
-        if interactive_render:
-            render.event(
-                "reasoning_done",
-                text=text,
-                duration=duration,
-                redacted=reasoning_redacted and not text.strip(),
-            )
-        reasoning_active = False
-        reasoning_started = None
-        reasoning_buf.clear()
-        reasoning_redacted = False
+    # 旧事件流留着不关：它的收尾清理会清掉本 run 的取消标志。保持引用到本轮结束，
+    # 免得下面覆盖引用时生成器就被回收，在打取消标志之后才触发清理。
+    retired_events: list = []
+    cancel_scope = handle.get("cancel_scope") if handle is not None else None
 
     def _abort_scope() -> None:
         scope = handle.get("cancel_scope") if handle is not None else None
@@ -1318,417 +1799,145 @@ def _drain(
             except Exception:
                 logger.exception("aborting model cancel scope failed")
 
-    save_token = save_approvals.set({})
-    workflow_save_token = workflow_save_approvals.set({})
-    override_token = approved_overrides.set({})
+    def _trigger_gentle_cancel() -> None:
+        if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
+            # 温和插话的打断点：当前工具结束、或模型要发起新工具时，才请求原生取消。
+            handle["cancel_native"] = True
+            _abort_scope()
+            agent.cancel_run(run_id=run_id)
 
-    parent_token = parent_run_id.set(None)
-    owner_token = batch_owner.set((user_id or "", session_id))
-    cancel_scope = handle.get("cancel_scope") if handle is not None else None
-    scope_token = set_cancel_scope(cancel_scope) if cancel_scope is not None else None
     try:
-        events = start_events()
-        while True:
-            paused = None
-            for event in events:
-                if run_id is None:
-                    run_id = getattr(event, "run_id", None)
-                    if run_id is not None:
-                        parent_run_id.set(run_id)
-                    if memory is not None and isinstance(event, agent_events.RunContinuedEvent):
-                        # Agno 分叉的工具上下文可能还带原 run id；事件给出实际执行的 id。
-                        memory_run_token = memory.continued_run_id.set(run_id)
-                    if run_id is not None and handle is not None:
-                        # 供 REPL 的打断直调 cancel_run；温和插话等工具边界。
-                        handle["run_id"] = run_id
-                        if (handle.get("cancel_requested") and not handle.get("cancel_gentle")
-                                and not handle.get("cancel_native")):
-                            _abort_scope()
-                            agent.cancel_run(run_id=run_id)
-                            handle["cancel_native"] = True
-                if isinstance(event, agent_events.ModelRequestStartedEvent):
-                    _close_reasoning()
-                    model_req_started = time.monotonic()
-                    req_model = getattr(event, "model", None)
-                    req_provider = getattr(event, "model_provider", None)
-                    if (interactive_render and primary_model and req_model
-                            and req_model != primary_model and req_model != fallback_notified):
-                        fallback_notified = req_model
-                        render.event(
-                            "model_fallback", primary=primary_model,
-                            model=req_model, provider=req_provider,
-                        )
-                    if interactive_render:
-                        render.event("model_start", model=req_model, provider=req_provider)
-                    else:
-                        render.event("model_start")
-                elif isinstance(event, agent_events.ReasoningStartedEvent):
-                    if interactive_render and not reasoning_active:
-                        reasoning_active = True
-                        reasoning_started = time.monotonic()
-                        reasoning_buf.clear()
-                        reasoning_redacted = False
-                        render.event("reasoning_start")
-                elif isinstance(event, agent_events.ReasoningContentDeltaEvent):
-                    if getattr(event, "reasoning_content", None):
-                        _emit_reasoning_chunk(str(event.reasoning_content))
-                elif isinstance(event, agent_events.ReasoningStepEvent):
-                    delta = _extract_reasoning_step_delta(
-                        getattr(event, "content", None),
-                        getattr(event, "reasoning_content", ""),
-                        "".join(reasoning_buf),
-                    )
-                    if delta:
-                        _emit_reasoning_chunk(delta)
-                elif isinstance(event, agent_events.ReasoningCompletedEvent):
-                    _close_reasoning()
-                elif isinstance(event, agent_events.RunContentEvent):
-                    if getattr(event, "reasoning_content", None):
-                        raw_reasoning = str(event.reasoning_content)
-                        if _looks_redacted_blob(raw_reasoning):
-                            _emit_reasoning_chunk("", redacted=True)
-                        else:
-                            _emit_reasoning_chunk(raw_reasoning)
-                    if getattr(event, "redacted_reasoning_content", None):
-                        _emit_reasoning_chunk("", redacted=True)
-                    if getattr(event, "citations", None):
-                        _collect_citations(event.citations)
-                    if event.content:
-                        _close_reasoning()
-                        pieces.append(str(event.content))
-                        render.event("content", text=str(event.content))
-                    if interactive_render and getattr(event, "image", None) is not None:
-                        render.event("media_images", images=[event.image])
-                elif isinstance(event, (
-                    agent_events.ToolCallStartedEvent, agent_events.ToolCallCompletedEvent, agent_events.ToolCallErrorEvent,
-                )) and event.tool:
-                    _close_reasoning()
+        with _RunContextScopes(
+            session_id=session_id,
+            user_id=user_id,
+            memory=memory,
+            cancel_scope=cancel_scope,
+        ) as scopes:
+            try:
+                events = start_events()
+                while True:
+                    paused = None
+                    for event in events:
+                        if run_id is None:
+                            run_id = getattr(event, "run_id", None)
+                            scopes.bind_run_id(
+                                run_id,
+                                continued=isinstance(event, agent_events.RunContinuedEvent),
+                            )
+                            if run_id is not None and handle is not None:
+                                # 供 REPL 的打断直调 cancel_run；温和插话等工具边界。
+                                handle["run_id"] = run_id
+                                if (
+                                    handle.get("cancel_requested")
+                                    and not handle.get("cancel_gentle")
+                                    and not handle.get("cancel_native")
+                                ):
+                                    _abort_scope()
+                                    agent.cancel_run(run_id=run_id)
+                                    handle["cancel_native"] = True
+                        paused = reducer.consume(event, on_tool_boundary=_trigger_gentle_cancel)
+                        if paused is not None:
+                            break
+
+                    if paused is None:
+                        reducer.close_reasoning()
+                        break
+
                     if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
-                        # 温和插话的打断点：当前工具结束、或模型要发起新工具时，才请求原生取消。
+                        # 审批暂停点没有正在执行的工具，温和插话在此直接升级为原生取消。
                         handle["cancel_native"] = True
                         _abort_scope()
                         agent.cancel_run(run_id=run_id)
-                    tool = event.tool
-                    name = getattr(tool, "tool_name", None) or "tool"
-                    call_id = getattr(tool, "tool_call_id", None)
-                    key = call_id or name
-                    private = {} if not interactive_render else {"call_id": call_id}
-                    if isinstance(event, agent_events.ToolCallStartedEvent):
-                        tool_start[key] = time.monotonic()
-                        entry = {
-                            "tool": name,
-                            "args": getattr(tool, "tool_args", None),
-                            "result": None,
-                            "error": None,
-                        }
-                        tool_log.append(entry)
-                        tool_log_entries[key] = entry
-                        render.event("tool_start", tool=name, args=getattr(tool, "tool_args", None), **private)
-                    elif isinstance(event, agent_events.ToolCallErrorEvent):
-                        result_value = getattr(tool, "result", None)
-                        entry = tool_log_entries.get(key)
-                        if entry is not None:
-                            entry["error"] = str(event.error or getattr(tool, "tool_call_error", None) or "工具出错")
-                            entry["result"] = result_value
-                        if private:
-                            private["result"] = result_value
+                    if handle is not None and handle.get("cancel_requested"):
+                        summary["error"] = True
                         render.event(
-                            "tool_error", tool=name, duration=_tool_duration(tool, tool_start.pop(key, None)),
-                            error=event.error, **private,
+                            "error",
+                            message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
+                            error_type=None,
+                            error_id=None,
                         )
-                    else:
-                        result_value = getattr(tool, "result", None)
-                        if result_value is None:
-                            result_value = getattr(event, "content", None)
-                        entry = tool_log_entries.get(key)
-                        if entry is not None:
-                            entry["result"] = result_value
-                            error_value = getattr(tool, "tool_call_error", None)
-                            if error_value:
-                                entry["error"] = str(error_value)
-                        if private:
-                            private["result"] = result_value
-                            file_tools = (
-                                "read_file", "list_files", "write_file", "edit_file",
-                                "move_file", "delete_file", "grep", "find",
-                            )
-                            result = private["result"]
-                            private["error"] = getattr(tool, "tool_call_error", None) or (
-                                result if isinstance(result, str) and name in file_tools
-                                and result.startswith("Error") else None
-                            )
-                            if getattr(event, "images", None):
-                                private["images"] = event.images
-                        render.event(
-                            "tool_done", tool=name, duration=_tool_duration(tool, tool_start.pop(key, None)),
-                            **private,
-                        )
-                        if name == WAIT_TOOL:
-                            batch_note = _batch_change_note(
-                                getattr(tool, "result", None) or getattr(event, "content", None)
-                            )
-                            if batch_note:
-                                render.event("warning", message=batch_note)
-                elif isinstance(event, agent_events.ModelRequestCompletedEvent):
-                    _close_reasoning()
-                    if interactive_render and getattr(event, "reasoning_tokens", None):
-                        render.event("reasoning_tokens", tokens=event.reasoning_tokens)
-                    if getattr(event, "input_tokens", None):
-                        summary["context_tokens"] = event.input_tokens
-                    if on_usage is not None:
-                        # 状态条按请求累计用量与花费；回调出问题不能影响这一轮运行。
-                        try:
-                            on_usage(tuple(
-                                getattr(event, name, 0) or 0
-                                for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
-                            ), getattr(event, "model_provider", None))
-                        except Exception:
-                            logger.exception("usage callback failed")
-                    if interactive_render:
-                        elapsed = time.monotonic() - model_req_started if model_req_started is not None else None
-                        render.event(
-                            "model_done",
-                            model=getattr(event, "model", None),
-                            provider=getattr(event, "model_provider", None),
-                            input_tokens=getattr(event, "input_tokens", None),
-                            output_tokens=getattr(event, "output_tokens", None),
-                            total_tokens=getattr(event, "total_tokens", None),
-                            reasoning_tokens=getattr(event, "reasoning_tokens", None),
-                            cache_read_tokens=getattr(event, "cache_read_tokens", None),
-                            cache_write_tokens=getattr(event, "cache_write_tokens", None),
-                            ttft=getattr(event, "time_to_first_token", None),
-                            duration=elapsed,
-                        )
-                elif isinstance(event, agent_events.CompactionStartedEvent):
-                    _close_reasoning()
-                    if interactive_render:
-                        render.event("activity_start", category="compaction", label=ACTIVITY_LABELS["compaction"])
-                elif isinstance(event, agent_events.CompactionCompletedEvent):
-                    if interactive_render:
-                        render.event(
-                            "activity_done",
-                            category="compaction",
-                            messages_compacted=getattr(event, "messages_compacted", None),
-                            tokens_before=getattr(event, "tokens_before", None),
-                            tokens_after=getattr(event, "tokens_after", None),
-                            archived=getattr(event, "archived", None),
-                        )
-                elif isinstance(event, agent_events.MemoryUpdateStartedEvent):
-                    _close_reasoning()
-                    if interactive_render:
-                        render.event("activity_start", category="memory", label=ACTIVITY_LABELS["memory"])
-                elif isinstance(event, agent_events.MemoryUpdateCompletedEvent):
-                    if interactive_render:
-                        memories = getattr(event, "memories", None) or []
-                        render.event(
-                            "activity_done",
-                            category="memory",
-                            count=len(memories),
-                            items=_extract_memory_items(memories),
-                        )
-                elif isinstance(event, agent_events.PreHookStartedEvent):
-                    if interactive_render:
-                        name = str(getattr(event, "pre_hook_name", None) or "")
-                        hook_start[("pre", name)] = time.monotonic()
-                        render.event(
-                            "activity_start", category="hook", phase="pre", name=name,
-                            label=f"前置钩子 {name}…" if name else "前置钩子…",
-                        )
-                elif isinstance(event, agent_events.PreHookCompletedEvent):
-                    if interactive_render:
-                        name = str(getattr(event, "pre_hook_name", None) or "")
-                        started = hook_start.pop(("pre", name), None)
-                        dur = time.monotonic() - started if started is not None else None
-                        render.event("activity_done", category="hook", phase="pre", name=name, duration=dur)
-                elif isinstance(event, agent_events.PostHookStartedEvent):
-                    _close_reasoning()
-                    if interactive_render:
-                        name = str(getattr(event, "post_hook_name", None) or "")
-                        hook_start[("post", name)] = time.monotonic()
-                        render.event(
-                            "activity_start", category="hook", phase="post", name=name,
-                            label=f"后置钩子 {name}…" if name else "后置钩子…",
-                        )
-                elif isinstance(event, agent_events.PostHookCompletedEvent):
-                    if interactive_render:
-                        name = str(getattr(event, "post_hook_name", None) or "")
-                        started = hook_start.pop(("post", name), None)
-                        dur = time.monotonic() - started if started is not None else None
-                        render.event("activity_done", category="hook", phase="post", name=name, duration=dur)
-                elif isinstance(event, agent_events.CompressionStartedEvent):
-                    if interactive_render:
-                        render.event("activity_start", category="compression", label=ACTIVITY_LABELS["compression"])
-                elif isinstance(event, agent_events.CompressionCompletedEvent):
-                    if interactive_render:
-                        render.event(
-                            "activity_done",
-                            category="compression",
-                            tool_results_compressed=getattr(event, "tool_results_compressed", None),
-                            original_size=getattr(event, "original_size", None),
-                            compressed_size=getattr(event, "compressed_size", None),
-                        )
-                elif isinstance(event, agent_events.SessionSummaryStartedEvent):
-                    if interactive_render:
-                        render.event("activity_start", category="session_summary", label=ACTIVITY_LABELS["session_summary"])
-                elif isinstance(event, agent_events.SessionSummaryCompletedEvent):
-                    if interactive_render:
-                        render.event("activity_done", category="session_summary")
-                elif isinstance(event, agent_events.CustomEvent):
-                    if interactive_render:
-                        msg = (
-                            getattr(event, "message", None)
-                            or getattr(event, "label", None)
-                            or getattr(event, "content", None)
-                        )
-                        if msg:
-                            render.event("activity_done", category="custom", message=str(msg))
-                elif isinstance(event, agent_events.RunPausedEvent):
-                    _close_reasoning()
-                    paused = event
-                    break
-                elif isinstance(event, agent_events.RunCompletedEvent):
-                    _close_reasoning()
-                    if getattr(event, "citations", None):
-                        _collect_citations(event.citations)
-                    if interactive_render and citations_seen:
-                        render.event("citations", items=list(citations_seen))
-                        citations_seen.clear()
-                        citations_keys.clear()
-                    if interactive_render and getattr(event, "images", None):
-                        render.event("media_images", images=event.images)
-                    if not summary.get("cancelled"):
-                        completed = True
-                    metrics = getattr(event, "metrics", None)
-                    if metrics is not None:
-                        summary["tokens"] = getattr(metrics, "total_tokens", 0) or 0
-                        summary["duration"] = getattr(metrics, "duration", 0) or 0
-                        usage = _usage_of(metrics)
-                        if usage is not None:
-                            summary["usage"] = usage
-                elif isinstance(event, agent_events.RunErrorEvent):
-                    _close_reasoning()
-                    error_type, error_id = identify_event(event)
-                    logger.error("run error: error_type=%s error_id=%s message=%s",
-                                 error_type, error_id, event.content or "run error")
-                    summary["error"] = True
-                    summary["error_type"] = error_type
-                    summary["error_id"] = error_id
-                    render.event("error", message=event.content,
-                                 error_type=error_type, error_id=error_id)
-                elif isinstance(event, agent_events.RunCancelledEvent):
-                    _close_reasoning()
-                    logger.warning("run cancelled")
-                    summary["cancelled"] = True
-                    render.event("cancelled")
+                        break
 
-            if paused is None:
-                _close_reasoning()
-                break
+                    # 旧事件流留着不关：它的收尾清理会清掉本 run 的取消标志。保持引用到本轮结束，
+                    # 免得下面覆盖引用时生成器就被回收，在打取消标志之后才触发清理。
+                    retired_events.append(events)
 
-            if handle is not None and handle.get("cancel_requested") and not handle.get("cancel_native"):
-                # 审批暂停点没有正在执行的工具，温和插话在此直接升级为原生取消。
-                handle["cancel_native"] = True
+                    requirements = paused.requirements or []
+                    approve_requirements(
+                        requirements, approved, render, judge_base=judge_base,
+                        judge_mode=judge_mode, confirm_detail=confirm_detail,
+                        memory=memory, tool_allows=tool_allows,
+                        delegate_describer=_describer_for(agent, DELEGATE_TOOL),
+                        run_workflow_describer=_run_workflow_describer_for(agent),
+                        approval=approval,
+                        sandbox_available=sandbox_available,
+                        sandbox_policy_obj=sandbox_policy_obj,
+                        tool_meta_lookup=lambda tool_name: _tool_meta_for(agent, tool_name),
+                    )
+                    if handle is not None and handle.get("cancel_requested"):
+                        summary["error"] = True
+                        render.event(
+                            "error",
+                            message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
+                            error_type=None,
+                            error_id=None,
+                        )
+                        break
+                    events = agent.continue_run(
+                        run_id=paused.run_id,
+                        requirements=requirements,
+                        # 从 run_id 继续必须带 session_id，否则 Agno 直接拒绝。
+                        session_id=session_id,
+                        user_id=user_id,
+                        stream=True,
+                        stream_events=True,
+                        metadata=metadata,
+                    )
+            except KeyboardInterrupt:
                 _abort_scope()
-                agent.cancel_run(run_id=run_id)
-            if handle is not None and handle.get("cancel_requested"):
+                if handle is not None:
+                    handle["cancel_requested"] = True
+                if run_id:
+                    try:
+                        agent.cancel_run(run_id=run_id)
+                    except Exception as exc:
+                        error_type, error_id = identify_exc(exc)
+                        logger.exception("cancel request failed: error_type=%s error_id=%s",
+                                         error_type, error_id)
+                        render.event("error", message=f"取消请求失败：{exc}",
+                                     error_type=error_type, error_id=error_id)
                 summary["error"] = True
-                render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
-                             error_type=None, error_id=None)
-                break
-
-            # 旧事件流留着不关：它的收尾清理会清掉本 run 的取消标志。保持引用到本轮结束，
-            # 免得下面覆盖引用时生成器就被回收，在打取消标志之后才触发清理。
-            retired_events.append(events)
-
-            requirements = paused.requirements or []
-            approve_requirements(
-                requirements, approved, render, judge_base=judge_base,
-                judge_mode=judge_mode, confirm_detail=confirm_detail,
-                memory=memory, tool_allows=tool_allows,
-                delegate_describer=_describer_for(agent, DELEGATE_TOOL),
-                run_workflow_describer=_run_workflow_describer_for(agent),
-                approval=approval,
-                sandbox_available=sandbox_available,
-                sandbox_policy_obj=sandbox_policy_obj,
-                tool_meta_lookup=lambda tool_name: _tool_meta_for(agent, tool_name),
-            )
-            if handle is not None and handle.get("cancel_requested"):
-                summary["error"] = True
-                render.event("error", message="运行在审批时暂停；已请求取消，但尚未确认取消完成",
-                             error_type=None, error_id=None)
-                break
-            events = agent.continue_run(
-                run_id=paused.run_id,
-                requirements=requirements,
-                # 从 run_id 继续必须带 session_id，否则 Agno 直接拒绝。
-                session_id=session_id,
-                user_id=user_id,
-                stream=True,
-                stream_events=True,
-                metadata=metadata,
-            )
-    except KeyboardInterrupt:
-        _abort_scope()
-        if handle is not None:
-            handle["cancel_requested"] = True
-        if run_id:
-            try:
-                agent.cancel_run(run_id=run_id)
+                summary["interrupted"] = True
+                summary["error_type"] = "KeyboardInterrupt"
+                summary["error_id"] = None
+                render.event("error", message="已中断事件消费；无法确认运行已取消",
+                             error_type="KeyboardInterrupt", error_id=None)
             except Exception as exc:
                 error_type, error_id = identify_exc(exc)
-                logger.exception("cancel request failed: error_type=%s error_id=%s",
-                                 error_type, error_id)
-                render.event("error", message=f"取消请求失败：{exc}",
-                             error_type=error_type, error_id=error_id)
-        summary["error"] = True
-        summary["interrupted"] = True
-        summary["error_type"] = "KeyboardInterrupt"
-        summary["error_id"] = None
-        render.event("error", message="已中断事件消费；无法确认运行已取消",
-                     error_type="KeyboardInterrupt", error_id=None)
-    except Exception as exc:
-        error_type, error_id = identify_exc(exc)
-        logger.exception("run failed: error_type=%s error_id=%s", error_type, error_id)
-        emit_run_failed({"error": str(exc)})
-        summary["error"] = True
-        summary["error_type"] = error_type
-        summary["error_id"] = error_id
-        render.event("error", message=str(exc), error_type=error_type, error_id=error_id)
+                logger.exception("run failed: error_type=%s error_id=%s", error_type, error_id)
+                emit_run_failed({"error": str(exc)})
+                summary["error"] = True
+                summary["error_type"] = error_type
+                summary["error_id"] = error_id
+                render.event("error", message=str(exc), error_type=error_type, error_id=error_id)
     finally:
-        save_approvals.reset(save_token)
-        workflow_save_approvals.reset(workflow_save_token)
-        approved_overrides.reset(override_token)
-        parent_run_id.reset(parent_token)
-        batch_owner.reset(owner_token)
-        if scope_token is not None:
-            reset_cancel_scope(scope_token)
-        if memory is not None and memory_run_token is not None:
-            memory.continued_run_id.reset(memory_run_token)
         if handle is not None and handle.get("cancel_requested") and not (
-            summary.get("cancelled") or summary.get("error") or completed
+            summary.get("cancelled") or summary.get("error") or reducer.completed
         ):
             summary["error"] = True
             render.event("error", message="已请求取消，但未收到运行终态",
                          error_type=None, error_id=None)
-        if not completed and not summary.get("cancelled") and not summary.get("error"):
+        if not reducer.completed and not summary.get("cancelled") and not summary.get("error"):
             # 流自然结束却没有终态事件：不能当作成功，也不能自动派发队列。
             summary["error"] = True
             render.event("error", message="运行未收到终态事件；结果不可确认",
                          error_type=None, error_id=None)
-        if pieces and (summary.get("cancelled") or summary.get("interrupted") or (
-            handle is not None and handle.get("cancel_requested") and not completed
+        if reducer.pieces and (summary.get("cancelled") or summary.get("interrupted") or (
+            handle is not None and handle.get("cancel_requested") and not reducer.completed
         )):
-            message = "已输出的部分内容未确认保存，不能保证下一轮可见"
-            if isinstance(render, (PlainEmitter, JsonEmitter)):
-                print(message, file=sys.stderr)
-            else:
-                render.event("warning", message=message)
+            _emit_partial_warning(render, "已输出的部分内容未确认保存，不能保证下一轮可见")
         try:
             render.close()
         except Exception:
             logger.exception("render close failed")
-    summary["content"] = "".join(pieces)
-    summary["tool_log"] = tool_log
-    if run_id:
-        summary["run_id"] = run_id
-    return summary
+    return reducer.finalize(run_id)

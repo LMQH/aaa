@@ -1,13 +1,11 @@
 """POSIX 沙箱适配器共享的进程组执行与结果归类内部辅助。"""
 
-import os
-import signal
 import subprocess
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
 from ..boundary.policy import MODE_FULL, SandboxPolicy
-from ._process import communicate_with_cancel
+from ._process import run_managed_subprocess
 from .types import (
     SandboxProbe,
     SandboxResult,
@@ -15,13 +13,6 @@ from .types import (
     denial_reason,
     is_write_denial_stderr,
 )
-
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
 
 
 def run_posix_subprocess(
@@ -33,22 +24,21 @@ def run_posix_subprocess(
     timeout: Optional[float],
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> tuple[int, bytes, bytes, Optional[str]]:
-    """在独立进程组中执行子进程；返回 `(rc, stdout, stderr, state)`，超时或取消强杀整棵进程树。"""
-    proc = subprocess.Popen(
-        list(argv),
-        cwd=str(cwd),
-        env=dict(env) if env is not None else None,
-        stdin=subprocess.PIPE if stdin is not None else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
+    """在独立进程组中执行子进程；返回 `(rc, stdout, stderr, state)`，超时或取消终止整棵进程树。"""
+    res = run_managed_subprocess(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin_data=stdin,
+        timeout=timeout,
+        cancel_check=cancel_check,
     )
-    stdout, stderr, state = communicate_with_cancel(
-        proc, timeout=timeout, cancel_check=cancel_check, kill=_kill_group, input=stdin,
-    )
-    if state == "timeout":
-        raise subprocess.TimeoutExpired(list(argv), timeout)
-    return proc.returncode, stdout or b"", stderr or b"", state
+    if res.status == "failed":
+        if res.reason and "timeout" in res.reason.lower():
+            raise subprocess.TimeoutExpired(list(argv), timeout)
+        raise OSError(res.reason or "subprocess failed")
+    state = "cancelled" if res.status == "cancelled" else None
+    return (res.exit_code if res.exit_code is not None else -1), res.stdout, res.stderr, state
 
 
 def run_sandboxed_posix(
@@ -73,37 +63,35 @@ def run_sandboxed_posix(
         wrapped = wrap_fn(argv, cwd=cwd, policy=policy)
     except SandboxUnavailableError as exc:
         return SandboxResult(status="unavailable", reason=str(exc))
-    try:
-        rc, stdout, stderr, state = run_posix_subprocess(
-            wrapped, cwd=cwd, env=env, stdin=stdin, timeout=timeout,
-            cancel_check=cancel_check,
-        )
-    except subprocess.TimeoutExpired:
-        return SandboxResult(status="failed", reason=f"timeout after {timeout}s")
-    except OSError as exc:
-        return SandboxResult(status="failed", reason=str(exc))
-    if state == "cancelled":
-        return SandboxResult(
-            status="cancelled", exit_code=rc, stdout=stdout, stderr=stderr,
-            reason="cancelled by user",
-        )
 
+    res = run_managed_subprocess(
+        wrapped,
+        cwd=cwd,
+        env=env,
+        stdin_data=stdin,
+        timeout=timeout,
+        cancel_check=cancel_check,
+    )
+    if res.status in ("failed", "cancelled"):
+        return res
+
+    rc = res.exit_code if res.exit_code is not None else 0
     if policy.mode != MODE_FULL and rc != 0:
-        err_lower = stderr.decode("utf-8", errors="replace").lower()
-        if unavailable_stderr_fn(err_lower):
+        err_text = res.stderr.decode("utf-8", errors="replace")
+        if unavailable_stderr_fn(err_text.lower()):
             return SandboxResult(
                 status="unavailable",
                 exit_code=rc,
-                stdout=stdout,
-                stderr=stderr,
-                reason=stderr.decode("utf-8", errors="replace").strip(),
+                stdout=res.stdout,
+                stderr=res.stderr,
+                reason=err_text.strip(),
             )
-        if is_write_denial_stderr(stderr):
+        if is_write_denial_stderr(res.stderr):
             return SandboxResult(
                 status="denied",
                 exit_code=rc,
-                stdout=stdout,
-                stderr=stderr,
-                reason=denial_reason(policy, stderr),
+                stdout=res.stdout,
+                stderr=res.stderr,
+                reason=denial_reason(policy, res.stderr),
             )
-    return SandboxResult(status="ok", exit_code=rc, stdout=stdout, stderr=stderr)
+    return res
