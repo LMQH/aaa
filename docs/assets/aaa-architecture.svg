@@ -355,7 +355,7 @@
       <!-- aaa Right Box -->
       <rect x="344" y="10" width="448" height="64" rx="8" class="aaa-box"/>
       <text x="356" y="29" class="sub-hdr">会话、记忆与知识分立 <tspan class="mono" font-size="10.5" fill="#c7b5ff">context · sessions · memory · knowledge</tspan></text>
-      <text x="356" y="47" class="body-txt"><tspan class="mono" fill="#dceeff">sessions.db</tspan> / <tspan class="mono" fill="#dceeff">/fork</tspan> 分叉与目录索引；知识库主动检索带出处</text>
+      <text x="356" y="47" class="body-txt"><tspan class="mono" fill="#dceeff">sessions.db</tspan> · <tspan class="mono" fill="#dceeff">/fork</tspan> 分叉与目录索引；知识库主动检索带出处</text>
       <text x="356" y="63" class="body-txt">外置记忆协议 / <tspan class="mono" fill="#e1c1ff">miniviking</tspan>（默认关闭 · 启用外置时不启内置）</text>
     </g>
 
