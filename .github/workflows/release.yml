@@ -1,8 +1,10 @@
 name: release
 
 # 发版门：tag 由 scripts/release.py 创建，CI 不创建 tag。
-# 只响应手动 dispatch + confirm=RELEASE；build 在 environment: release 审批后执行；
-# draft-release 只建草稿，正式发布由 owner 手动点击。
+# 只响应手动 dispatch + confirm=RELEASE；build 在 environment: release 审批后执行并产出唯一权威构建物；
+# smoke / draft-release / publish-testpypi / publish-pypi 共享同一构建物并校验 SHA256SUMS；
+# draft-release 只建草稿，正式 Release 由 owner 手动点击；
+# TestPyPI / PyPI 发布通过 OIDC Trusted Publishing 执行，经独立 Environment 门控，不存长效 Token。
 
 on:
   workflow_dispatch:
@@ -10,9 +12,21 @@ on:
       tag:
         description: 已存在且经 owner 确认的版本 tag（如 v0.3.0）
         required: true
+        type: string
       confirm:
-        description: 输入 RELEASE 才允许构建
+        description: 输入 RELEASE 才允许执行发布流水线
         required: true
+        type: string
+      publish_target:
+        description: 发布目标（draft-only 仅草稿 Release；testpypi 仅彩排；pypi 草稿+正式 PyPI；testpypi-and-pypi 草稿+TestPyPI+审批后正式 PyPI）
+        required: true
+        default: draft-only
+        type: choice
+        options:
+          - draft-only
+          - testpypi
+          - pypi
+          - testpypi-and-pypi
 
 concurrency:
   group: release-${{ github.event.inputs.tag }}
@@ -26,17 +40,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      TAG: ${{ github.event.inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
-      - name: Resolve tag
-        run: echo "TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_ENV"
       - name: Verify tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,30 +70,45 @@ jobs:
     environment: release
     permissions:
       contents: read
+    env:
+      TAG: ${{ github.event.inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
-      - name: Resolve tag
-        run: echo "TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_ENV"
       - name: Build
-        run: uv build
+        run: |
+          rm -rf dist
+          uv build
       - name: Verify version equals tag
         run: |
           version=$(unzip -p dist/*.whl '*/METADATA' | sed -n 's/^Version: //p')
           test "$version" = "${TAG#v}" || { echo "版本 $version 与 tag $TAG 不一致"; exit 1; }
       - name: Checksums
-        run: cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS
+        run: |
+          cd dist
+          LC_ALL=C sha256sum *.whl *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
       - name: Install smoke (ubuntu)
         run: |
           uv tool install --force dist/*.whl
           version=$(PATH="$(uv tool dir --bin):$PATH" aaa --version)
           test "$version" = "aaa ${TAG#v}" || { echo "CLI 版本 $version 与 tag $TAG 不一致"; exit 1; }
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
 
   smoke:
     needs: build
@@ -96,38 +125,56 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.inputs.tag }}
-          fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
-      - name: Build and install (POSIX)
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Verify checksums and install (POSIX)
         if: runner.os != 'Windows'
         run: |
-          uv build
           cd dist
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum *.whl *.tar.gz > SHA256SUMS
+            sha256sum -c SHA256SUMS
           else
-            shasum -a 256 *.whl *.tar.gz > SHA256SUMS
+            shasum -a 256 -c SHA256SUMS
           fi
+          expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
+          actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
+          test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
+          test "$expected_count" = "$actual_count" || { echo "产物数量与 SHA256SUMS 不一致"; exit 1; }
           cd ..
           sh scripts/install.sh --wheel dist/*.whl
           version=$(PATH="$(uv tool dir --bin):$PATH" aaa --version)
           test "$version" = "aaa ${TAG#v}" || { echo "CLI 版本 $version 与 tag $TAG 不一致"; exit 1; }
-      - name: Build and install (Windows)
+      - name: Verify checksums and install (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          uv build
           Push-Location dist
+          $entries = @{}
+          foreach ($raw in (Get-Content -Path SHA256SUMS -Encoding ASCII)) {
+            $line = $raw.Trim()
+            if (-not $line) { continue }
+            $parts = $line -split "\s+", 2
+            if ($parts.Count -ne 2) { throw "SHA256SUMS 格式错误: $line" }
+            $entries[$parts[1].Trim().TrimStart("*")] = $parts[0].Trim().ToLowerInvariant()
+          }
+          if ($entries.Count -lt 2) { throw "SHA256SUMS 条目不足" }
+          $dists = @(Get-ChildItem -File | Where-Object { $_.Name -like "*.whl" -or $_.Name -like "*.tar.gz" })
+          if ($dists.Count -ne $entries.Count) { throw "产物数量与 SHA256SUMS 不一致" }
+          foreach ($file in $dists) {
+            if (-not $entries.ContainsKey($file.Name)) { throw "SHA256SUMS 缺少条目: $($file.Name)" }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            if ($actual -ne $entries[$file.Name]) { throw "SHA256 校验失败: $($file.Name)" }
+          }
           $wheel = Get-ChildItem *.whl | Select-Object -First 1
-          $tarball = Get-ChildItem *.tar.gz | Select-Object -First 1
-          @($wheel, $tarball) | ForEach-Object {
-            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
-            "$hash  $($_.Name)"
-          } | Set-Content -Encoding ASCII SHA256SUMS
+          if (-not $wheel) { throw "未找到 wheel 产物" }
           Pop-Location
           $wheelPath = (Resolve-Path (Join-Path dist $wheel.Name)).Path
           cmd /c scripts\install.cmd -Wheel $wheelPath
@@ -144,27 +191,114 @@ jobs:
 
   draft-release:
     needs: smoke
+    if: github.event.inputs.publish_target != 'testpypi'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ github.event.inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.inputs.tag }}
-          fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          python-version: "3.13"
-      - name: Resolve tag
-        run: echo "TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_ENV"
-      - name: Build
-        run: uv build
-      - name: Checksums
-        run: cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS
+          name: release-dist
+          path: dist
+      - name: Verify checksums
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
+          actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
+          test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
+          test "$expected_count" = "$actual_count" || { echo "产物数量与 SHA256SUMS 不一致"; exit 1; }
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$TAG" --draft --title "$TAG" --generate-notes \
             dist/*.whl dist/*.tar.gz scripts/install.sh scripts/uninstall.sh scripts/install.ps1 scripts/uninstall.ps1 scripts/install.cmd scripts/uninstall.cmd dist/SHA256SUMS
+
+  publish-testpypi:
+    needs: smoke
+    if: github.event.inputs.publish_target == 'testpypi' || github.event.inputs.publish_target == 'testpypi-and-pypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/amaterasu-agno-agent/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Verify checksums and stage distributions
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
+          actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
+          test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
+          test "$expected_count" = "$actual_count" || { echo "产物数量与 SHA256SUMS 不一致"; exit 1; }
+          cd ..
+          rm -rf publish-dist
+          mkdir -p publish-dist
+          cp dist/*.whl dist/*.tar.gz publish-dist/
+      - name: Publish to TestPyPI (OIDC)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: publish-dist
+          verify-metadata: true
+          print-hash: true
+          attestations: true
+          skip-existing: true
+
+  publish-pypi:
+    needs: [smoke, draft-release, publish-testpypi]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.smoke.result == 'success' &&
+      needs.draft-release.result == 'success' &&
+      (
+        (github.event.inputs.publish_target == 'pypi' && needs.publish-testpypi.result == 'skipped') ||
+        (github.event.inputs.publish_target == 'testpypi-and-pypi' && needs.publish-testpypi.result == 'success')
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/amaterasu-agno-agent/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Verify checksums and stage distributions
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
+          actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
+          test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
+          test "$expected_count" = "$actual_count" || { echo "产物数量与 SHA256SUMS 不一致"; exit 1; }
+          cd ..
+          rm -rf publish-dist
+          mkdir -p publish-dist
+          cp dist/*.whl dist/*.tar.gz publish-dist/
+      - name: Publish to PyPI (OIDC)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: publish-dist
+          verify-metadata: true
+          print-hash: true
+          attestations: true
+          skip-existing: false

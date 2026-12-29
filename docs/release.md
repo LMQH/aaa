@@ -1,6 +1,6 @@
 # 构建与发布
 
-状态：**发版门已就绪，尚未发版**（`v0.1.0` 首发标准见 [`product-design.md`](product-design.md)）。tag 由 `scripts/release.py` 创建，CI 不创建 tag；release workflow 只允许手动 dispatch + `confirm=RELEASE` + `environment: release` 审批；`SHA256SUMS` 已接入安装校验；GitHub 已配置 `main`/`v*` ruleset 与 environment required reviewers。
+状态：**已发版至 `v0.2.2`，发版门与 PyPI Trusted Publishing（OIDC）流水线已接入**（首次启用 OIDC 发布前需由 owner 完成一次 PyPI / TestPyPI 网页端绑定与 GitHub Environment 配置，见第七节）。tag 由 `scripts/release.py` 创建，CI 不创建 tag；`release.yml` 只允许手动 dispatch + `confirm=RELEASE` + `publish_target` 目标开关，经 `release` / `testpypi` / `pypi` 三层 Environment 分级门控；`build` 产出唯一权威构建物并由下游共享与校验 `SHA256SUMS`。
 
 ## 一、定位与边界
 
@@ -17,9 +17,9 @@
 
 | 渠道 | 内容 | 定位 |
 |---|---|---|
-| GitHub Release | wheel + sdist + `install.sh` + `uninstall.sh` + `install.ps1` + `uninstall.ps1` + `install.cmd` + `uninstall.cmd` + `SHA256SUMS` | **首版主渠道**：CI 三平台冒烟并生成草稿 Release，产出唯一构建物 |
-| testPyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent` | **首版发前彩排**：本机 `uv publish` 验证元数据与上传流程，不向普通用户主推 |
-| PyPI | 同草稿 Release 的 wheel + sdist，包名 `amaterasu-agno-agent`，命令名 `aaa` | **首版正式渠道**：包名已拍板不改；`testPyPI` 彩排通过后，由本机用同一份产物直接正式发布 |
+| GitHub Release | wheel + sdist + `install.sh` + `uninstall.sh` + `install.ps1` + `uninstall.ps1` + `install.cmd` + `uninstall.cmd` + `SHA256SUMS` | **主渠道**：CI 单次构建唯一权威产物，三平台冒烟后生成草稿 Release，由 owner 手动发布 |
+| TestPyPI | 与草稿 Release 字节一致的 wheel + sdist，包名 `amaterasu-agno-agent` | **发前彩排**：经 `release.yml` 的 `publish-testpypi` 作业（`environment: testpypi`，OIDC）上传，不向普通用户主推 |
+| PyPI | 与草稿 Release 字节一致的 wheel + sdist，包名 `amaterasu-agno-agent`，命令名 `aaa` | **正式渠道**：包名已拍板不改；经 `release.yml` 的 `publish-pypi` 作业（`environment: pypi` 审批，OIDC + PEP 740 attestations）发布 |
 | Homebrew tap | 指向 PyPI 的 formula | 后续可选，首版不做 |
 
 明确不做：原生单文件二进制（每平台 ~150MB + 签名公证）、Docker 镜像、zipapp、预览包通道。
@@ -41,7 +41,7 @@ scripts/
   skills/release/    # Agent 操作规程（SKILL.md）
 .github/workflows/
   ci.yml             # push / PR：离线回归 + 密钥扫描 + lint
-  release.yml        # 手动 dispatch：preflight → 审批 → 构建/冒烟 → 草稿 Release
+  release.yml        # 手动 dispatch：preflight -> release 审批构建 -> 三平台冒烟 -> 草稿 Release / OIDC 发布
 docs/release.md      # 本文
 ```
 
@@ -89,16 +89,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
    校验：工作区干净、在 `main`、与 `origin/main` 同步、tag 未被占用（本地与远端）、版本号合法、`uv sync --frozen --extra embedding` 与 `./tests/run.sh` 通过。
 2. `python scripts/release.py tag vX.Y.Z`
    非交互：先跑同一 preflight，再创建 annotated tag；有 `origin` 时推送 `main` 与 tag。**调用前必须取得 owner 对该版本号的明确确认**（见 `AGENTS.md` 授权与决定权）；CI 不创建 tag；推送后不再重跑本步骤，失败只修 forward。
-3. 在 GitHub 手动 dispatch `release.yml`，输入 tag 与 `RELEASE`；preflight 校验 annotated tag 与 `main` 祖先链，`environment: release` 审批后构建、三平台冒烟（Ubuntu / macOS / Windows）、生成草稿 Release。
-4. `python scripts/release.py verify vX.Y.Z`
-   校验：本地产物与 `SHA256SUMS`；有 `gh` 时校验 Release 资产齐全。
-5. 下载草稿 Release 中的 `*.whl` 与 `*.tar.gz`，在本地用 `uv publish` 先上传 `testPyPI` 彩排验流程，通过后再将同一份产物直接上传正式 `PyPI`（并用 `uv tool install amaterasu-agno-agent==X.Y.Z` 验证安装），最后由 owner 手动发布 GitHub 草稿 Release；`install.sh` / `install.ps1` 下载后校验 `SHA256SUMS`，校验失败不安装。
+3. 在 GitHub 手动 dispatch `release.yml`，输入 `tag`、`confirm=RELEASE` 与 `publish_target`（默认 `draft-only`，防止误发正式 PyPI）：
+   - `draft-only`：preflight 校验 annotated tag 与 `main` 祖先链 -> `environment: release` 审批后单次 `uv build` 产出唯一权威构建物 -> 三平台冒烟 -> 生成草稿 Release。
+   - `testpypi`：preflight -> 构建唯一权威产物 -> 三平台冒烟 -> `environment: testpypi` OIDC 上传 TestPyPI（不建草稿 Release，避免占位影响后续正式跑）。
+   - `testpypi-and-pypi`（推荐完整发版路径）：同一 run 内单次构建 -> 三平台冒烟 -> 生成草稿 Release 与 TestPyPI OIDC 彩排 -> `publish-pypi` 暂停在 `environment: pypi` 等待 owner 审批；owner 验完草稿 Release 与 TestPyPI 安装后点击审批，同一份字节一致产物经 OIDC 直发正式 PyPI。
+   - `pypi`：跳过 TestPyPI，草稿 Release 完成后在 `environment: pypi` 审批后直接经 OIDC 发布正式 PyPI。
+4. 验证发布结果：
+   - TestPyPI 彩排验证：`uv tool install --force --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple amaterasu-agno-agent==X.Y.Z` 与 `aaa --version`。
+   - 草稿 Release 资产核对：`python scripts/release.py verify vX.Y.Z`（校验本地产物与 `SHA256SUMS`，有 `gh` 时校验 Release 资产齐全）。
+   - 正式 PyPI 验证：`uv tool install --force amaterasu-agno-agent==X.Y.Z` 与 `aaa --version`。
+5. 确认草稿 Release 与 PyPI 安装无误后，由 owner 手动点击发布 GitHub 草稿 Release；`install.sh` / `install.ps1` 下载后校验 `SHA256SUMS`，校验失败不安装。
 
 语义化约定（pre-1.0）：`minor` 允许破坏性变更，`patch` 只含修复与新增；`major` 暂不使用。变更描述由 owner 维护的 `CHANGELOG` 承载，不由脚本生成。
 
 ## 六、CI 设计（两级）
 
-状态：`ci.yml` / `release.yml` 已落地（2026-11-23）；第三方 action 固定到 commit SHA；发版 tag 由 `scripts/release.py` 创建，CI 不创建 tag；release 只构建并生成草稿，发布由 owner 决定；testPyPI / PyPI 上传由本机 `uv publish` 完成（`v0.2.1` 已验证），CI OIDC 自动发布留待后续批次。
+状态：`ci.yml` / `release.yml` 已落地；所有外部 Action 均 pin 到完整 40 位 commit SHA；发版 tag 由 `scripts/release.py` 创建，CI 不创建 tag；`release.yml` 已消除重复构建并接入 PyPI / TestPyPI Trusted Publishing（OIDC），待 owner 完成网页端一次性绑定与 Environment 配置后即可全程免长效 Token 发布。
 
 **`ci.yml`（push / PR）**
 
@@ -106,30 +112,79 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 - 不跑真实渠道 e2e：需要密钥、会花钱、依赖外网。
 - `concurrency` 按 ref 取消旧跑。
 
-**`release.yml`（仅 `workflow_dispatch(tag, confirm)`）**
+**`release.yml`（仅 `workflow_dispatch(tag, confirm, publish_target)`）**
 
-| job | 依赖 | 内容 |
-|---|---|---|
-| `preflight` | — | 校验 annotated tag、`main` 祖先链；`uv sync --frozen --extra embedding` 与 `./tests/run.sh` |
-| `build` | preflight | `environment: release` 审批；`uv build`；版本等于 tag；生成 `SHA256SUMS`；ubuntu 安装冒烟 |
-| `smoke` | build | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel`（调用 `install.ps1`）校验并安装，断言 `aaa --version` 输出等于 tag 派生版本 |
-| `draft-release` | smoke | 建草稿 Release 上传资产；不自动发布 |
-`testPyPI` 彩排与正式 `PyPI` 上传均由本机对草稿 Release 产物执行 `uv publish`（`v0.2.1` 已执行并验证安装），暂不固化进 `release.yml`；CI 自动 OIDC 发布（Trusted Publishing）与自动 e2e job 留待后续批次。
+| job | 依赖 | Environment / 权限 | 内容 |
+|---|---|---|---|
+| `preflight` | — | `contents: read` | 校验 `confirm=RELEASE`、annotated tag、`main` 祖先链；`uv sync --frozen --extra embedding` 与 `./tests/run.sh` |
+| `build` | `preflight` | `environment: release`（owner 审批）；`contents: read` | 唯一 `uv build`；校验 wheel 版本等于 tag；生成 `dist/SHA256SUMS`；ubuntu 冒烟；上传 `release-dist` 权威构建物（`*.whl`、`*.tar.gz`、`SHA256SUMS`） |
+| `smoke` | `build` | `contents: read` | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；下载 `release-dist` 并逐项校验 `SHA256SUMS`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel` 安装并断言 `aaa --version` |
+| `draft-release` | `smoke`（`publish_target != testpypi`） | `contents: write` | 下载 `release-dist` 并校验 `SHA256SUMS`；建草稿 Release 上传资产；不自动发布 |
+| `publish-testpypi` | `smoke`（`publish_target` 为 `testpypi` 或 `testpypi-and-pypi`） | `environment: testpypi`；仅 `id-token: write`（不 checkout 仓库） | 下载 `release-dist`、校验 `SHA256SUMS`、仅暂存 `*.whl`/`*.tar.gz` 至 `publish-dist/`；经 `pypa/gh-action-pypi-publish` OIDC 上传 `https://test.pypi.org/legacy/`（`attestations: true`，`skip-existing: true` 以支持同版本彩排重跑） |
+| `publish-pypi` | `smoke` + `draft-release` +（若 `testpypi-and-pypi` 则含 `publish-testpypi`） | `environment: pypi`（强制 owner 审批）；仅 `id-token: write`（不 checkout 仓库） | 下载 `release-dist`、校验 `SHA256SUMS`、仅暂存 `*.whl`/`*.tar.gz` 至 `publish-dist/`；经 `pypa/gh-action-pypi-publish` OIDC 上传正式 PyPI（`verify-metadata: true`、`print-hash: true`、`attestations: true`、`skip-existing: false` 严禁静默跳过已存在版本） |
 
-通用约束：`permissions: {}` 起步按需授予；第三方 action pin 到 commit SHA；并发按 tag 去重且不取消；所有 checkout `persist-credentials: false`。
+Environment 分层取舍：
+- 保留已有 `release` 环境作为构建门控，避免未授权触发构建与三平台冒烟。
+- 新增专用 `testpypi` 与 `pypi` 环境而非让 `publish-pypi` 复用 `release`：一方面缩小 OIDC 凭据签发范围（非发布作业绝不进入 PyPI 信任环境），另一方面在 `testpypi-and-pypi` 单次构建流水线中，于三平台冒烟、草稿 Release 与 TestPyPI 彩排之后提供第二道独立人工审批门，确保 GitHub Release、TestPyPI、PyPI 三端字节完全一致且正式 PyPI 不可误发。
 
-## 七、凭据
+通用约束：workflow 顶层 `permissions: {}`，各 job 按最小权限声明；所有 Action pin 到完整 40 位 commit SHA；并发按 tag 去重且不取消；所有 checkout 显式设置 `persist-credentials: false`；OIDC 发布作业不执行 `actions/checkout` 且不运行仓库代码。
+
+## 七、凭据与 Trusted Publishing 一次性绑定
 
 | 用途 | 方案 | 是否入库 |
 |---|---|---|
-| GitHub Release | 内置 `GITHUB_TOKEN`，仅 `release` job 有 `contents: write` | 否 |
-| testPyPI 发布 | owner 现有账号与 token，存 Actions secret（仅发布 job 可读） | 否 |
-| PyPI 发布 | Trusted Publishing（OIDC），不存 token；批次启用 | 否 |
+| GitHub Release | 内置 `GITHUB_TOKEN`，仅 `draft-release` job 有 `contents: write` | 否 |
+| TestPyPI 发布 | Trusted Publishing（OIDC），`environment: testpypi`，仅 `id-token: write`，无长效 Token | 否 |
+| PyPI 发布 | Trusted Publishing（OIDC），`environment: pypi` 审批，仅 `id-token: write`，无长效 Token | 否 |
 | Homebrew tap（后续） | fine-grained PAT，存 Actions secret | 否 |
 | 真实渠道 e2e | repository secret，仅手动 job 可读，fork PR 不可见 | 否 |
 | 用户 API Key | 用户侧 `~/.aaa/secret.yaml`（0600），安装过程不接触 | 否 |
 
 公开仓库已开启 secret scanning 与 push protection；CI 不使用 `pull_request_target` 检出并执行 PR 代码。
+
+### Owner 一次性网页端绑定清单
+
+以下配置均由 owner 在网页端一次性完成（不得由脚本或 Agent 代登）：
+
+1. **PyPI Trusted Publisher（正式站）**
+   - 入口：`https://pypi.org/manage/project/amaterasu-agno-agent/settings/publishing/` -> Add a new publisher（GitHub）
+   - PyPI Project Name：`amaterasu-agno-agent`
+   - Owner：`LMQH`
+   - Repository name：`aaa`
+   - Workflow name：`release.yml`
+   - Environment name：`pypi`
+2. **TestPyPI Trusted Publisher（测试站）**
+   - 入口：`https://test.pypi.org/manage/project/amaterasu-agno-agent/settings/publishing/` -> Add a new publisher（GitHub）
+   - PyPI Project Name：`amaterasu-agno-agent`
+   - Owner：`LMQH`
+   - Repository name：`aaa`
+   - Workflow name：`release.yml`
+   - Environment name：`testpypi`
+3. **GitHub Repository Settings -> Environments**
+   - 入口：`https://github.com/LMQH/aaa/settings/environments`
+   - `release`（已存在，保持现状核对）：Required reviewers 为 `LMQH`，关闭管理员绕过（`can_admins_bypass: false`），Deployment branches and tags 仅允许分支 `main` 与标签 `v*`。
+   - `pypi`（新建，强保护）：
+     - Environment name：`pypi`
+     - Required reviewers：添加 `LMQH`
+     - 取消勾选 Allow administrators to bypass configured protection rules（`can_admins_bypass: false`）
+     - Deployment branches and tags：Selected branches and tags -> 仅添加分支 `main` 与标签 `v*`（严禁允许任意特性分支触发正式 PyPI OIDC）
+   - `testpypi`（新建）：
+     - Environment name：`testpypi`
+     - Deployment branches and tags：Selected branches and tags -> 仅添加分支 `main` 与标签 `v*`
+     - Required reviewers：可选添加 `LMQH`（若不填，因上游 `build` 已过 `release` 审批，仍受 owner 门控；建议按需权衡彩排便捷度）
+   - 清理遗留长效密钥：检查 Repository Secrets 与各 Environment Secrets，确认不存在 `PYPI_API_TOKEN` / `TEST_PYPI_API_TOKEN` 等长效发布凭据；同时在 PyPI / TestPyPI 账号设置中撤销不再需要的本机上传 API Token（建议完成首次 OIDC 正式发布验收后再撤销，保留应急回退窗口）。
+
+### 回滚与止损预案
+
+1. **草稿 Release 尚未发布前（且 PyPI 未推送）**：
+   - 在 GitHub Releases 页面直接删除对应草稿 Release；若问题出在代码且 tag 已推送，遵循 tag 不可变原则，不移动/删除既有 tag，直接在 `main` 修复后递增 patch 版本（如 `vX.Y.(Z+1)`）重新发版。
+2. **已推送 TestPyPI 但发现异常**：
+   - TestPyPI 仅供彩排，拒绝 `publish-pypi` 的 `environment: pypi` 审批即可阻断正式发布；TestPyPI 同版本号不可覆写，修复后直接发下一版本号。
+3. **已推送正式 PyPI 后发现严重缺陷**：
+   - PyPI 禁止同版本号覆写或删后重传，严禁尝试覆盖旧版本。
+   - 第一步（止损）：在 PyPI 项目版本管理页面对该缺陷版本执行 **Yank**（并填写原因），使 `uv tool install amaterasu-agno-agent` / `pip install` 默认不再解析该版本，同时不破坏已锁死该版本的历史环境；若 GitHub Release 已公开，在 Release 页面补充缺陷说明或撤回最新标记（标记为 pre-release / 更新说明提示升级）。
+   - 第二步（修复）：在 `main` 提交修复并完成回归，经 owner 确认后递增 patch 版本号（如 `vX.Y.(Z+1)`）走标准 OIDC 流程发布修复版。
+   - 第三步（若怀疑凭据或流水线异常）：在 PyPI / TestPyPI 网页端立即移除对应 Trusted Publisher 绑定，并在 GitHub Environments 中暂停审批、审计 Actions 运行日志与 PEP 740 attestation 签名来源。
 
 ## 八、合规
 
@@ -145,15 +200,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 | 2 | `uv build` + 隔离 HOME 安装冒烟 | wheel 含 `aaa`/`miniviking` 双包与入口点；`aaa --version` 等于 tag |
 | 3 | `scripts/install.sh`（POSIX） | 临时 `HOME` 下从 Release wheel 装出可运行命令；重复执行幂等 |
 | 4 | GitHub Release 草稿 + `SHA256SUMS` | 资产齐全且校验一致 |
-| 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 已随 `v0.2.1` 通过 preflight、三平台冒烟、草稿 Release 与汇总；dependabot 仅保留 `github-actions` 常规更新，Python 依赖仅由 GitHub 原生 Dependabot security updates 响应安全漏洞 |
-| 6 | testPyPI 彩排 + PyPI 发布 | `v0.2.1` 已下载草稿 Release 产物，经 `uv publish` 上传 testPyPI 与正式 PyPI，并用 `uv tool install amaterasu-agno-agent==0.2.1` 验证安装；CI OIDC 自动发布留待后续批次 |
+| 5 | `ci.yml` + `release.yml` | `ci.yml` 已通过 push 验证（test / secret-scan / lint）；`release.yml` 已随 `v0.2.1`–`v0.2.2` 验证并通过重构实现单一权威构建物共享；dependabot 仅保留 `github-actions` 常规更新，Python 依赖仅由 GitHub 原生 Dependabot security updates 响应安全漏洞 |
+| 6 | TestPyPI 彩排 + PyPI OIDC 发布 | `v0.2.1`–`v0.2.2` 已验证包名与分发通道；`release.yml` 已接入 `publish-testpypi`（`environment: testpypi`）与 `publish-pypi`（`environment: pypi`）OIDC Trusted Publishing，待 owner 完成网页端一次性绑定后随下一版本首跑验收 |
 
 ## 十、风险与取舍
 
 - **需要网络自举**：安装依赖 `astral.sh` 与 GitHub/PyPI 可达；离线环境不支持（首版不解决）。
 - **Windows 卸载脚本已随 `v0.2.1` 发布**：`scripts/uninstall.ps1` / `uninstall.cmd` 已进入 Release 资产；Windows CI 的 `test_cli_uninstall` 运行 PowerShell 脚本分支并通过，原生 CMD 入口与延迟批处理分支未单独实机验证。
 - **无版本文件**：非 git 环境（下载 sdist 手工安装）版本由构建时注入，不回落 `0.0.0`。
-- **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；PyPI 账号与 2FA/Token 已就绪，后续发布按本机 `uv publish` 流程执行。
+- **包名已拍板**：发行名已敲定为 `amaterasu-agno-agent`（命令名 `aaa`），随 `v0.1.0` 上线正式 PyPI 锁定；正式与测试发布切换至 GitHub Actions OIDC Trusted Publishing（不保存长效 PyPI Token）。
 - **tag 不可变**：版本一旦发布不复用；错误只能由下一版本修正。
 
 ## 十一、发布说明：已知限制（随 Release notes 发布）
