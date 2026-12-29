@@ -94,7 +94,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
    校验：本地产物与 `SHA256SUMS`；有 `gh` 时校验 Release 资产齐全。
 5. 下载草稿 Release 中的 `*.whl` 与 `*.tar.gz`，在本地用 `uv publish` 先上传 `testPyPI` 彩排验流程，通过后再将同一份产物直接上传正式 `PyPI`（并用 `uv tool install amaterasu-agno-agent==X.Y.Z` 验证安装），最后由 owner 手动发布 GitHub 草稿 Release；`install.sh` / `install.ps1` 下载后校验 `SHA256SUMS`，校验失败不安装。
 
-语义化约定（pre-1.0）：`minor` 允许破坏性变更，`patch` 只含修复与新增；`major` 暂不使用。变更描述由 owner 维护的 `CHANGELOG` 承载，不由脚本生成。
+语义化约定（pre-1.0）：`minor` 允许破坏性变更，`patch` 只含修复与新增；`major` 暂不使用。
+
+## CHANGELOG 维护
+
+- 平时在 PR 中提出用户可感知的变更，由 owner 审阅并维护根目录 [CHANGELOG.md](../CHANGELOG.md) 的 `[Unreleased]`。整理已有历史时，可运行 `python scripts/changelog.py draft v0.2.1 v0.2.2`。命令读取两个本地版本 tag 之间的非合并提交，按提交类型分类，无法分类的归入「变更」，待审草稿仅输出到标准输出。发版前整理尚未打 tag 的改动时，可参考 `git log v0.2.2..HEAD`。
+- 发版前将审定条目归入 `## [vX.Y.Z] - YYYY-MM-DD` 版本节并合入 `main`。日期使用计划发布的北京时间，既有历史以 GitHub 实际发布时刻换算。每个版本节使用一个或多个分类（新增、变更、弃用、移除、修复、安全、已知限制），分类标题使用三级 Markdown 标题，每个分类至少有一条列表项。
+- `python scripts/changelog.py check vX.Y.Z` 校验版本节，`python scripts/changelog.py extract vX.Y.Z` 输出该节的 Markdown 正文。文件不可读或版本节缺失、重复、格式错误、无条目时，命令向标准错误报告并以状态 1 退出。
+- 本地 `release.py preflight` 校验版本节后才继续准备 tag。CI 的 `draft-release` 从 tag 对应检出提取正文作为 Release Notes。提取失败时该 job 结束，不创建草稿。早期 tag 未包含此工具和 CHANGELOG，历史说明可从现有 GitHub Releases 和根目录 CHANGELOG 查阅。
 
 ## 六、CI 设计（两级）
 

@@ -147,6 +147,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ github.event.inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,8 +158,13 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           python-version: "3.13"
-      - name: Resolve tag
-        run: echo "TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_ENV"
+      - name: Extract release notes
+        run: |
+          if [ ! -f scripts/changelog.py ]; then
+            echo "Tag $TAG has no changelog tool. Release notes must come from the tagged commit." >&2
+            exit 1
+          fi
+          python scripts/changelog.py extract "$TAG" > "$RUNNER_TEMP/release-notes.md"
       - name: Build
         run: uv build
       - name: Checksums
@@ -166,5 +173,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" --draft --title "$TAG" --generate-notes \
+          gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" \
             dist/*.whl dist/*.tar.gz scripts/install.sh scripts/uninstall.sh scripts/install.ps1 scripts/uninstall.ps1 scripts/install.cmd scripts/uninstall.cmd dist/SHA256SUMS
