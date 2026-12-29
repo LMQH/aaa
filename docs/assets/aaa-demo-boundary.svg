@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 436" width="920" height="436"
+     role="img" aria-labelledby="demo1-title demo1-desc" xml:lang="zh-CN">
+  <title id="demo1-title">AAA 终端演示：三轴正交控制与 OS 沙箱写拦截审批</title>
+  <desc id="demo1-desc">
+    展示 AAA 在 workspace-write（Seatbelt）写边界下的越界拦截全流程：请求写入 .git/config 被 boundary.judge 实时拦截，
+    弹出 Agno HITL 审批卡片并拒绝越界写入，随后沿 continue_run() 安全续跑，受保护目录零写入。
+  </desc>
+
+  <defs>
+    <linearGradient id="t1-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#37c9e6"/>
+      <stop offset="50%" stop-color="#a53ce7"/>
+      <stop offset="100%" stop-color="#f18322"/>
+    </linearGradient>
+
+    <rect id="hitl-box" width="864" height="122" rx="10"/>
+    <rect id="res-box"  width="864" height="68"  rx="10"/>
+
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif; }
+      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 14px; }
+      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 12.2px; }
+
+      .fg      { fill: #eef4fc; }
+      .muted   { fill: #8ba0bd; }
+      .dim     { fill: #5e728e; }
+      .cyan    { fill: #37c9e6; }
+      .blue    { fill: #4db8ff; }
+      .violet  { fill: #d09cff; }
+      .amber   { fill: #f2b231; }
+      .orange  { fill: #f18322; }
+      .red     { fill: #ff7b72; }
+      .green   { fill: #56d364; }
+
+      /* Always-legible sequential stage illumination (10s cycle, zero blank frames) */
+      .stage-1 { animation: s1-lit 10s ease-in-out infinite; }
+      .stage-2 { animation: s2-lit 10s ease-in-out infinite; }
+      .stage-3 { animation: s3-lit 10s ease-in-out infinite; }
+
+      .hitl-glow { fill: none; stroke: #e6480f; opacity: 0; animation: hitl-pulse 10s ease-in-out infinite; }
+      .res-glow  { fill: none; stroke: #56d364; opacity: 0; animation: res-pulse  10s ease-in-out infinite; }
+      .deny-ring { fill: #3a191d; stroke: #ff7b72; stroke-width: 1.5; animation: deny-pop 10s ease-in-out infinite; }
+
+      .prog-fill {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: prog-run 10s linear infinite;
+      }
+      .cursor-blink { animation: cur-blink 1s steps(1, end) infinite; }
+
+      @keyframes s1-lit {
+        0%, 100% { opacity: 0.72; }
+        8%, 26%  { opacity: 1; }
+        34%, 78% { opacity: 0.92; }
+        94%      { opacity: 0.72; }
+      }
+      @keyframes s2-lit {
+        0%, 16%  { opacity: 0.45; }
+        24%, 64% { opacity: 1; }
+        74%, 92% { opacity: 0.88; }
+        100%     { opacity: 0.45; }
+      }
+      @keyframes hitl-pulse {
+        0%, 20%, 64%, 100% { opacity: 0; }
+        30%, 54%           { opacity: 1; }
+      }
+      @keyframes deny-pop {
+        0%, 34%  { opacity: 0.3; }
+        42%, 92% { opacity: 1; }
+        100%     { opacity: 0.3; }
+      }
+      @keyframes s3-lit {
+        0%, 56%  { opacity: 0.42; }
+        64%, 92% { opacity: 1; }
+        100%     { opacity: 0.42; }
+      }
+      @keyframes res-pulse {
+        0%, 58%, 92%, 100% { opacity: 0; }
+        68%, 84%           { opacity: 1; }
+      }
+      @keyframes prog-run {
+        0%   { transform: scaleX(0.01); }
+        100% { transform: scaleX(1); }
+      }
+      @keyframes cur-blink {
+        0%, 49%  { opacity: 1; }
+        50%, 100% { opacity: 0; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .stage-1, .stage-2, .stage-3, .deny-ring { animation: none !important; opacity: 1 !important; }
+        .effect, .hitl-glow, .res-glow { display: none !important; animation: none !important; }
+        .prog-fill, .cursor-blink { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <!-- Self-contained terminal chrome -->
+  <rect x="1" y="1" width="918" height="434" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
+  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v25H1V15z" fill="#141b29"/>
+  <line x1="1" y1="40" x2="919" y2="40" stroke="#243147" stroke-width="1"/>
+  <rect x="16" y="1" width="888" height="2.5" rx="1.2" fill="url(#t1-bar)"/>
+
+  <circle cx="22" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="38" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="54" cy="21" r="5" fill="#3a4a63"/>
+  <text x="460" y="25" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#c3d3e8">aaa · 三轴写边界与越界 HITL 审批拦截</text>
+
+  <g transform="translate(694 11)">
+    <rect x="0" y="0" width="206" height="20" rx="5" fill="#111d32" stroke="#2a3f63"/>
+    <text x="103" y="13.5" text-anchor="middle" class="mono" font-size="10.5" fill="#89daf6">Seatbelt · ▣ workspace-write</text>
+  </g>
+
+  <!-- Stage 1: User Prompt + Boundary Intercept -->
+  <g class="stage-1">
+    <text x="28" y="80" class="term blue">▎</text>
+    <text x="42" y="80" class="term cyan">❯</text>
+    <text x="62" y="80" class="term fg">把本地代理配置写入 .git/config</text>
+    <rect x="310" y="66" width="7" height="16" fill="#37c9e6" class="cursor-blink"/>
+
+    <text x="42" y="112" class="term-sm orange" font-weight="700">◆ boundary.judge 拦截</text>
+    <text x="200" y="112" class="term-sm muted">write_file 越界目标：</text>
+    <text x="338" y="112" class="term-sm red" font-weight="700">.git/config</text>
+    <text x="432" y="112" class="term-sm dim">（受顶层只读目录规则保护）</text>
+  </g>
+
+  <!-- Stage 2: Crisp HITL Approval Card with double-stroke glow -->
+  <g class="stage-2" transform="translate(28 132)">
+    <use href="#hitl-box" fill="#17141e" stroke="#e6480f" stroke-opacity="0.65" stroke-width="1.2"/>
+    <g class="effect hitl-glow" aria-hidden="true">
+      <use href="#hitl-box" stroke-width="7" stroke-opacity="0.18"/>
+      <use href="#hitl-box" stroke-width="2"/>
+    </g>
+    <rect x="0" y="0" width="4" height="122" rx="2" fill="#e6480f"/>
+
+    <text x="20" y="29" class="term amber" font-weight="700">审批 write_file</text>
+    <text x="166" y="29" class="term-sm muted">写入可写范围之外：<tspan class="red" font-weight="700">.git/config</tspan></text>
+    <rect x="692" y="12" width="154" height="22" rx="5" fill="#2b1915" stroke="#8c4427"/>
+    <text x="769" y="27" text-anchor="middle" class="mono" font-size="10.8" fill="#ffc999">on-request · HITL</text>
+
+    <!-- Option buttons side-by-side -->
+    <rect x="20" y="48" width="146" height="32" rx="7" fill="#141b2a" stroke="#2c3d59"/>
+    <text x="93" y="69" text-anchor="middle" class="term-sm muted">批准本次</text>
+
+    <rect x="180" y="48" width="236" height="32" rx="7" fill="#24151a" stroke="#693338"/>
+    <rect x="180" y="48" width="236" height="32" rx="7" class="deny-ring"/>
+    <text x="196" y="69" class="term-sm red" font-weight="700">❯ 拒绝（守住只读底线）</text>
+
+    <text x="20" y="106" class="term-sm dim">↑↓ / ←→ 选择 · Enter 确认 · Esc 拒绝 · 后台子代理固定 APPROVAL_NEVER 硬拒</text>
+  </g>
+
+  <!-- Stage 3: Safe Continuation Result -->
+  <g class="stage-3" transform="translate(28 272)">
+    <use href="#res-box" fill="#101c1c" stroke="#2f664b" stroke-width="1.1"/>
+    <g class="effect res-glow" aria-hidden="true">
+      <use href="#res-box" stroke-width="7" stroke-opacity="0.16"/>
+      <use href="#res-box" stroke-width="1.8"/>
+    </g>
+    <rect x="0" y="0" width="4" height="68" rx="2" fill="#56d364"/>
+    <text x="20" y="27" class="term-sm red" font-weight="700">✘ 已拒绝 write_file</text>
+    <text x="172" y="27" class="term-sm fg">已保留 <tspan class="amber">.git/config</tspan> 只读边界，沿 Agno <tspan class="cyan">continue_run()</tspan> 安全续跑</text>
+    <text x="20" y="51" class="term-sm green" font-weight="700">✔ git status clean · 受保护目录零写入</text>
+  </g>
+
+  <!-- Persistent Authentic Status Bar -->
+  <line x1="28" y1="364" x2="892" y2="364" stroke="#24344e" stroke-width="1"/>
+  <text x="28" y="387" class="term-sm">
+    <tspan class="cyan" font-weight="700">α</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="blue" font-weight="700">default</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="amber" font-weight="700">▣ workspace-write</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="fg">chat-v2</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="muted">~/demo-repo</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="violet">branch:main</tspan>
+  </text>
+  <text x="892" y="387" text-anchor="end" class="term-sm">
+    <tspan class="cyan">■</tspan><tspan class="dim">□□□□□□□□□</tspan>
+    <tspan class="muted"> 3% 128k</tspan>
+  </text>
+
+  <!-- Footer hairline progress -->
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="#192336"/>
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="url(#t1-bar)" class="prog-fill"/>
+  <text x="28" y="427" class="sans" font-size="10.8" fill="#778ca8">三轴正交：工作模式 × 写边界（macOS Seatbelt / Linux bwrap；Windows 逐条审批）× 审批偏好</text>
+</svg>

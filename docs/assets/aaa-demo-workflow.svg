@@ -1,0 +1,215 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 436" width="920" height="436"
+     role="img" aria-labelledby="demo2-title demo2-desc" xml:lang="zh-CN">
+  <title id="demo2-title">AAA 终端演示：独立 Workflow 与后台并发委派回流</title>
+  <desc id="demo2-desc">
+    展示受只读沙箱约束的 /workflow run release-check 步骤门禁与后台并发委派（reviewer、tester）在回合边界自动回流。
+  </desc>
+
+  <defs>
+    <linearGradient id="t2-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#37c9e6"/>
+      <stop offset="50%" stop-color="#a53ce7"/>
+      <stop offset="100%" stop-color="#cc5eed"/>
+    </linearGradient>
+
+    <rect id="wf-s1-box" width="864" height="38" rx="8"/>
+    <rect id="wf-s2-box" width="864" height="38" rx="8"/>
+    <rect id="del-box"   width="864" height="146" rx="10"/>
+
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif; }
+      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 14px; }
+      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 12.2px; }
+
+      .fg      { fill: #eef4fc; }
+      .muted   { fill: #8ba0bd; }
+      .dim     { fill: #5e728e; }
+      .cyan    { fill: #37c9e6; }
+      .blue    { fill: #4db8ff; }
+      .violet  { fill: #d09cff; }
+      .amber   { fill: #f2b231; }
+      .green   { fill: #56d364; }
+
+      /* Always-legible sequential illumination (10s cycle, zero blank frames) */
+      .wf-1   { animation: lit-1 10s ease-in-out infinite; }
+      .wf-2   { animation: lit-2 10s ease-in-out infinite; }
+      .del-st { animation: lit-3 10s ease-in-out infinite; }
+
+      .g-s1  { fill: none; stroke: #37c9e6; opacity: 0; animation: glow-1 10s ease-in-out infinite; }
+      .g-s2  { fill: none; stroke: #56d364; opacity: 0; animation: glow-2 10s ease-in-out infinite; }
+      .g-del { fill: none; stroke: #cc5eed; opacity: 0; animation: glow-3 10s ease-in-out infinite; }
+
+      .bar-rev {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: fill-rev 10s ease-out infinite;
+      }
+      .bar-qa {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: fill-qa 10s ease-out infinite;
+      }
+      .del-done { animation: lit-done 10s ease-in-out infinite; }
+
+      .prog-fill {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: prog-run 10s linear infinite;
+      }
+
+      @keyframes lit-1 {
+        0%, 100% { opacity: 0.65; }
+        6%, 92%  { opacity: 1; }
+      }
+      @keyframes glow-1 {
+        0%, 30%, 100% { opacity: 0; }
+        10%, 22%      { opacity: 1; }
+      }
+      @keyframes lit-2 {
+        0%, 18%  { opacity: 0.48; }
+        26%, 92% { opacity: 1; }
+        100%     { opacity: 0.48; }
+      }
+      @keyframes glow-2 {
+        0%, 20%, 48%, 100% { opacity: 0; }
+        28%, 40%           { opacity: 1; }
+      }
+      @keyframes lit-3 {
+        0%, 36%  { opacity: 0.52; }
+        44%, 94% { opacity: 1; }
+        100%     { opacity: 0.52; }
+      }
+      @keyframes glow-3 {
+        0%, 38%, 88%, 100% { opacity: 0; }
+        46%, 76%           { opacity: 1; }
+      }
+      @keyframes fill-rev {
+        0%, 40%  { transform: scaleX(0.18); }
+        64%, 94% { transform: scaleX(1); }
+        100%     { transform: scaleX(0.18); }
+      }
+      @keyframes fill-qa {
+        0%, 42%  { transform: scaleX(0.14); }
+        70%, 94% { transform: scaleX(1); }
+        100%     { transform: scaleX(0.14); }
+      }
+      @keyframes lit-done {
+        0%, 66%  { opacity: 0.4; }
+        74%, 94% { opacity: 1; }
+        100%     { opacity: 0.4; }
+      }
+      @keyframes prog-run {
+        0%   { transform: scaleX(0.01); }
+        100% { transform: scaleX(1); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .wf-1, .wf-2, .del-st, .del-done { animation: none !important; opacity: 1 !important; }
+        .bar-rev, .bar-qa { animation: none !important; transform: none !important; }
+        .effect, .g-s1, .g-s2, .g-del { display: none !important; animation: none !important; }
+        .prog-fill { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <!-- Self-contained terminal chrome -->
+  <rect x="1" y="1" width="918" height="434" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
+  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v25H1V15z" fill="#141b29"/>
+  <line x1="1" y1="40" x2="919" y2="40" stroke="#243147" stroke-width="1"/>
+  <rect x="16" y="1" width="888" height="2.5" rx="1.2" fill="url(#t2-bar)"/>
+
+  <circle cx="22" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="38" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="54" cy="21" r="5" fill="#3a4a63"/>
+  <text x="460" y="25" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#c3d3e8">aaa · 独立 Workflow 沙箱执行与后台并发委派</text>
+
+  <g transform="translate(716 11)">
+    <rect x="0" y="0" width="184" height="20" rx="5" fill="#1f1535" stroke="#6c45a8"/>
+    <text x="92" y="13.5" text-anchor="middle" class="mono" font-size="10.5" fill="#dfbfff">sandbox: read-only</text>
+  </g>
+
+  <!-- Command -->
+  <text x="28" y="80" class="term blue">▎</text>
+  <text x="42" y="80" class="term cyan">❯</text>
+  <text x="62" y="80" class="term fg">/workflow run release-check</text>
+
+  <!-- Step 1 -->
+  <g class="wf-1" transform="translate(28 98)">
+    <use href="#wf-s1-box" fill="#111829" stroke="#263857"/>
+    <g class="effect g-s1" aria-hidden="true">
+      <use href="#wf-s1-box" stroke-width="6" stroke-opacity="0.16"/>
+      <use href="#wf-s1-box" stroke-width="1.8"/>
+    </g>
+    <text x="16" y="23" class="term-sm green" font-weight="700">✔</text>
+    <text x="36" y="23" class="term-sm fg" font-weight="700">run-tests</text>
+    <text x="136" y="23" class="term-sm muted">沙箱子进程完成 · 12 passed, 0 failed</text>
+    <text x="846" y="23" text-anchor="end" class="mono" font-size="11" fill="#37c9e6">command · read-only</text>
+  </g>
+
+  <!-- Step 2 -->
+  <g class="wf-2" transform="translate(28 144)">
+    <use href="#wf-s2-box" fill="#11221d" stroke="#2d634a"/>
+    <g class="effect g-s2" aria-hidden="true">
+      <use href="#wf-s2-box" stroke-width="6" stroke-opacity="0.16"/>
+      <use href="#wf-s2-box" stroke-width="1.8"/>
+    </g>
+    <text x="16" y="23" class="term-sm green" font-weight="700">✔</text>
+    <text x="36" y="23" class="term-sm fg" font-weight="700">check-gate → git-clean</text>
+    <text x="234" y="23" class="term-sm green">release-gate: PASS</text>
+    <text x="846" y="23" text-anchor="end" class="mono" font-size="11" fill="#88c999">workflow-runs.db</text>
+  </g>
+
+  <!-- Step 3: Parallel Background Delegation Card -->
+  <g class="del-st" transform="translate(28 198)">
+    <use href="#del-box" fill="#151428" stroke="#7c4dc4" stroke-opacity="0.7" stroke-width="1.2"/>
+    <g class="effect g-del" aria-hidden="true">
+      <use href="#del-box" stroke-width="7" stroke-opacity="0.18"/>
+      <use href="#del-box" stroke-width="2"/>
+    </g>
+    <rect x="0" y="0" width="4" height="146" rx="2" fill="#a53ce7"/>
+
+    <text x="20" y="28" class="term-sm violet" font-weight="700">▸ 后台并发委派 (2)</text>
+    <text x="168" y="28" class="term-sm muted">不阻塞主会话 · 独立会话身份 · 固定 APPROVAL_NEVER</text>
+
+    <!-- Parallel Worker 1 -->
+    <rect x="20" y="42" width="402" height="50" rx="8" fill="#1b1836" stroke="#593c94"/>
+    <text x="34" y="62" class="term-sm cyan" font-weight="700">reviewer</text>
+    <text x="116" y="62" class="term-sm muted">只读代码审阅 · 0 阻断项</text>
+    <rect x="34" y="73" width="374" height="7" rx="3.5" fill="#121426"/>
+    <rect x="34" y="73" width="374" height="7" rx="3.5" fill="#37c9e6" class="bar-rev"/>
+
+    <!-- Parallel Worker 2 -->
+    <rect x="442" y="42" width="402" height="50" rx="8" fill="#1b1836" stroke="#593c94"/>
+    <text x="456" y="62" class="term-sm violet" font-weight="700">tester</text>
+    <text x="524" y="62" class="term-sm muted">离线回归核对 · 全部通过</text>
+    <rect x="456" y="73" width="374" height="7" rx="3.5" fill="#121426"/>
+    <rect x="456" y="73" width="374" height="7" rx="3.5" fill="#cc5eed" class="bar-qa"/>
+
+    <g class="del-done">
+      <text x="20" y="126" class="term-sm green" font-weight="700">✔ 回合边界自动回流</text>
+      <text x="174" y="126" class="term-sm fg">2 项结果已合并交还主会话，留痕于 <tspan class="violet">delegation-runs.db</tspan></text>
+    </g>
+  </g>
+
+  <!-- Authentic Status Bar -->
+  <line x1="28" y1="364" x2="892" y2="364" stroke="#24344e" stroke-width="1"/>
+  <text x="28" y="387" class="term-sm">
+    <tspan class="cyan" font-weight="700">α</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="muted">default</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="amber" font-weight="700">▣</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="fg">chat-v2</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="muted">~/demo-repo</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="violet">▸ 后台 2/2 完成</tspan>
+  </text>
+  <text x="892" y="387" text-anchor="end" class="term-sm muted">/workflow runs · /session results</text>
+
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="#192336"/>
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="url(#t2-bar)" class="prog-fill"/>
+  <text x="28" y="427" class="sans" font-size="10.8" fill="#778ca8">确定性脚本只跑受沙箱约束的子进程 · 后台子代理只收窄不放宽，越界一律硬拒</text>
+</svg>

@@ -1,0 +1,547 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 648" width="1080" height="648"
+     role="img" aria-labelledby="arch-title arch-desc" xml:lang="zh-CN">
+  <title id="arch-title">AAA 系统架构 — 基于 Agno 3.1.12 的终端 Agent Harness</title>
+  <desc id="arch-desc">
+    展示 AAA 顶部终端控制面、Agno 3.1.12 原生执行底座与 AAA 五层装配点扩展的清晰边界，
+    以及右侧后台并发编排与严格只读旁路用量账本（usage.db）。支持 prefers-reduced-motion 静态显示。
+  </desc>
+
+  <defs>
+    <radialGradient id="canvas-bg" cx="22%" cy="4%" r="108%">
+      <stop offset="0%" stop-color="#17233b"/>
+      <stop offset="52%" stop-color="#0e1526"/>
+      <stop offset="100%" stop-color="#090e1a"/>
+    </radialGradient>
+
+    <pattern id="bp-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0H0V28" fill="none" stroke="#c8dcf8" stroke-opacity="0.042"/>
+    </pattern>
+
+    <linearGradient id="brand-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#37c9e6"/>
+      <stop offset="32%" stop-color="#1da7ed"/>
+      <stop offset="52%" stop-color="#a53ce7"/>
+      <stop offset="72%" stop-color="#cc5eed"/>
+      <stop offset="86%" stop-color="#f18322"/>
+      <stop offset="100%" stop-color="#f2b231"/>
+    </linearGradient>
+
+    <radialGradient id="halo-cyan">
+      <stop offset="0%" stop-color="#37c9e6" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#37c9e6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo-violet">
+      <stop offset="0%" stop-color="#cc5eed" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#cc5eed" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo-amber">
+      <stop offset="0%" stop-color="#f2b231" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#f2b231" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="agno-surface" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#13243e" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#0e192d" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <linearGradient id="aaa-surface" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#182238" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#111829" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <linearGradient id="violet-surface" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#24183f" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="#141328" stop-opacity="0.96"/>
+    </linearGradient>
+
+    <linearGradient id="amber-surface" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#291d17" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="#15131c" stop-opacity="0.96"/>
+    </linearGradient>
+
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1.5L8.5 5L1 8.5Z" fill="#37c9e6"/>
+    </marker>
+    <marker id="arr-alert" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1.5L8.5 5L1 8.5Z" fill="#e6480f"/>
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1.5L8.5 5L1 8.5Z" fill="#cc5eed"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1.5L8.5 5L1 8.5Z" fill="#f2b231"/>
+    </marker>
+
+    <!-- Reusable card shapes for crisp double-stroke glow overlays -->
+    <rect id="cli-shape" width="992" height="62" rx="12"/>
+    <rect id="layer-shape" width="698" height="62" rx="11"/>
+    <rect id="side-top-shape" width="234" height="170" rx="13"/>
+    <rect id="side-bot-shape" width="234" height="182" rx="13"/>
+
+    <style>
+      .sans {
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif;
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+      }
+
+      .title-main { fill: #f2f7ff; font-size: 21px; font-weight: 700; letter-spacing: 0.2px; }
+      .title-sub  { fill: #94aac8; font-size: 12.5px; }
+      .col-hdr    { fill: #bfd1ea; font-size: 12px; font-weight: 600; }
+      .card-hdr   { fill: #f0f6ff; font-size: 14.5px; font-weight: 700; }
+      .row-title  { fill: #ecf3ff; font-size: 13.5px; font-weight: 680; }
+      .row-sub    { fill: #9fb4d1; font-size: 12px; }
+      .side-title { fill: #f2f6ff; font-size: 14px; font-weight: 700; }
+      .side-sub   { fill: #b4c4de; font-size: 11.8px; }
+      .pill-txt   { fill: #d9ecff; font-size: 11.5px; font-weight: 600; }
+      .footer-txt { fill: #b8cae3; font-size: 12px; font-weight: 500; }
+
+      .layer-frame { fill: #0f182a; fill-opacity: 0.62; stroke-width: 1; }
+      .agno-box    { fill: url(#agno-surface); stroke: #2b598c; stroke-opacity: 0.62; stroke-width: 1; }
+      .aaa-box     { fill: url(#aaa-surface);  stroke: #3a4f75; stroke-opacity: 0.72; stroke-width: 1; }
+
+      /* Unified 10s choreographed double-stroke stage glows */
+      .glow-group { fill: none; opacity: 0; pointer-events: none; }
+      .g-cli   { stroke: #37c9e6; animation: beat-cli   10s ease-in-out infinite; }
+      .g-l1    { stroke: #1da7ed; animation: beat-l1    10s ease-in-out infinite; }
+      .g-l2    { stroke: #e6480f; animation: beat-l2    10s ease-in-out infinite; }
+      .g-l3    { stroke: #37c9e6; animation: beat-l3    10s ease-in-out infinite; }
+      .g-l5    { stroke: #f2b231; animation: beat-l5    10s ease-in-out infinite; }
+      .g-del   { stroke: #cc5eed; animation: beat-del   10s ease-in-out infinite; }
+      .g-use   { stroke: #f2b231; animation: beat-use   10s ease-in-out infinite; }
+
+      .icon-breathe { animation: breathe 3.6s ease-in-out infinite; }
+      .icon-breathe-b { animation: breathe 3.6s ease-in-out 1.2s infinite; }
+      .icon-breathe-c { animation: breathe 3.6s ease-in-out 2.4s infinite; }
+
+      .flow-violet { stroke-dasharray: 5 5; animation: dash-flow 2.0s linear infinite; }
+      .flow-amber  { stroke-dasharray: 4 5; animation: dash-flow 2.4s linear infinite; }
+
+      @keyframes beat-cli {
+        0%, 100% { opacity: 0; }
+        3%, 12%  { opacity: 1; }
+        20%, 42% { opacity: 0; }
+        46%, 55% { opacity: 0.92; }
+        63%      { opacity: 0; }
+      }
+      @keyframes beat-l1 {
+        0%, 10%, 100% { opacity: 0; }
+        16%, 26%      { opacity: 1; }
+        34%, 56%      { opacity: 0; }
+        62%, 70%      { opacity: 0.85; }
+        78%           { opacity: 0; }
+      }
+      @keyframes beat-l2 {
+        0%, 24%, 100% { opacity: 0; }
+        30%, 42%      { opacity: 1; }
+        50%           { opacity: 0; }
+      }
+      @keyframes beat-l3 {
+        0%, 62%, 100% { opacity: 0; }
+        68%, 78%      { opacity: 0.9; }
+        86%           { opacity: 0; }
+      }
+      @keyframes beat-del {
+        0%, 22%, 100% { opacity: 0; }
+        30%, 58%      { opacity: 1; }
+        68%           { opacity: 0; }
+      }
+      @keyframes beat-l5 {
+        0%, 60%, 100% { opacity: 0; }
+        66%, 76%      { opacity: 0.9; }
+        84%           { opacity: 0; }
+      }
+      @keyframes beat-use {
+        0%, 72%, 100% { opacity: 0; }
+        78%, 90%      { opacity: 1; }
+        97%           { opacity: 0; }
+      }
+      @keyframes breathe {
+        0%, 100% { opacity: 0.25; }
+        50%      { opacity: 0.85; }
+      }
+      @keyframes dash-flow {
+        to { stroke-dashoffset: -18; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .effect { display: none !important; animation: none !important; }
+        .flow-violet, .flow-amber { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <!-- Self-contained slate canvas -->
+  <rect x="1" y="1" width="1078" height="646" rx="18" fill="url(#canvas-bg)" stroke="#2b3d5c" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1076" height="644" rx="17" fill="url(#bp-grid)"/>
+  <rect x="44" y="1" width="992" height="3" rx="1.5" fill="url(#brand-bar)"/>
+
+  <!-- ==================== HEADER ==================== -->
+  <g class="sans">
+    <!-- Mini pixel AAA mark -->
+    <g transform="translate(44 22)">
+      <rect x="4"  y="2"  width="7" height="4" fill="#37c9e6"/>
+      <rect x="0"  y="6"  width="4" height="18" fill="#1da7ed"/>
+      <rect x="11" y="6"  width="4" height="18" fill="#0e78e1"/>
+      <rect x="4"  y="13" width="7" height="4" fill="#37c9e6"/>
+
+      <rect x="23" y="2"  width="7" height="4" fill="#cc5eed"/>
+      <rect x="19" y="6"  width="4" height="18" fill="#a53ce7"/>
+      <rect x="30" y="6"  width="4" height="18" fill="#8324db"/>
+      <rect x="23" y="13" width="7" height="4" fill="#cc5eed"/>
+
+      <rect x="42" y="2"  width="7" height="4" fill="#f2b231"/>
+      <rect x="38" y="6"  width="4" height="18" fill="#f18322"/>
+      <rect x="49" y="6"  width="4" height="18" fill="#e6480f"/>
+      <rect x="42" y="13" width="7" height="4" fill="#f2b231"/>
+    </g>
+
+    <text x="110" y="40" class="title-main">AAA 系统架构</text>
+    <text x="256" y="40" class="title-sub">Agno 3.1.12 原生底座 · 装配点扩展 · 零侵入执行循环</text>
+
+    <!-- Compact 3-track legend -->
+    <g transform="translate(650 20)">
+      <rect x="0" y="0" width="386" height="30" rx="9" fill="#0f172a" stroke="#253654"/>
+      <circle cx="16" cy="15" r="4" fill="#37c9e6"/>
+      <text x="26" y="19" class="sans" font-size="11.2" fill="#cde4fc">主控与审批回路</text>
+
+      <circle cx="136" cy="15" r="4" fill="#cc5eed"/>
+      <text x="146" y="19" class="sans" font-size="11.2" fill="#e3c8fc">后台并发编排</text>
+
+      <circle cx="246" cy="15" r="4" fill="#f2b231"/>
+      <text x="256" y="19" class="sans" font-size="11.2" fill="#f9d8a7">模型供给与只读账本</text>
+    </g>
+  </g>
+
+  <!-- ==================== TOP CONTROL BAR: CLI ==================== -->
+  <g class="sans" transform="translate(44 68)">
+    <use href="#cli-shape" fill="#111d34" stroke="#1da7ed" stroke-opacity="0.52" stroke-width="1.2"/>
+    <g class="effect glow-group g-cli" aria-hidden="true">
+      <use href="#cli-shape" stroke-width="8" stroke-opacity="0.16"/>
+      <use href="#cli-shape" stroke-width="2"/>
+    </g>
+
+    <!-- Breathing terminal icon -->
+    <circle cx="34" cy="31" r="24" fill="url(#halo-cyan)" class="effect icon-breathe" aria-hidden="true"/>
+    <rect x="16" y="13" width="36" height="36" rx="9" fill="#0d233c" stroke="#37c9e6" stroke-opacity="0.72"/>
+    <path d="M27 25l5.5 6-5.5 6M35 37h7" fill="none" stroke="#37c9e6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <text x="66" y="29" class="card-hdr">终端控制面 <tspan class="mono" font-size="12" fill="#6fd6f5">cli</tspan></text>
+    <text x="66" y="48" class="row-sub">主屏内联 REPL · 状态条 · HITL 审批面板 · 不接管模型决策</text>
+
+    <!-- 4 crisp capability pills -->
+    <g transform="translate(520 18)">
+      <rect x="0"   y="0" width="110" height="26" rx="7" fill="#0f2640" stroke="#2c6394"/>
+      <text x="55"  y="17" text-anchor="middle" class="pill-txt" fill="#8de0f8">工作模式切换</text>
+
+      <rect x="120" y="0" width="108" height="26" rx="7" fill="#291a16" stroke="#8f4b2b"/>
+      <text x="174" y="17" text-anchor="middle" class="pill-txt" fill="#ffcca0">权限与审批</text>
+
+      <rect x="238" y="0" width="108" height="26" rx="7" fill="#211738" stroke="#6c45a8"/>
+      <text x="292" y="17" text-anchor="middle" class="pill-txt" fill="#e1bfff">Workflow 编排</text>
+
+      <rect x="356" y="0" width="98"  height="26" rx="7" fill="#261e16" stroke="#8a622e"/>
+      <text x="405" y="17" text-anchor="middle" class="pill-txt" fill="#fbd798">只读账本面板</text>
+    </g>
+  </g>
+
+  <!-- ==================== COLUMN HEADERS ==================== -->
+  <g class="sans">
+    <rect x="54" y="148" width="268" height="24" rx="6" fill="#0d233d" stroke="#1da7ed" stroke-opacity="0.42"/>
+    <text x="188" y="164" text-anchor="middle" class="col-hdr" fill="#86ddf8">Agno 3.1.12 原生执行底座</text>
+
+    <text x="342" y="164" text-anchor="middle" class="sans" font-size="11" fill="#708cb5">装配点</text>
+
+    <rect x="362" y="148" width="370" height="24" rx="6" fill="#162038" stroke="#47618d" stroke-opacity="0.52"/>
+    <text x="547" y="164" text-anchor="middle" class="col-hdr" fill="#e1edff">AAA 装配点与数据层扩展</text>
+
+    <rect x="802" y="148" width="234" height="24" rx="6" fill="#1c1830" stroke="#7c50b8" stroke-opacity="0.48"/>
+    <text x="919" y="164" text-anchor="middle" class="col-hdr" fill="#dfc4ff">并发编排与只读旁路</text>
+
+    <!-- Assembly seam vertical line -->
+    <line x1="342" y1="178" x2="342" y2="574" stroke="#39527a" stroke-width="1.3" stroke-dasharray="4 4"/>
+  </g>
+
+  <!-- ==================== FIVE CORE LAYERS ==================== -->
+  <g class="sans">
+    <!-- Layer 1: AgentLoop -->
+    <g transform="translate(44 184)">
+      <use href="#layer-shape" class="layer-frame" stroke="#1da7ed" stroke-opacity="0.48"/>
+      <g class="effect glow-group g-l1" aria-hidden="true">
+        <use href="#layer-shape" stroke-width="8" stroke-opacity="0.16"/>
+        <use href="#layer-shape" stroke-width="2"/>
+      </g>
+      <rect x="0" y="11" width="4" height="40" rx="2" fill="#1da7ed"/>
+
+      <rect x="10" y="8" width="268" height="46" rx="8" class="agno-box"/>
+      <text x="24" y="27" class="row-title" fill="#86ddf8">1 · 执行循环 AgentLoop</text>
+      <text x="24" y="45" class="row-sub"><tspan class="mono" fill="#d8ecff">run()</tspan> · <tspan class="mono" fill="#d8ecff">continue_run()</tspan> · 后台任务</text>
+
+      <line x1="278" y1="31" x2="318" y2="31" stroke="#1da7ed" stroke-width="1.4" stroke-opacity="0.72"/>
+      <circle cx="298" cy="31" r="4" fill="#1da7ed"/>
+
+      <rect x="318" y="8" width="370" height="46" rx="8" class="aaa-box" stroke="#366294"/>
+      <text x="332" y="27" class="row-title">执行装配与声明式编排</text>
+      <text x="332" y="45" class="row-sub">装配主 Agent · 后台委派与独立 Workflow</text>
+    </g>
+
+    <!-- Layer 2: Boundary + Sandbox -->
+    <g transform="translate(44 260)">
+      <use href="#layer-shape" class="layer-frame" stroke="#f18322" stroke-opacity="0.54"/>
+      <g class="effect glow-group g-l2" aria-hidden="true">
+        <use href="#layer-shape" stroke-width="8" stroke-opacity="0.18"/>
+        <use href="#layer-shape" stroke-width="2"/>
+      </g>
+      <rect x="0" y="11" width="4" height="40" rx="2" fill="#e6480f"/>
+
+      <rect x="10" y="8" width="268" height="46" rx="8" class="agno-box" stroke="#854b2c"/>
+      <text x="24" y="27" class="row-title" fill="#f9c282">2 · 边界拦截 Boundary</text>
+      <text x="24" y="45" class="row-sub">HITL 暂停确认 · <tspan class="mono" fill="#d8c3b2">tool_hooks</tspan> 拦截</text>
+
+      <line x1="278" y1="31" x2="318" y2="31" stroke="#f18322" stroke-width="1.4" stroke-opacity="0.75"/>
+      <circle cx="298" cy="31" r="4" fill="#f18322"/>
+
+      <rect x="318" y="8" width="370" height="46" rx="8" class="aaa-box" stroke="#8f542c"/>
+      <text x="332" y="27" class="row-title">三轴正交控制与 OS 写隔离</text>
+      <text x="332" y="45" class="row-sub">macOS Seatbelt / Linux bwrap 写隔离</text>
+      <!-- Concise Windows degradation badge -->
+      <rect x="576" y="15" width="102" height="22" rx="5" fill="#3a1c14" stroke="#e6480f" stroke-opacity="0.65"/>
+      <text x="627" y="30" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#ffd2a1">Win 逐条审批</text>
+    </g>
+
+    <!-- Layer 3: Tools -->
+    <g transform="translate(44 336)">
+      <use href="#layer-shape" class="layer-frame" stroke="#37c9e6" stroke-opacity="0.45"/>
+      <g class="effect glow-group g-l3" aria-hidden="true">
+        <use href="#layer-shape" stroke-width="8" stroke-opacity="0.16"/>
+        <use href="#layer-shape" stroke-width="2"/>
+      </g>
+      <rect x="0" y="11" width="4" height="40" rx="2" fill="#37c9e6"/>
+
+      <rect x="10" y="8" width="268" height="46" rx="8" class="agno-box"/>
+      <text x="24" y="27" class="row-title" fill="#86ddf8">3 · 工具与协议 Tools</text>
+      <text x="24" y="45" class="row-sub">统一工具分派 · MCP 外部桥接</text>
+
+      <line x1="278" y1="31" x2="318" y2="31" stroke="#37c9e6" stroke-width="1.4" stroke-opacity="0.72"/>
+      <circle cx="298" cy="31" r="4" fill="#37c9e6"/>
+
+      <rect x="318" y="8" width="370" height="46" rx="8" class="aaa-box"/>
+      <text x="332" y="27" class="row-title">常驻统一工具面与路径守卫</text>
+      <text x="332" y="45" class="row-sub">命令入沙箱子进程 · 文件 <tspan class="mono" fill="#dceeff">realpath</tspan> 校验</text>
+    </g>
+
+    <!-- Layer 4: Context -->
+    <g transform="translate(44 412)">
+      <use href="#layer-shape" class="layer-frame" stroke="#7c56cc" stroke-opacity="0.48"/>
+      <rect x="0" y="11" width="4" height="40" rx="2" fill="#a53ce7"/>
+
+      <rect x="10" y="8" width="268" height="46" rx="8" class="agno-box"/>
+      <text x="24" y="27" class="row-title" fill="#d3beff">4 · 上下文与记忆 Context</text>
+      <text x="24" y="45" class="row-sub">原生压缩 · 会话落盘 · 向量检索</text>
+
+      <line x1="278" y1="31" x2="318" y2="31" stroke="#a53ce7" stroke-width="1.4" stroke-opacity="0.72"/>
+      <circle cx="298" cy="31" r="4" fill="#a53ce7"/>
+
+      <rect x="318" y="8" width="370" height="46" rx="8" class="aaa-box"/>
+      <text x="332" y="27" class="row-title">会话分叉与互斥记忆</text>
+      <text x="332" y="45" class="row-sub"><tspan class="mono" fill="#dceeff">sessions.db</tspan> · 知识库出处 · 内外置记忆互斥</text>
+    </g>
+
+    <!-- Layer 5: Provider -->
+    <g transform="translate(44 488)">
+      <use href="#layer-shape" class="layer-frame" stroke="#f2b231" stroke-opacity="0.52"/>
+      <g class="effect glow-group g-l5" aria-hidden="true">
+        <use href="#layer-shape" stroke-width="8" stroke-opacity="0.16"/>
+        <use href="#layer-shape" stroke-width="2"/>
+      </g>
+      <rect x="0" y="11" width="4" height="40" rx="2" fill="#f2b231"/>
+
+      <rect x="10" y="8" width="268" height="46" rx="8" class="agno-box" stroke="#7a642e"/>
+      <text x="24" y="27" class="row-title" fill="#f9d682">5 · 模型供给 Provider</text>
+      <text x="24" y="45" class="row-sub">多渠道适配 · <tspan class="mono" fill="#ffe7b0">fallback_models</tspan> 容灾</text>
+
+      <line x1="278" y1="31" x2="318" y2="31" stroke="#f2b231" stroke-width="1.4" stroke-opacity="0.75"/>
+      <circle cx="298" cy="31" r="4" fill="#f2b231"/>
+
+      <rect x="318" y="8" width="370" height="46" rx="8" class="aaa-box" stroke="#7a642e"/>
+      <text x="332" y="27" class="row-title">四层模型治理与多实例隔离</text>
+      <text x="332" y="45" class="row-sub">模型源 → 清单表 → 6 类类型 → 独立实例与角色库</text>
+    </g>
+  </g>
+
+  <!-- ==================== RIGHT RAIL: CARD 1 (BACKGROUND ORCHESTRATION) ==================== -->
+  <g class="sans" transform="translate(802 184)">
+    <use href="#side-top-shape" fill="url(#violet-surface)" stroke="#a53ce7" stroke-opacity="0.62" stroke-width="1.2"/>
+    <g class="effect glow-group g-del" aria-hidden="true">
+      <use href="#side-top-shape" stroke-width="8" stroke-opacity="0.18"/>
+      <use href="#side-top-shape" stroke-width="2"/>
+    </g>
+
+    <circle cx="28" cy="28" r="22" fill="url(#halo-violet)" class="effect icon-breathe-b" aria-hidden="true"/>
+    <rect x="14" y="14" width="28" height="28" rx="7" fill="#2d1952" stroke="#cc5eed" stroke-opacity="0.78"/>
+    <circle cx="23" cy="28" r="2.3" fill="#cc5eed"/>
+    <circle cx="33" cy="23" r="2.3" fill="#cc5eed"/>
+    <circle cx="33" cy="33" r="2.3" fill="#cc5eed"/>
+    <path d="M25 27l6-3M25 29l6 3" stroke="#cc5eed" stroke-width="1.3"/>
+
+    <text x="52" y="27" class="side-title" fill="#ebd0ff">后台并发编排</text>
+    <text x="52" y="43" class="side-sub" fill="#b799d9">独立会话 · 回合边界回流</text>
+
+    <rect x="14" y="58" width="206" height="30" rx="7" fill="#1a1333" stroke="#8324db" stroke-opacity="0.65"/>
+    <text x="26" y="77" class="pill-txt" fill="#e8ceff">⑂ Agent / Team 并发槽</text>
+
+    <rect x="14" y="96" width="206" height="30" rx="7" fill="#1a1333" stroke="#8324db" stroke-opacity="0.65"/>
+    <text x="26" y="115" class="pill-txt" fill="#e8ceff">▸ 独立声明式 Workflow</text>
+
+    <rect x="14" y="134" width="206" height="24" rx="6" fill="#26143c" stroke="#cc5eed" stroke-opacity="0.45" stroke-dasharray="3 3"/>
+    <text x="117" y="150" text-anchor="middle" class="sans" font-size="10.8" font-weight="600" fill="#f0caff">沙箱只收不放 · APPROVAL_NEVER</text>
+  </g>
+
+  <!-- ==================== RIGHT RAIL: CARD 2 (OUT-OF-BAND READ-ONLY LEDGER) ==================== -->
+  <g class="sans" transform="translate(802 368)">
+    <use href="#side-bot-shape" fill="url(#amber-surface)" stroke="#f18322" stroke-opacity="0.66" stroke-width="1.3" stroke-dasharray="5 3"/>
+    <g class="effect glow-group g-use" aria-hidden="true">
+      <use href="#side-bot-shape" stroke-width="8" stroke-opacity="0.18"/>
+      <use href="#side-bot-shape" stroke-width="2"/>
+    </g>
+
+    <circle cx="28" cy="28" r="22" fill="url(#halo-amber)" class="effect icon-breathe-c" aria-hidden="true"/>
+    <rect x="14" y="14" width="28" height="28" rx="7" fill="#3a2414" stroke="#f2b231" stroke-opacity="0.8"/>
+    <path d="M22 34v-6M28 34V22M34 34v-9" stroke="#f2b231" stroke-width="2" stroke-linecap="round"/>
+
+    <text x="52" y="27" class="side-title" fill="#ffe3ad">旁路用量账本</text>
+    <text x="52" y="43" class="side-sub" fill="#d4b082">运行之外 · 事后归因</text>
+
+    <rect x="14" y="58" width="206" height="26" rx="6" fill="#381d13" stroke="#e6480f" stroke-opacity="0.72"/>
+    <text x="117" y="75" text-anchor="middle" class="sans" font-size="11.2" font-weight="600" fill="#ffd29d">严格只读 · 无反向控制</text>
+
+    <rect x="14" y="94" width="206" height="36" rx="7" fill="#1d171a" stroke="#7d562d" stroke-opacity="0.62"/>
+    <text x="26" y="110" class="sans" font-size="11.5" font-weight="600" fill="#fbd9a3">入账即冻结金额</text>
+    <text x="26" y="124" class="sans" font-size="10.8" fill="#c7b299">消费终态 Metrics · 改价不改历史</text>
+
+    <rect x="14" y="138" width="206" height="32" rx="7" fill="#2c1d13" stroke="#f2b231" stroke-opacity="0.75"/>
+    <text x="117" y="158" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#ffd98a">usage.db  ·  /usage</text>
+  </g>
+
+  <!-- ==================== STATIC FLOW CONNECTORS ==================== -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Downward execution spine (inside Agno column) -->
+    <path d="M188 130V181" stroke="#37c9e6" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+    <path d="M188 246V257" stroke="#37c9e6" stroke-width="1.5" marker-end="url(#arr-blue)"/>
+    <path d="M188 322V333" stroke="#37c9e6" stroke-width="1.5" marker-end="url(#arr-blue)"/>
+    <path d="M188 398V409" stroke="#37c9e6" stroke-width="1.4" stroke-opacity="0.72" marker-end="url(#arr-blue)"/>
+
+    <!-- Left gutter: HITL vermilion rebound (Layer 2 -> CLI) & cyan confirm return (CLI -> Layer 1) -->
+    <path d="M44 291H23V94H41" stroke="#e6480f" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-alert)"/>
+    <path d="M44 108H32V215H41" stroke="#37c9e6" stroke-width="1.5" marker-end="url(#arr-blue)"/>
+
+    <!-- Wide 60px bridge: Layer 1 <-> Right Rail Background Orchestration -->
+    <path d="M742 204H799" stroke="#a53ce7" stroke-width="1.8" marker-end="url(#arr-violet)"/>
+    <path d="M802 228H745" stroke="#cc5eed" stroke-width="1.7" class="flow-violet" marker-end="url(#arr-violet)"/>
+
+    <!-- Upward model supply bus along assembly seam -->
+    <path d="M342 488V249" stroke="#f2b231" stroke-width="1.5" stroke-opacity="0.65" class="flow-amber" marker-end="url(#arr-amber)"/>
+
+    <!-- Strictly unidirectional read-only taps INTO Usage Ledger -->
+    <path d="M919 354V365" stroke="#f2b231" stroke-width="1.5" class="flow-amber" marker-end="url(#arr-amber)"/>
+    <path d="M742 443H799" stroke="#f18322" stroke-width="1.6" class="flow-amber" marker-end="url(#arr-amber)"/>
+    <path d="M742 519H799" stroke="#f2b231" stroke-width="1.6" class="flow-amber" marker-end="url(#arr-amber)"/>
+  </g>
+
+  <!-- Minimal left gutter label -->
+  <text x="12" y="196" text-anchor="middle" transform="rotate(-90 12 196)" class="sans" font-size="10.2" font-weight="600" fill="#f59b73">HITL 拦截回弹</text>
+
+  <!-- ==================== CHOREOGRAPHED LUMINOUS PARTICLES (UNIFIED 10s CYCLE) ==================== -->
+  <g class="effect" aria-hidden="true">
+    <!-- 1. Cyan orb: CLI -> Layer 1 -> Layer 2 -->
+    <g fill="#37c9e6">
+      <circle r="7.5" opacity="0.28"/>
+      <circle r="3.2"/>
+      <animateMotion path="M188 130V291" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.06;0.29;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.06;0.09;0.26;0.29;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+
+    <!-- 2. Vermilion-amber orb: HITL rebound up left gutter -> CLI -->
+    <g fill="#e6480f">
+      <circle r="8" opacity="0.32"/>
+      <circle r="3.4"/>
+      <animateMotion path="M44 291H23V94H41" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.31;0.47;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.31;0.34;0.45;0.47;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+
+    <!-- 3. Cyan confirm return: CLI -> Layer 1 -> Layer 3 -->
+    <g fill="#37c9e6">
+      <circle r="7" opacity="0.28"/>
+      <circle r="3"/>
+      <animateMotion path="M44 108H32V215H44" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.50;0.61;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.50;0.52;0.59;0.61;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+    <g fill="#37c9e6">
+      <circle r="7" opacity="0.26"/>
+      <circle r="3"/>
+      <animateMotion path="M188 246V367" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.62;0.74;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.62;0.64;0.72;0.74;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+
+    <!-- 4. Violet dispatch & async return across 60px bridge -->
+    <g fill="#cc5eed">
+      <circle r="7.5" opacity="0.30"/>
+      <circle r="3.2"/>
+      <animateMotion path="M742 204H802" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.18;0.30;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.18;0.20;0.28;0.30;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+    <g fill="#cc5eed">
+      <circle r="7.5" opacity="0.30"/>
+      <circle r="3.2"/>
+      <animateMotion path="M802 228H742" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.52;0.64;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.52;0.54;0.62;0.64;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+
+    <!-- 5. Amber model supply upward + strictly unidirectional read-only taps into usage.db -->
+    <g fill="#f2b231">
+      <circle r="7" opacity="0.28"/>
+      <circle r="3"/>
+      <animateMotion path="M342 488V249" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.62;0.78;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.62;0.65;0.75;0.78;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+    <g fill="#f2b231">
+      <circle r="7" opacity="0.30"/>
+      <circle r="3"/>
+      <animateMotion path="M742 443H802" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.68;0.79;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.68;0.70;0.77;0.79;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+    <g fill="#f18322">
+      <circle r="7" opacity="0.30"/>
+      <circle r="3"/>
+      <animateMotion path="M742 519H802" dur="10s" repeatCount="indefinite"
+                     calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.70;0.81;1"/>
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.70;0.72;0.79;0.81;1"
+               dur="10s" repeatCount="indefinite"/>
+    </g>
+  </g>
+
+  <!-- ==================== FOOTER ==================== -->
+  <g class="sans" transform="translate(44 584)">
+    <rect x="0" y="0" width="992" height="40" rx="10" fill="#0f1729" stroke="#293b59"/>
+    <rect x="12" y="10" width="4" height="20" rx="2" fill="url(#brand-bar)"/>
+    <text x="26" y="25" class="footer-txt">Agno 拥有执行循环；AAA 只在装配点与数据层扩展 · 旁路账本严格只读，零反向侵入</text>
+    <text x="976" y="25" text-anchor="end" class="mono" font-size="11" fill="#7089ad">Agno 3.1.12 · MITNC-1.0</text>
+  </g>
+</svg>
