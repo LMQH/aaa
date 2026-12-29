@@ -86,6 +86,8 @@ def preflight(tag: str) -> None:
     if git_ok("rev-parse", "-q", "--verify", f"refs/tags/{tag}"):
         fail(f"tag 已存在：{tag}")
 
+    run([sys.executable, "scripts/changelog.py", "check", tag])
+
     if has_remote():
         run(["git", "fetch", "--quiet", "origin", "main"], capture=True)
         if git("rev-parse", "HEAD") != git("rev-parse", "origin/main"):

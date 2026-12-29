@@ -226,11 +226,18 @@ jobs:
           actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
           test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
           test "$expected_count" = "$actual_count" || { echo "产物数量与 SHA256SUMS 不一致"; exit 1; }
+      - name: Extract release notes
+        run: |
+          if [ ! -f scripts/changelog.py ]; then
+            echo "Tag $TAG has no changelog tool. Release notes must come from the tagged commit." >&2
+            exit 1
+          fi
+          python3 scripts/changelog.py extract "$TAG" > "$RUNNER_TEMP/release-notes.md"
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" --draft --title "$TAG" --generate-notes \
+          gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" \
             dist/*.whl dist/*.tar.gz scripts/install.sh scripts/uninstall.sh scripts/install.ps1 scripts/uninstall.ps1 scripts/install.cmd scripts/uninstall.cmd dist/SHA256SUMS
 
   publish-testpypi:

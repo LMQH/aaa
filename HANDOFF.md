@@ -45,6 +45,15 @@
 
 ## 当前验证证据
 
+### CHANGELOG 与草稿 Release
+
+- 日期与环境：2026-12-29，北京时间，macOS arm64，项目独立 worktree 的 `.venv`（Conda Python 3.13.12，`uv sync --frozen --extra embedding` 退出 0）。
+- 命令或人工步骤：`./tests/run.sh`、`AGNO_TELEMETRY=false ./tests/run.sh`、`PYTHONPATH=src:tests .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -p test_changelog.py -v`、`uvx --offline ruff==0.17.6 check`、`git diff --check`，对七个 tag 运行 `.venv/bin/python scripts/changelog.py check <tag>`，用 PyYAML 解析 `release.yml` 并对 `draft-release` 的 shell 步骤运行 `bash -n`，执行实际提取步骤和 `.venv/bin/python scripts/changelog.py draft v0.2.1 v0.2.2`。
+- 预期依据：Maxwell 定稿原文、GitHub 已发布 Release 与本地 tag，版本节须可提取正文，缺节或旧 tag 缺工具时终止草稿 job。
+- 结果：两次全量均退出 0，各运行 1299 项（1297 通过、2 跳过），新增定向 8 项通过。默认运行有 Agno 测试遥测，关闭遥测复跑后日志未出现该请求，仍有 SQLite 连接未关闭警告。七节校验及提取成功，末节未带入版本链接。缺节和旧 tag 缺工具分支均退出 1。YAML、shell 语法与 ruff 通过，workflow 其他 jobs 与基线一致。
+- 证据位置：`CHANGELOG.md`、`tests/test_changelog.py`、`.github/workflows/release.yml` 与本专项 PR 验证记录。
+- 未覆盖：本机测试未调用 GitHub 的真实草稿发布接口，GitHub Actions 与首个合入后 tag 的端到端发布待实际发布流程验证。
+
 ### 架构深化重构（C1–C6 全量落地，2026-12-28）
 
 - 日期与环境：2026-12-28，macOS arm64，项目 `.venv`（Python 3.13），隔离临时目录与真实 PTY。
