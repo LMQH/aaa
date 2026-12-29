@@ -52,13 +52,16 @@ jobs:
         with:
           python-version: "3.13"
       - name: Verify tag
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git cat-file -t "$TAG")" = "tag" || { echo "$TAG 不是 annotated tag"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$TAG 不是合法的 vX.Y.Z 版本号"; exit 1; }
+          git show-ref --verify --quiet "refs/tags/$TAG" || { echo "$TAG 不在 refs/tags/ 命名空间"; exit 1; }
+          test "$(git cat-file -t "refs/tags/$TAG")" = "tag" || { echo "$TAG 不是 annotated tag"; exit 1; }
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags origin main
-          git merge-base --is-ancestor "$TAG^{commit}" origin/main || { echo "$TAG 不在 main 祖先链上"; exit 1; }
+          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" origin/main || { echo "$TAG 不在 main 祖先链上"; exit 1; }
       - name: Preflight
         run: |
           uv sync --frozen --extra embedding
@@ -138,8 +141,12 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cd dist
+          if grep -vE '^[0-9a-f]{64}  [^/]+\.(whl|tar\.gz)$' SHA256SUMS; then
+            echo "SHA256SUMS 含非法行或路径分隔符"
+            exit 1
+          fi
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum -c SHA256SUMS
+            sha256sum --strict -c SHA256SUMS
           else
             shasum -a 256 -c SHA256SUMS
           fi
@@ -210,7 +217,11 @@ jobs:
       - name: Verify checksums
         run: |
           cd dist
-          sha256sum -c SHA256SUMS
+          if grep -vE '^[0-9a-f]{64}  [^/]+\.(whl|tar\.gz)$' SHA256SUMS; then
+            echo "SHA256SUMS 含非法行或路径分隔符"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
           expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
           actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
           test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
@@ -240,7 +251,11 @@ jobs:
       - name: Verify checksums and stage distributions
         run: |
           cd dist
-          sha256sum -c SHA256SUMS
+          if grep -vE '^[0-9a-f]{64}  [^/]+\.(whl|tar\.gz)$' SHA256SUMS; then
+            echo "SHA256SUMS 含非法行或路径分隔符"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
           expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
           actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
           test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }
@@ -285,7 +300,11 @@ jobs:
       - name: Verify checksums and stage distributions
         run: |
           cd dist
-          sha256sum -c SHA256SUMS
+          if grep -vE '^[0-9a-f]{64}  [^/]+\.(whl|tar\.gz)$' SHA256SUMS; then
+            echo "SHA256SUMS 含非法行或路径分隔符"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
           expected_count=$(grep -cE '\.(whl|tar\.gz)$' SHA256SUMS)
           actual_count=$(ls -1 *.whl *.tar.gz | wc -l | tr -d ' ')
           test "$expected_count" -ge 2 || { echo "SHA256SUMS 缺少 wheel 或 sdist 条目"; exit 1; }

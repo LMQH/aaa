@@ -1,6 +1,6 @@
 # 构建与发布
 
-状态：**已发版至 `v0.2.2`，发版门与 PyPI Trusted Publishing（OIDC）流水线已接入**（首次启用 OIDC 发布前需由 owner 完成一次 PyPI / TestPyPI 网页端绑定与 GitHub Environment 配置，见第七节）。tag 由 `scripts/release.py` 创建，CI 不创建 tag；`release.yml` 只允许手动 dispatch + `confirm=RELEASE` + `publish_target` 目标开关，经 `release` / `testpypi` / `pypi` 三层 Environment 分级门控；`build` 产出唯一权威构建物并由下游共享与校验 `SHA256SUMS`。
+状态：**已发版至 `v0.2.2`，发版门与 PyPI Trusted Publishing（OIDC）流水线已接入**（首次启用 OIDC 发布前需由 owner 按顺序完成一次 GitHub Environment 锁死配置与 PyPI / TestPyPI 网页端绑定，见第七节）。tag 由 `scripts/release.py` 创建，CI 不创建 tag；`release.yml` 只允许手动 dispatch + `confirm=RELEASE` + `publish_target` 目标开关，经 `release` / `testpypi` / `pypi` 三层 Environment 分级门控；`build` 产出唯一权威构建物并由下游共享与校验 `SHA256SUMS`。
 
 ## 一、定位与边界
 
@@ -95,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
    - `testpypi-and-pypi`（推荐完整发版路径）：同一 run 内单次构建 -> 三平台冒烟 -> 生成草稿 Release 与 TestPyPI OIDC 彩排 -> `publish-pypi` 暂停在 `environment: pypi` 等待 owner 审批；owner 验完草稿 Release 与 TestPyPI 安装后点击审批，同一份字节一致产物经 OIDC 直发正式 PyPI。
    - `pypi`：跳过 TestPyPI，草稿 Release 完成后在 `environment: pypi` 审批后直接经 OIDC 发布正式 PyPI。
 4. 验证发布结果：
-   - TestPyPI 彩排验证：`uv tool install --force --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple amaterasu-agno-agent==X.Y.Z` 与 `aaa --version`。
+   - TestPyPI 彩排验证：`uv tool install --force --index https://pypi.org/simple --default-index https://test.pypi.org/simple/ --index-strategy unsafe-first-match amaterasu-agno-agent==X.Y.Z` 与 `aaa --version`（`--index` 优先级高于 `--default-index`，配合 `unsafe-first-match` 保证所有传递依赖严格优先由官方 PyPI 解析、避免 TestPyPI 依赖混淆，仅在官方 PyPI 尚无该未发布版本时回落 TestPyPI 拉取目标包）。
    - 草稿 Release 资产核对：`python scripts/release.py verify vX.Y.Z`（校验本地产物与 `SHA256SUMS`，有 `gh` 时校验 Release 资产齐全）。
    - 正式 PyPI 验证：`uv tool install --force amaterasu-agno-agent==X.Y.Z` 与 `aaa --version`。
 5. 确认草稿 Release 与 PyPI 安装无误后，由 owner 手动点击发布 GitHub 草稿 Release；`install.sh` / `install.ps1` 下载后校验 `SHA256SUMS`，校验失败不安装。
@@ -104,7 +104,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 
 ## 六、CI 设计（两级）
 
-状态：`ci.yml` / `release.yml` 已落地；所有外部 Action 均 pin 到完整 40 位 commit SHA；发版 tag 由 `scripts/release.py` 创建，CI 不创建 tag；`release.yml` 已消除重复构建并接入 PyPI / TestPyPI Trusted Publishing（OIDC），待 owner 完成网页端一次性绑定与 Environment 配置后即可全程免长效 Token 发布。
+状态：`ci.yml` / `release.yml` 已落地；所有外部 Action 均 pin 到完整 40 位 commit SHA；发版 tag 由 `scripts/release.py` 创建，CI 不创建 tag；`release.yml` 已消除重复构建并接入 PyPI / TestPyPI Trusted Publishing（OIDC），待 owner 按顺序完成 GitHub Environment 锁死配置与网页端一次性绑定后即可全程免长效 Token 发布。
 
 **`ci.yml`（push / PR）**
 
@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/L
 
 | job | 依赖 | Environment / 权限 | 内容 |
 |---|---|---|---|
-| `preflight` | — | `contents: read` | 校验 `confirm=RELEASE`、annotated tag、`main` 祖先链；`uv sync --frozen --extra embedding` 与 `./tests/run.sh` |
+| `preflight` | — | `contents: read` | 校验 `confirm=RELEASE`、`vX.Y.Z` 版本格式、`refs/tags/` 命名空间、annotated tag 与 `main` 祖先链；`uv sync --frozen --extra embedding` 与 `./tests/run.sh` |
 | `build` | `preflight` | `environment: release`（owner 审批）；`contents: read` | 唯一 `uv build`；校验 wheel 版本等于 tag；生成 `dist/SHA256SUMS`；ubuntu 冒烟；上传 `release-dist` 权威构建物（`*.whl`、`*.tar.gz`、`SHA256SUMS`） |
 | `smoke` | `build` | `contents: read` | matrix：`ubuntu-latest` / `macos-latest` / `windows-latest`；下载 `release-dist` 并逐项校验 `SHA256SUMS`；POSIX 用 `install.sh --wheel`、Windows 用 `install.cmd -Wheel` 安装并断言 `aaa --version` |
 | `draft-release` | `smoke`（`publish_target != testpypi`） | `contents: write` | 下载 `release-dist` 并校验 `SHA256SUMS`；建草稿 Release 上传资产；不自动发布 |
@@ -144,23 +144,9 @@ Environment 分层取舍：
 
 ### Owner 一次性网页端绑定清单
 
-以下配置均由 owner 在网页端一次性完成（不得由脚本或 Agent 代登）：
+以下配置均由 owner 在网页端一次性完成（不得由脚本或 Agent 代登）。**操作顺序要求：必须先完成步骤 1 锁死 GitHub Environment，再执行步骤 2 到 PyPI / TestPyPI 网页端添加 Trusted Publisher**，防止在保护规则未预先锁死前触发工作流导致 GitHub 自动创建无审批门控的裸 Environment：
 
-1. **PyPI Trusted Publisher（正式站）**
-   - 入口：`https://pypi.org/manage/project/amaterasu-agno-agent/settings/publishing/` -> Add a new publisher（GitHub）
-   - PyPI Project Name：`amaterasu-agno-agent`
-   - Owner：`LMQH`
-   - Repository name：`aaa`
-   - Workflow name：`release.yml`
-   - Environment name：`pypi`
-2. **TestPyPI Trusted Publisher（测试站）**
-   - 入口：`https://test.pypi.org/manage/project/amaterasu-agno-agent/settings/publishing/` -> Add a new publisher（GitHub）
-   - PyPI Project Name：`amaterasu-agno-agent`
-   - Owner：`LMQH`
-   - Repository name：`aaa`
-   - Workflow name：`release.yml`
-   - Environment name：`testpypi`
-3. **GitHub Repository Settings -> Environments**
+1. **GitHub Repository Settings -> Environments（必须最先执行并锁死）**
    - 入口：`https://github.com/LMQH/aaa/settings/environments`
    - `release`（已存在，保持现状核对）：Required reviewers 为 `LMQH`，关闭管理员绕过（`can_admins_bypass: false`），Deployment branches and tags 仅允许分支 `main` 与标签 `v*`。
    - `pypi`（新建，强保护）：
@@ -172,7 +158,23 @@ Environment 分层取舍：
      - Environment name：`testpypi`
      - Deployment branches and tags：Selected branches and tags -> 仅添加分支 `main` 与标签 `v*`
      - Required reviewers：可选添加 `LMQH`（若不填，因上游 `build` 已过 `release` 审批，仍受 owner 门控；建议按需权衡彩排便捷度）
-   - 清理遗留长效密钥：检查 Repository Secrets 与各 Environment Secrets，确认不存在 `PYPI_API_TOKEN` / `TEST_PYPI_API_TOKEN` 等长效发布凭据；同时在 PyPI / TestPyPI 账号设置中撤销不再需要的本机上传 API Token（建议完成首次 OIDC 正式发布验收后再撤销，保留应急回退窗口）。
+2. **PyPI / TestPyPI Trusted Publisher 绑定（须在步骤 1 锁死 Environment 之后执行）**
+   - **PyPI 正式站**：
+     - 入口：`https://pypi.org/manage/project/amaterasu-agno-agent/settings/publishing/` -> Add a new publisher（GitHub）
+     - PyPI Project Name：`amaterasu-agno-agent`
+     - Owner：`LMQH`
+     - Repository name：`aaa`
+     - Workflow name：`release.yml`
+     - Environment name：`pypi`
+   - **TestPyPI 测试站**：
+     - 入口：`https://test.pypi.org/manage/project/amaterasu-agno-agent/settings/publishing/` -> Add a new publisher（GitHub）
+     - PyPI Project Name：`amaterasu-agno-agent`
+     - Owner：`LMQH`
+     - Repository name：`aaa`
+     - Workflow name：`release.yml`
+     - Environment name：`testpypi`
+3. **清理遗留长效密钥**
+   - 检查 Repository Secrets 与各 Environment Secrets，确认不存在 `PYPI_API_TOKEN` / `TEST_PYPI_API_TOKEN` 等长效发布凭据；同时在 PyPI / TestPyPI 账号设置中撤销不再需要的本机上传 API Token（建议完成首次 OIDC 正式发布验收后再撤销，保留应急回退窗口）。
 
 ### 回滚与止损预案
 
