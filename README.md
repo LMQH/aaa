@@ -14,6 +14,32 @@
 
 安装与第一次使用见 [快速开始](docs/quickstart.md)。
 
+<p align="center">
+  <img src="docs/assets/aaa-demo-boundary.svg" alt="AAA 终端演示：三轴正交控制与 OS 沙箱写拦截审批" width="920">
+</p>
+<p align="center">
+  <sub>三轴正交控制（工作模式 × 沙箱写边界 × 审批偏好）与越界写入 <code>.git/config</code> 的实时 HITL 审批拦截。</sub>
+</p>
+
+<details>
+<summary>更多真实终端交互演示：独立 Workflow 与后台并发委派 · 四层模型治理与旁路用量账本</summary>
+
+<p align="center">
+  <img src="docs/assets/aaa-demo-workflow.svg" alt="AAA 终端演示：独立 Workflow 与后台并发委派回流" width="920">
+</p>
+<p align="center">
+  <sub>独立声明式 Workflow（只读沙箱命令步骤实时回显）与后台并发委派（<code>APPROVAL_NEVER</code>）在回合边界自动回流。</sub>
+</p>
+
+<p align="center">
+  <img src="docs/assets/aaa-demo-governance.svg" alt="AAA 终端演示：四层模型治理、多实例角色库与旁路用量账本" width="920">
+</p>
+<p align="center">
+  <sub>四层模型治理（<code>/model types show</code>）、多实例与共享角色库（<code>/agents</code>）以及独立只读用量账本（<code>/usage</code>）。</sub>
+</p>
+
+</details>
+
 ## 设计要点
 
 - **AAA 建立在成熟底座上，不重写基础引擎。** AAA 以 [Agno](https://github.com/agno-agi/agno) 作为执行底座，通过公开接口与数据接入能力，而不另造一套执行循环。这样新能力可以持续增加，基础执行保持稳定，升级也更可预期。
@@ -23,6 +49,13 @@
 - **权限和审批始终由你掌控。** 写权限、审批方式和工作模式可以分开设置。在 macOS 和 Linux 上，受限任务的写入由系统级隔离限制在工作目录与临时目录；危险命令和越界操作始终需要确认，或者直接拒绝。你可以让智能体放手执行，也可以逐步确认。当前 Windows 尚未支持这层系统级写入隔离：交互使用时，受限任务会退回逐条审批；非交互运行和后台委派中的越界操作会被直接拒绝。
 - **模型按任务选择，故障时切换到备用模型。** 不同角色和任务可以选用不同模型，主模型不可用时按预设顺序切换到备用模型。更换模型不会丢失智能体身份、已有会话和可复用结构。
 - **能力按需启用，过程与成本看得见。** 技能、命令、工作模式、MCP、记忆与知识库都可以按需开启，不污染日常使用。你可以查看上下文构成、执行细节与用量记录；每次任务的用量与花费会独立记录，完成后可以查看和核对，不影响任务本身的执行。
+
+<p align="center">
+  <img src="docs/assets/aaa-architecture.svg" alt="AAA 系统架构：基于 Agno 3.1.12 的五层职责边界与旁路用量账本" width="920">
+</p>
+<p align="center">
+  <sub>Agno 拥有执行循环，AAA 只在装配点与数据层扩展；完整模块边界与运行期契约见 <a href="docs/architecture.md">系统架构</a>。</sub>
+</p>
 
 ## 快速开始
 
