@@ -1,0 +1,268 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 490" width="920" height="490"
+     role="img" aria-labelledby="demo2-title demo2-desc" xml:lang="zh-CN">
+  <title id="demo2-title">AAA 终端演示：独立 Workflow 与后台并发委派回流</title>
+  <desc id="demo2-desc">
+    真实终端交互四幕演示：1) /workflow list 查看已保存的受沙箱保护 Workflow 资产；
+    2) /workflow run release-check 实时回显只读沙箱命令步骤事件与条件分支；
+    3) 主 Agent 并发委派 reviewer 与 tester 到后台并在回合边界自动回流；
+    4) /workflow runs 与 /session results 查看运行记录。
+  </desc>
+
+  <defs>
+    <linearGradient id="t2-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#37c9e6"/>
+      <stop offset="50%" stop-color="#a53ce7"/>
+      <stop offset="100%" stop-color="#cc5eed"/>
+    </linearGradient>
+
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif; }
+      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 13px; }
+      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 11.8px; }
+
+      .fg      { fill: #e6edf5; }
+      .muted   { fill: #7f92ac; }
+      .dim     { fill: #586a84; }
+      .cyan    { fill: #37c9e6; }
+      .blue    { fill: #4db8ff; }
+      .violet  { fill: #d09cff; }
+      .amber   { fill: #f2b231; }
+      .green   { fill: #56d364; }
+
+      .sc1 { animation: sc1-vis 12s linear infinite; }
+      .sc2 { opacity: 0; animation: sc2-vis 12s linear infinite; }
+      .sc3 { opacity: 0; animation: sc3-vis 12s linear infinite; }
+      .sc4 { opacity: 0; animation: sc4-vis 12s linear infinite; }
+
+      .prog-fill {
+        transform-box: fill-box;
+        transform-origin: left center;
+        animation: prog-run 12s linear infinite;
+      }
+      .cursor-blink { animation: cur-blink 1s steps(1, end) infinite; }
+
+      @keyframes sc1-vis {
+        0%, 23.5%  { opacity: 1; }
+        25%, 99%   { opacity: 0; }
+        100%       { opacity: 1; }
+      }
+      @keyframes sc2-vis {
+        0%, 24.5%  { opacity: 0; }
+        25%, 48.5% { opacity: 1; }
+        50%, 100%  { opacity: 0; }
+      }
+      @keyframes sc3-vis {
+        0%, 49.5%  { opacity: 0; }
+        50%, 73.5% { opacity: 1; }
+        75%, 100%  { opacity: 0; }
+      }
+      @keyframes sc4-vis {
+        0%, 74.5%  { opacity: 0; }
+        75%, 98.5% { opacity: 1; }
+        100%       { opacity: 0; }
+      }
+      @keyframes prog-run {
+        0%   { transform: scaleX(0.02); }
+        100% { transform: scaleX(1); }
+      }
+      @keyframes cur-blink {
+        0%, 49%  { opacity: 1; }
+        50%, 100% { opacity: 0; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .sc1, .sc2, .sc4 { animation: none !important; opacity: 0 !important; }
+        .sc3 { animation: none !important; opacity: 1 !important; }
+        .prog-fill, .cursor-blink { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="918" height="488" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
+  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v23H1V15z" fill="#141b29"/>
+  <line x1="1" y1="38" x2="919" y2="38" stroke="#243147" stroke-width="1"/>
+  <rect x="16" y="1" width="888" height="2.5" rx="1.2" fill="url(#t2-bar)"/>
+
+  <circle cx="22" cy="20" r="5" fill="#3a4a63"/>
+  <circle cx="38" cy="20" r="5" fill="#3a4a63"/>
+  <circle cx="54" cy="20" r="5" fill="#3a4a63"/>
+
+  <text x="460" y="24" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#b7c7de">aaa — ~/demo-repo · 独立 Workflow 与后台并发委派回流</text>
+  <text x="898" y="24" text-anchor="end" class="mono" font-size="10.5" fill="#6f85a6">104×30 · zsh</text>
+
+  <!-- ==================== SCENE 1: /workflow list ==================== -->
+  <g class="sc1">
+    <rect x="24" y="52" width="356" height="24" rx="6" fill="#211638" stroke="#a53ce7" stroke-opacity="0.55"/>
+    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#e1c1ff">1 / 4 · /workflow list — 独立声明式 Workflow 资产</text>
+
+    <text x="26" y="106" class="term blue">▎</text>
+    <text x="40" y="106" class="term cyan">❯</text>
+    <text x="58" y="106" class="term fg">/workflow list</text>
+
+    <text x="26" y="140" class="term fg" font-weight="700">Workflow（1）：</text>
+    <text x="26" y="166" class="term-sm">
+      <tspan class="violet">- release-check</tspan>
+      <tspan class="green">（已保存）</tspan>
+      <tspan class="muted">：发布前受沙箱保护的离线自检流程</tspan>
+    </text>
+
+    <rect x="24" y="196" width="872" height="128" rx="8" fill="#131626" stroke="#4f397a" stroke-opacity="0.6"/>
+    <text x="42" y="222" class="term-sm violet" font-weight="700">资产契约：~/.aaa/data/workflows/release-check.json</text>
+    <text x="42" y="246" class="term-sm muted">· sandbox_mode = <tspan class="cyan">read-only</tspan>（只能在父策略上单向收窄，拒绝放宽）</text>
+    <text x="42" y="270" class="term-sm muted">· 确定性步骤只走受 OS 沙箱约束的 <tspan class="fg">command / scripts</tspan> 子进程，代码不进主进程</text>
+    <text x="42" y="294" class="term-sm muted">· 支持 <tspan class="violet">parallel / condition / loop / router</tspan> 与前台步骤级 <tspan class="amber">human_review</tspan></text>
+
+    <line x1="24" y1="354" x2="896" y2="354" stroke="#2b3d59" stroke-width="1"/>
+    <text x="26" y="378" class="term-sm">
+      <tspan class="cyan" font-weight="700">α</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">default</tspan><tspan class="dim"> · </tspan>
+      <tspan class="amber" font-weight="700">▣</tspan><tspan class="dim"> · </tspan>
+      <tspan class="fg">default:chat-v2 ◑</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">~/demo-repo</tspan><tspan class="dim"> · </tspan>
+      <tspan class="violet">⎇ main</tspan>
+    </text>
+    <text x="894" y="378" text-anchor="end" class="term-sm muted">1% 128k</text>
+    <text x="26" y="406" class="term blue">▎</text>
+    <text x="40" y="406" class="term cyan">❯</text>
+    <text x="58" y="406" class="term fg">/workflow run release-check</text>
+    <rect x="271" y="393" width="7" height="16" fill="#a53ce7" class="cursor-blink"/>
+  </g>
+
+  <!-- ==================== SCENE 2: /workflow run release-check ==================== -->
+  <g class="sc2">
+    <rect x="24" y="52" width="406" height="24" rx="6" fill="#211638" stroke="#a53ce7" stroke-opacity="0.55"/>
+    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#e1c1ff">2 / 4 · /workflow run release-check — 沙箱步骤实时事件</text>
+
+    <text x="26" y="106" class="term blue">▎</text>
+    <text x="40" y="106" class="term cyan">❯</text>
+    <text x="58" y="106" class="term fg">/workflow run release-check</text>
+
+    <!-- Authentic streamed step events -->
+    <text x="36" y="140" class="term-sm dim">▸</text>
+    <text x="52" y="140" class="term-sm muted">步骤 <tspan class="fg">run-tests</tspan>  [sandbox: read-only]</text>
+    <text x="52" y="164" class="term-sm dim">└</text>
+    <text x="70" y="164" class="term-sm green">✔</text>
+    <text x="88" y="164" class="term-sm fg">run-tests · tests: 12 passed, 0 failed</text>
+
+    <text x="36" y="198" class="term-sm dim">▸</text>
+    <text x="52" y="198" class="term-sm muted">条件 <tspan class="violet">check-gate</tspan>（after=run-tests, status=succeeded）</text>
+    <text x="36" y="222" class="term-sm dim">▸</text>
+    <text x="52" y="222" class="term-sm muted">步骤 <tspan class="fg">git-clean</tspan></text>
+    <text x="52" y="246" class="term-sm dim">└</text>
+    <text x="70" y="246" class="term-sm green">✔</text>
+    <text x="88" y="246" class="term-sm fg">git-clean · release-gate: PASS</text>
+
+    <rect x="24" y="274" width="872" height="54" rx="8" fill="#12261e" stroke="#56d364" stroke-opacity="0.5"/>
+    <text x="42" y="298" class="term-sm fg">release-gate: PASS</text>
+    <text x="42" y="318" class="term-sm green">✔ Workflow release-check 已完成 · run_id 3bf0002d545d4af98e7b8b4b91ae03c3</text>
+
+    <line x1="24" y1="354" x2="896" y2="354" stroke="#2b3d59" stroke-width="1"/>
+    <text x="26" y="378" class="term-sm">
+      <tspan class="cyan" font-weight="700">α</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">default</tspan><tspan class="dim"> · </tspan>
+      <tspan class="amber" font-weight="700">▣</tspan><tspan class="dim"> · </tspan>
+      <tspan class="fg">default:chat-v2 ◑</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">~/demo-repo</tspan><tspan class="dim"> · </tspan>
+      <tspan class="violet">⎇ main</tspan>
+    </text>
+    <text x="894" y="378" text-anchor="end" class="term-sm muted">1% 128k</text>
+    <text x="26" y="406" class="term blue">▎</text>
+    <text x="40" y="406" class="term cyan">❯</text>
+    <text x="58" y="406" class="term fg">委派 reviewer 和 tester 并发核查</text>
+  </g>
+
+  <!-- ==================== SCENE 3: Background Delegation & Auto-Delivery ==================== -->
+  <g class="sc3">
+    <rect x="24" y="52" width="446" height="24" rx="6" fill="#211638" stroke="#cc5eed" stroke-opacity="0.6"/>
+    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#e8c8ff">3 / 4 · 后台并发委派（APPROVAL_NEVER）与回合边界回流</text>
+
+    <text x="26" y="106" class="term blue">▎</text>
+    <text x="40" y="106" class="term cyan">❯</text>
+    <text x="58" y="106" class="term fg">委派 reviewer 和 tester 并发核查</text>
+
+    <text x="26" y="136" class="term-sm violet">  ⑂ 后台 2/0 · delegate_task 已派发（不阻塞主会话，独立会话身份）</text>
+    <text x="26" y="160" class="term-sm green">  · 后台任务 a53140aa1684/1 已完成  <tspan class="muted">[reviewer · 只读角色]</tspan></text>
+    <text x="26" y="182" class="term-sm green">  · 后台任务 a53140aa1684/2 已完成  <tspan class="muted">[tester · 回归核对]</tspan></text>
+
+    <!-- Returned synthesis box -->
+    <rect x="24" y="204" width="872" height="122" rx="8" fill="#14182a" stroke="#6d48a8" stroke-opacity="0.65"/>
+    <text x="42" y="230" class="term fg" font-weight="700">后台并发委派已完成并自动回流：</text>
+    <text x="48" y="256" class="term-sm fg"><tspan class="violet">•</tspan> <tspan class="cyan">reviewer</tspan>：app.py 边界处理清晰，0 阻断项</text>
+    <text x="48" y="280" class="term-sm fg"><tspan class="violet">•</tspan> <tspan class="cyan">tester</tspan>：test_app.py 核心用例全部通过</text>
+    <text x="42" y="308" class="term-sm muted">注：子代理固定落入 APPROVAL_NEVER，越界/危险命令一律硬拒；结果经 wait_agent 或回合边界交还。</text>
+
+    <line x1="24" y1="354" x2="896" y2="354" stroke="#2b3d59" stroke-width="1"/>
+    <text x="26" y="378" class="term-sm">
+      <tspan class="cyan" font-weight="700">α</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">default</tspan><tspan class="dim"> · </tspan>
+      <tspan class="amber" font-weight="700">▣</tspan><tspan class="dim"> · </tspan>
+      <tspan class="fg">default:chat-v2 ◑</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">~/demo-repo</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">↓ 2.4k · ≡ 4.6k · ↑ 420 · Σ 7.4k</tspan>
+    </text>
+    <text x="894" y="378" text-anchor="end" class="term-sm muted">1% 128k</text>
+    <text x="26" y="406" class="term blue">▎</text>
+    <text x="40" y="406" class="term cyan">❯</text>
+    <text x="58" y="406" class="term fg">/workflow runs</text>
+    <text x="894" y="406" text-anchor="end" class="term-sm dim">Shift+Tab 切换工作模式</text>
+  </g>
+
+  <!-- ==================== SCENE 4: /workflow runs & /session results ==================== -->
+  <g class="sc4">
+    <rect x="24" y="52" width="388" height="24" rx="6" fill="#132638" stroke="#37c9e6" stroke-opacity="0.55"/>
+    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#89e0f7">4 / 4 · /workflow runs 与 /session results 运行追溯</text>
+
+    <text x="26" y="106" class="term blue">▎</text>
+    <text x="40" y="106" class="term cyan">❯</text>
+    <text x="58" y="106" class="term fg">/workflow runs</text>
+
+    <rect x="24" y="122" width="872" height="72" rx="8" fill="#111828" stroke="#2c3e5e"/>
+    <text x="42" y="148" class="term-sm">
+      <tspan class="green">- 已完成</tspan>
+      <tspan class="dim"> · </tspan>
+      <tspan class="violet">release-check</tspan>
+      <tspan class="dim"> · </tspan>
+      <tspan class="cyan">3bf0002d</tspan>
+      <tspan class="dim"> · </tspan>
+      <tspan class="fg">release-gate: PASS</tspan>
+    </text>
+    <text x="42" y="174" class="term-sm muted">  持久化于 ~/.aaa/data/workflow-runs.db（与 delegation-runs.db 独立存储，终态用量同步至 usage.db）</text>
+
+    <text x="26" y="226" class="term blue">▎</text>
+    <text x="40" y="226" class="term cyan">❯</text>
+    <text x="58" y="226" class="term fg">/session results</text>
+
+    <rect x="24" y="242" width="872" height="86" rx="8" fill="#111828" stroke="#2c3e5e"/>
+    <text x="42" y="268" class="term-sm"><tspan class="cyan">a53140aa1684/1</tspan>  <tspan class="fg">reviewer</tspan>  <tspan class="dim">·</tspan>  <tspan class="green">已完成</tspan>  <tspan class="muted">（只读角色 · 0 阻断项）</tspan></text>
+    <text x="42" y="294" class="term-sm"><tspan class="cyan">a53140aa1684/2</tspan>  <tspan class="fg">tester</tspan>    <tspan class="dim">·</tspan>  <tspan class="green">已完成</tspan>  <tspan class="muted">（回归验证 · 全部通过）</tspan></text>
+    <text x="42" y="316" class="term-sm dim">  所有委派任务实时日志留痕于 ~/.aaa/logs/delegation/&lt;batch_id&gt;/</text>
+
+    <line x1="24" y1="354" x2="896" y2="354" stroke="#2b3d59" stroke-width="1"/>
+    <text x="26" y="378" class="term-sm">
+      <tspan class="cyan" font-weight="700">α</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">default</tspan><tspan class="dim"> · </tspan>
+      <tspan class="amber" font-weight="700">▣</tspan><tspan class="dim"> · </tspan>
+      <tspan class="fg">default:chat-v2 ◑</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">~/demo-repo</tspan><tspan class="dim"> · </tspan>
+      <tspan class="muted">↓ 3.4k · ≡ 6.4k · ↑ 588 · Σ 10.4k</tspan>
+    </text>
+    <text x="894" y="378" text-anchor="end" class="term-sm muted">1% 128k</text>
+    <text x="26" y="406" class="term blue">▎</text>
+    <text x="40" y="406" class="term cyan">❯</text>
+    <rect x="58" y="393" width="7" height="16" fill="#37c9e6" class="cursor-blink"/>
+    <text x="894" y="406" text-anchor="end" class="term-sm dim">Shift+Tab 切换工作模式</text>
+  </g>
+
+  <!-- ==================== FOOTER TIMELINE PROGRESS BAR ==================== -->
+  <line x1="1" y1="444" x2="919" y2="444" stroke="#1e2a3e" stroke-width="1"/>
+  <rect x="24" y="458" width="872" height="5" rx="2.5" fill="#1a2436"/>
+  <rect x="24" y="458" width="872" height="5" rx="2.5" fill="url(#t2-bar)" class="prog-fill"/>
+
+  <g class="sans" font-size="10.5" fill="#7c91af">
+    <text x="24"  y="479">1. /workflow list</text>
+    <text x="236" y="479">2. /workflow run 沙箱回显</text>
+    <text x="478" y="479">3. 后台并发委派回流</text>
+    <text x="706" y="479">4. /workflow runs 追溯</text>
+  </g>
+</svg>
