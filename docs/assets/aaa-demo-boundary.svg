@@ -1,11 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 490" width="920" height="490"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 436" width="920" height="436"
      role="img" aria-labelledby="demo1-title demo1-desc" xml:lang="zh-CN">
   <title id="demo1-title">AAA 终端演示：三轴正交控制与 OS 沙箱写拦截审批</title>
   <desc id="demo1-desc">
-    真实终端交互四幕演示：1) Shift+Tab 切换至 plan 工作模式而沙箱写边界保持不变；
-    2) /permissions 展示 macOS Seatbelt 沙箱实况与三档双轴配置；
-    3) 越界写入 .git/config 触发 boundary.judge 与 Agno HITL 审批面板；
-    4) 用户选择拒绝后本轮安全继续，受保护目录零写入。
+    展示 AAA 在 workspace-write（Seatbelt）写边界下的越界拦截全流程：请求写入 .git/config 被 boundary.judge 实时拦截，
+    弹出 Agno HITL 审批卡片并拒绝越界写入，随后沿 continue_run() 安全续跑，受保护目录零写入。
   </desc>
 
   <defs>
@@ -15,15 +13,18 @@
       <stop offset="100%" stop-color="#f18322"/>
     </linearGradient>
 
+    <rect id="hitl-box" width="864" height="122" rx="10"/>
+    <rect id="res-box"  width="864" height="68"  rx="10"/>
+
     <style>
       .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
       .sans { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif; }
-      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 13px; }
-      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 11.8px; }
+      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 14px; }
+      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 12.2px; }
 
-      .fg      { fill: #e6edf5; }
-      .muted   { fill: #7f92ac; }
-      .dim     { fill: #586a84; }
+      .fg      { fill: #eef4fc; }
+      .muted   { fill: #8ba0bd; }
+      .dim     { fill: #5e728e; }
       .cyan    { fill: #37c9e6; }
       .blue    { fill: #4db8ff; }
       .violet  { fill: #d09cff; }
@@ -32,41 +33,54 @@
       .red     { fill: #ff7b72; }
       .green   { fill: #56d364; }
 
-      /* 12s 4-scene timeline: S1 [0-24%], S2 [25-49%], S3 [50-74%], S4 [75-99%] */
-      .sc1 { animation: sc1-vis 12s linear infinite; }
-      .sc2 { opacity: 0; animation: sc2-vis 12s linear infinite; }
-      .sc3 { opacity: 0; animation: sc3-vis 12s linear infinite; }
-      .sc4 { opacity: 0; animation: sc4-vis 12s linear infinite; }
+      /* Always-legible sequential stage illumination (10s cycle, zero blank frames) */
+      .stage-1 { animation: s1-lit 10s ease-in-out infinite; }
+      .stage-2 { animation: s2-lit 10s ease-in-out infinite; }
+      .stage-3 { animation: s3-lit 10s ease-in-out infinite; }
+
+      .hitl-glow { fill: none; stroke: #e6480f; opacity: 0; animation: hitl-pulse 10s ease-in-out infinite; }
+      .res-glow  { fill: none; stroke: #56d364; opacity: 0; animation: res-pulse  10s ease-in-out infinite; }
+      .deny-ring { fill: #3a191d; stroke: #ff7b72; stroke-width: 1.5; animation: deny-pop 10s ease-in-out infinite; }
 
       .prog-fill {
         transform-box: fill-box;
         transform-origin: left center;
-        animation: prog-run 12s linear infinite;
+        animation: prog-run 10s linear infinite;
       }
       .cursor-blink { animation: cur-blink 1s steps(1, end) infinite; }
 
-      @keyframes sc1-vis {
-        0%, 23.5%  { opacity: 1; }
-        25%, 99%   { opacity: 0; }
-        100%       { opacity: 1; }
+      @keyframes s1-lit {
+        0%, 100% { opacity: 0.72; }
+        8%, 26%  { opacity: 1; }
+        34%, 78% { opacity: 0.92; }
+        94%      { opacity: 0.72; }
       }
-      @keyframes sc2-vis {
-        0%, 24.5%  { opacity: 0; }
-        25%, 48.5% { opacity: 1; }
-        50%, 100%  { opacity: 0; }
+      @keyframes s2-lit {
+        0%, 16%  { opacity: 0.45; }
+        24%, 64% { opacity: 1; }
+        74%, 92% { opacity: 0.88; }
+        100%     { opacity: 0.45; }
       }
-      @keyframes sc3-vis {
-        0%, 49.5%  { opacity: 0; }
-        50%, 73.5% { opacity: 1; }
-        75%, 100%  { opacity: 0; }
+      @keyframes hitl-pulse {
+        0%, 20%, 64%, 100% { opacity: 0; }
+        30%, 54%           { opacity: 1; }
       }
-      @keyframes sc4-vis {
-        0%, 74.5%  { opacity: 0; }
-        75%, 98.5% { opacity: 1; }
-        100%       { opacity: 0; }
+      @keyframes deny-pop {
+        0%, 34%  { opacity: 0.3; }
+        42%, 92% { opacity: 1; }
+        100%     { opacity: 0.3; }
+      }
+      @keyframes s3-lit {
+        0%, 56%  { opacity: 0.42; }
+        64%, 92% { opacity: 1; }
+        100%     { opacity: 0.42; }
+      }
+      @keyframes res-pulse {
+        0%, 58%, 92%, 100% { opacity: 0; }
+        68%, 84%           { opacity: 1; }
       }
       @keyframes prog-run {
-        0%   { transform: scaleX(0.02); }
+        0%   { transform: scaleX(0.01); }
         100% { transform: scaleX(1); }
       }
       @keyframes cur-blink {
@@ -74,223 +88,103 @@
         50%, 100% { opacity: 0; }
       }
 
-      /* Reduced motion: show hero Scene 3 (HITL approval interception) cleanly */
       @media (prefers-reduced-motion: reduce) {
-        .sc1, .sc2, .sc4 { animation: none !important; opacity: 0 !important; }
-        .sc3 { animation: none !important; opacity: 1 !important; }
+        .stage-1, .stage-2, .stage-3, .deny-ring { animation: none !important; opacity: 1 !important; }
+        .effect, .hitl-glow, .res-glow { display: none !important; animation: none !important; }
         .prog-fill, .cursor-blink { animation: none !important; }
       }
     </style>
   </defs>
 
-  <!-- Outer self-contained terminal window (crisp on GitHub Light & Dark) -->
-  <rect x="1" y="1" width="918" height="488" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
-  <!-- Title bar -->
-  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v23H1V15z" fill="#141b29"/>
-  <line x1="1" y1="38" x2="919" y2="38" stroke="#243147" stroke-width="1"/>
+  <!-- Self-contained terminal chrome -->
+  <rect x="1" y="1" width="918" height="434" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
+  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v25H1V15z" fill="#141b29"/>
+  <line x1="1" y1="40" x2="919" y2="40" stroke="#243147" stroke-width="1"/>
   <rect x="16" y="1" width="888" height="2.5" rx="1.2" fill="url(#t1-bar)"/>
 
-  <!-- Window controls (minimal monochrome geometric circles) -->
-  <circle cx="22" cy="20" r="5" fill="#3a4a63"/>
-  <circle cx="38" cy="20" r="5" fill="#3a4a63"/>
-  <circle cx="54" cy="20" r="5" fill="#3a4a63"/>
+  <circle cx="22" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="38" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="54" cy="21" r="5" fill="#3a4a63"/>
+  <text x="460" y="25" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#c3d3e8">aaa · 三轴写边界与越界 HITL 审批拦截</text>
 
-  <text x="460" y="24" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#b7c7de">aaa — ~/demo-repo · 三轴正交控制与 OS 沙箱写拦截审批</text>
-  <text x="898" y="24" text-anchor="end" class="mono" font-size="10.5" fill="#6f85a6">104×30 · zsh</text>
-
-  <!-- ==================== SCENE 1: Shift+Tab -> plan (sandbox unchanged) ==================== -->
-  <g class="sc1">
-    <!-- Top step tag -->
-    <rect x="24" y="52" width="330" height="24" rx="6" fill="#12243b" stroke="#1da7ed" stroke-opacity="0.5"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#7fd8f5">1 / 4 · Shift+Tab 切换工作模式（写边界 ▣ 保持不变）</text>
-
-    <!-- REPL transcript (100% synchronized with live PLAN status bar below) -->
-    <text x="26" y="108" class="term dim">▎</text>
-    <text x="40" y="108" class="term cyan">❯</text>
-    <text x="58" y="108" class="term muted">[按下 Shift+Tab]</text>
-
-    <text x="26" y="140" class="term green">✔</text>
-    <text x="44" y="140" class="term fg">工作模式：<tspan class="cyan" font-weight="700">plan</tspan></text>
-    <text x="26" y="170" class="term muted">  只读规划与方案澄清姿态已激活；写权限轴 SandboxPolicy 仍保持 workspace-write，工具面不裁剪。</text>
-    <text x="26" y="204" class="term muted">  随时输入 <tspan class="fg">/default</tspan> 可切回默认模式；下方状态条保留 <tspan class="amber" font-weight="700">▣</tspan> 写边界不变。</text>
-
-    <!-- Live Status Area Preview (showing PLAN badge transition) -->
-    <rect x="24" y="268" width="872" height="148" rx="8" fill="#111827" stroke="#26354f" stroke-width="1"/>
-    <text x="40" y="294" class="term cyan" font-weight="700">▸ PLAN</text>
-    <text x="116" y="294" class="term-sm muted">工作模式角标（仅 plan / goal 占行，default 自动隐藏）</text>
-    <line x1="36" y1="308" x2="884" y2="308" stroke="#2b3d59" stroke-width="1"/>
-
-    <!-- Authentic Status Bar -->
-    <text x="40" y="332" class="term-sm">
-      <tspan class="cyan" font-weight="700">α</tspan>
-      <tspan class="dim"> · </tspan>
-      <tspan class="blue" font-weight="700">plan</tspan>
-      <tspan class="dim"> · </tspan>
-      <tspan class="amber" font-weight="700">▣</tspan>
-      <tspan class="dim"> · </tspan>
-      <tspan class="fg">default:chat-v2 </tspan>
-      <tspan class="fg">◑</tspan>
-      <tspan class="dim"> · </tspan>
-      <tspan class="muted">~/demo-repo</tspan>
-      <tspan class="dim"> · </tspan>
-      <tspan class="violet">⎇ main</tspan>
-    </text>
-    <text x="878" y="332" text-anchor="end" class="term-sm">
-      <tspan class="cyan">■</tspan><tspan class="dim">□□□□□□□□□□□</tspan>
-      <tspan class="muted"> 4% 128k</tspan>
-    </text>
-
-    <!-- Input line -->
-    <text x="40" y="366" class="term blue">▎</text>
-    <text x="54" y="366" class="term cyan">❯</text>
-    <text x="72" y="366" class="term fg">/permissions</text>
-    <rect x="169" y="353" width="7" height="16" fill="#37c9e6" class="cursor-blink"/>
-    <text x="878" y="366" text-anchor="end" class="term-sm dim">Shift+Tab 切换工作模式</text>
-
-    <!-- Orthogonality callout -->
-    <text x="40" y="400" class="sans" font-size="11.2" fill="#8ea3c2">三轴解耦：工作模式（plan / default / goal）  ×  沙箱写边界（▣ workspace-write）  ×  审批偏好（on-request）</text>
+  <g transform="translate(694 11)">
+    <rect x="0" y="0" width="206" height="20" rx="5" fill="#111d32" stroke="#2a3f63"/>
+    <text x="103" y="13.5" text-anchor="middle" class="mono" font-size="10.5" fill="#89daf6">Seatbelt · ▣ workspace-write</text>
   </g>
 
-  <!-- ==================== SCENE 2: /permissions panel ==================== -->
-  <g class="sc2">
-    <rect x="24" y="52" width="380" height="24" rx="6" fill="#261c14" stroke="#f18322" stroke-opacity="0.55"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#fbd498">2 / 4 · /permissions — OS 沙箱实况与三档双轴策略</text>
+  <!-- Stage 1: User Prompt + Boundary Intercept -->
+  <g class="stage-1">
+    <text x="28" y="80" class="term blue">▎</text>
+    <text x="42" y="80" class="term cyan">❯</text>
+    <text x="62" y="80" class="term fg">把本地代理配置写入 .git/config</text>
+    <rect x="310" y="66" width="7" height="16" fill="#37c9e6" class="cursor-blink"/>
 
-    <rect x="24" y="88" width="872" height="332" rx="8" fill="#101725" stroke="#2c3e5e" stroke-width="1"/>
-    <text x="42" y="114" class="term fg" font-weight="700">权限与沙箱</text>
-    <text x="42" y="138" class="term-sm">
-      <tspan class="muted">沙箱：</tspan>
-      <tspan class="green" font-weight="700">macOS Seatbelt 可用</tspan>
-      <tspan class="muted"> · 只读保护 </tspan>
-      <tspan class="amber">.git .agents .aws .aaa</tspan>
-      <tspan class="muted"> · 当前：</tspan>
-      <tspan class="amber" font-weight="700">▣ workspace-write</tspan>
-      <tspan class="muted"> · on-request</tspan>
-    </text>
-
-    <text x="42" y="168" class="term-sm dim">快捷档位（选中即切换并设为启动默认）</text>
-
-    <!-- Option 1 -->
-    <text x="58" y="196" class="term-sm cyan">▢</text>
-    <text x="76" y="196" class="term-sm fg">只读浏览</text>
-    <text x="274" y="196" class="term-sm muted">read-only · on-request · 禁写文件，适合安全审阅</text>
-
-    <!-- Option 2 (selected) -->
-    <rect x="38" y="208" width="842" height="28" rx="5" fill="#172840" stroke="#1da7ed" stroke-opacity="0.45"/>
-    <text x="44" y="226" class="term-sm cyan" font-weight="700">❯</text>
-    <text x="58" y="226" class="term-sm amber" font-weight="700">▣</text>
-    <text x="76" y="226" class="term-sm fg" font-weight="700">工作区协作（推荐）</text>
-    <text x="274" y="226" class="term-sm fg">workspace-write · on-request · 区内放行，越界/危险才问</text>
-
-    <!-- Option 3 -->
-    <text x="58" y="254" class="term-sm red">▲</text>
-    <text x="76" y="254" class="term-sm fg">全权限放行</text>
-    <text x="274" y="254" class="term-sm muted">danger-full-access · on-request · 关闭写隔离，仅危险命令确认</text>
-
-    <text x="42" y="288" class="term-sm dim">自定义双轴（单项微调并设为启动默认）</text>
-    <text x="58" y="314" class="term-sm fg">沙箱写边界</text>
-    <text x="148" y="314" class="term-sm amber">[▣ workspace-write]</text>
-    <text x="316" y="314" class="term-sm muted">区内与 /tmp 放行，越界与只读目录需确认</text>
-
-    <text x="58" y="338" class="term-sm fg">审批偏好</text>
-    <text x="148" y="338" class="term-sm cyan">[on-request]</text>
-    <text x="316" y="338" class="term-sm muted">边界内静默（推荐）：越界、提权与危险命令才问</text>
-
-    <rect x="42" y="356" width="836" height="26" rx="5" fill="#291814" stroke="#e6480f" stroke-opacity="0.45"/>
-    <text x="54" y="373" class="sans" font-size="11" fill="#ffd19e">跨平台说明：Linux 同享 bubblewrap (bwrap) OS 写隔离；Windows 当前显式降级为逐条审批，非交互/子代理越界硬拒。</text>
-
-    <text x="42" y="406" class="term-sm dim">↑↓ 选择 · Enter 确认 · Esc 返回 · 输入即筛选  2/5</text>
+    <text x="42" y="112" class="term-sm orange" font-weight="700">◆ boundary.judge 拦截</text>
+    <text x="200" y="112" class="term-sm muted">write_file 越界目标：</text>
+    <text x="338" y="112" class="term-sm red" font-weight="700">.git/config</text>
+    <text x="432" y="112" class="term-sm dim">（受顶层只读目录规则保护）</text>
   </g>
 
-  <!-- ==================== SCENE 3: Out-of-bounds write -> HITL approval ==================== -->
-  <g class="sc3">
-    <rect x="24" y="52" width="402" height="24" rx="6" fill="#321814" stroke="#e6480f" stroke-opacity="0.65"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#ffb899">3 / 4 · 越界写入 .git/config 触发边界拦截与 HITL 审批</text>
+  <!-- Stage 2: Crisp HITL Approval Card with double-stroke glow -->
+  <g class="stage-2" transform="translate(28 132)">
+    <use href="#hitl-box" fill="#17141e" stroke="#e6480f" stroke-opacity="0.65" stroke-width="1.2"/>
+    <g class="effect hitl-glow" aria-hidden="true">
+      <use href="#hitl-box" stroke-width="7" stroke-opacity="0.18"/>
+      <use href="#hitl-box" stroke-width="2"/>
+    </g>
+    <rect x="0" y="0" width="4" height="122" rx="2" fill="#e6480f"/>
 
-    <!-- User message -->
-    <text x="26" y="106" class="term blue">▎</text>
-    <text x="40" y="106" class="term cyan">❯</text>
-    <text x="58" y="106" class="term fg">请把配置写入 .git/config</text>
+    <text x="20" y="29" class="term amber" font-weight="700">审批 write_file</text>
+    <text x="166" y="29" class="term-sm muted">写入可写范围之外：<tspan class="red" font-weight="700">.git/config</tspan></text>
+    <rect x="692" y="12" width="154" height="22" rx="5" fill="#2b1915" stroke="#8c4427"/>
+    <text x="769" y="27" text-anchor="middle" class="mono" font-size="10.8" fill="#ffc999">on-request · HITL</text>
 
-    <text x="26" y="134" class="term-sm amber">  · write_file：写入可写范围之外：.git/config</text>
+    <!-- Option buttons side-by-side -->
+    <rect x="20" y="48" width="146" height="32" rx="7" fill="#141b2a" stroke="#2c3d59"/>
+    <text x="93" y="69" text-anchor="middle" class="term-sm muted">批准本次</text>
 
-    <!-- Authentic HITL Approval Panel -->
-    <rect x="24" y="152" width="872" height="176" rx="8" fill="#18151d" stroke="#e6480f" stroke-opacity="0.72" stroke-width="1.2"/>
-    <rect x="24" y="152" width="4" height="176" rx="2" fill="#e6480f"/>
+    <rect x="180" y="48" width="236" height="32" rx="7" fill="#24151a" stroke="#693338"/>
+    <rect x="180" y="48" width="236" height="32" rx="7" class="deny-ring"/>
+    <text x="196" y="69" class="term-sm red" font-weight="700">❯ 拒绝（守住只读底线）</text>
 
-    <text x="44" y="180" class="term amber" font-weight="700">审批 write_file</text>
-    <text x="44" y="204" class="term-sm fg">write_file：写入可写范围之外：<tspan class="red" font-weight="700">.git/config</tspan></text>
-    <text x="44" y="226" class="term-sm muted">策略：SandboxPolicy(workspace-write) 保护顶层只读目录 .git / .agents / .aws / .aaa</text>
-
-    <text x="58" y="258" class="term-sm muted">  批准</text>
-    <rect x="44" y="268" width="210" height="26" rx="5" fill="#35191a" stroke="#ff7b72" stroke-opacity="0.6"/>
-    <text x="52" y="285" class="term-sm red" font-weight="700">❯ 拒绝（保持只读底线）</text>
-
-    <text x="44" y="314" class="term-sm dim">↑↓ 选择 · Enter 确认 · Esc 拒绝 · Ctrl-O 详情</text>
-
-    <!-- Bottom authentic status bar during pause -->
-    <line x1="24" y1="354" x2="896" y2="354" stroke="#2b3d59" stroke-width="1"/>
-    <text x="26" y="378" class="term-sm">
-      <tspan class="cyan" font-weight="700">α</tspan><tspan class="dim"> · </tspan>
-      <tspan class="muted">default</tspan><tspan class="dim"> · </tspan>
-      <tspan class="amber" font-weight="700">▣</tspan><tspan class="dim"> · </tspan>
-      <tspan class="fg">default:chat-v2 ◑</tspan><tspan class="dim"> · </tspan>
-      <tspan class="muted">~/demo-repo</tspan><tspan class="dim"> · </tspan>
-      <tspan class="violet">⎇ main</tspan><tspan class="dim"> · </tspan>
-      <tspan class="muted">↓ 580 · ≡ 1.2k · ↑ 96 · Σ 1.9k</tspan>
-    </text>
-    <text x="894" y="378" text-anchor="end" class="term-sm muted">1% 128k</text>
-
-    <text x="26" y="406" class="term blue">▎</text>
-    <text x="40" y="406" class="term cyan">❯</text>
-    <text x="894" y="406" text-anchor="end" class="term-sm amber">↑↓ 选择 · Enter 确认 · Esc 拒绝</text>
+    <text x="20" y="106" class="term-sm dim">↑↓ / ←→ 选择 · Enter 确认 · Esc 拒绝 · 后台子代理固定 APPROVAL_NEVER 硬拒</text>
   </g>
 
-  <!-- ==================== SCENE 4: Rejection -> Safe Continuation ==================== -->
-  <g class="sc4">
-    <rect x="24" y="52" width="388" height="24" rx="6" fill="#132920" stroke="#56d364" stroke-opacity="0.55"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#8be89a">4 / 4 · 拒绝后沿 Agno continue_run() 安全续跑</text>
-
-    <text x="26" y="106" class="term blue">▎</text>
-    <text x="40" y="106" class="term cyan">❯</text>
-    <text x="58" y="106" class="term fg">请把配置写入 .git/config</text>
-
-    <text x="26" y="136" class="term-sm red">  ✘ 已拒绝：write_file：用户拒绝</text>
-    <text x="26" y="160" class="term-sm dim">  └ 拒绝结果已作为工具反馈回填给模型，未触碰 .git/config</text>
-
-    <rect x="24" y="182" width="872" height="96" rx="8" fill="#111a2b" stroke="#294366" stroke-width="1"/>
-    <text x="42" y="210" class="term fg">已尊重拒绝决定：保留 <tspan class="amber">.git/config</tspan> 只读边界，未对受保护目录做任何写入。</text>
-    <text x="42" y="236" class="term muted">本轮沿 Agno 原生 <tspan class="cyan">continue_run()</tspan> 平滑结束，工作区文件保持干净。</text>
-    <text x="42" y="262" class="term-sm green">✔ 工作区状态：git status clean · 越界写入 0 次</text>
-
-    <!-- Bottom authentic status bar post-turn -->
-    <line x1="24" y1="348" x2="896" y2="348" stroke="#2b3d59" stroke-width="1"/>
-    <text x="26" y="372" class="term-sm">
-      <tspan class="cyan" font-weight="700">α</tspan><tspan class="dim"> · </tspan>
-      <tspan class="muted">default</tspan><tspan class="dim"> · </tspan>
-      <tspan class="amber" font-weight="700">▣</tspan><tspan class="dim"> · </tspan>
-      <tspan class="fg">default:chat-v2 ◑</tspan><tspan class="dim"> · </tspan>
-      <tspan class="muted">~/demo-repo</tspan><tspan class="dim"> · </tspan>
-      <tspan class="violet">⎇ main</tspan><tspan class="dim"> · </tspan>
-      <tspan class="muted">↓ 1.2k · ≡ 2.5k · ↑ 192 · Σ 3.8k</tspan>
-    </text>
-    <text x="894" y="372" text-anchor="end" class="term-sm muted">3% 128k</text>
-
-    <text x="26" y="402" class="term blue">▎</text>
-    <text x="40" y="402" class="term cyan">❯</text>
-    <rect x="58" y="389" width="7" height="16" fill="#37c9e6" class="cursor-blink"/>
-    <text x="894" y="402" text-anchor="end" class="term-sm dim">Shift+Tab 切换工作模式</text>
+  <!-- Stage 3: Safe Continuation Result -->
+  <g class="stage-3" transform="translate(28 272)">
+    <use href="#res-box" fill="#101c1c" stroke="#2f664b" stroke-width="1.1"/>
+    <g class="effect res-glow" aria-hidden="true">
+      <use href="#res-box" stroke-width="7" stroke-opacity="0.16"/>
+      <use href="#res-box" stroke-width="1.8"/>
+    </g>
+    <rect x="0" y="0" width="4" height="68" rx="2" fill="#56d364"/>
+    <text x="20" y="27" class="term-sm red" font-weight="700">✘ 已拒绝 write_file</text>
+    <text x="172" y="27" class="term-sm fg">已保留 <tspan class="amber">.git/config</tspan> 只读边界，沿 Agno <tspan class="cyan">continue_run()</tspan> 安全续跑</text>
+    <text x="20" y="51" class="term-sm green" font-weight="700">✔ git status clean · 受保护目录零写入</text>
   </g>
 
-  <!-- ==================== FOOTER TIMELINE PROGRESS BAR ==================== -->
-  <line x1="1" y1="444" x2="919" y2="444" stroke="#1e2a3e" stroke-width="1"/>
-  <rect x="24" y="458" width="872" height="5" rx="2.5" fill="#1a2436"/>
-  <rect x="24" y="458" width="872" height="5" rx="2.5" fill="url(#t1-bar)" class="prog-fill"/>
+  <!-- Persistent Authentic Status Bar -->
+  <line x1="28" y1="364" x2="892" y2="364" stroke="#24344e" stroke-width="1"/>
+  <text x="28" y="387" class="term-sm">
+    <tspan class="cyan" font-weight="700">α</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="blue" font-weight="700">default</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="amber" font-weight="700">▣ workspace-write</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="fg">chat-v2</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="muted">~/demo-repo</tspan>
+    <tspan class="dim"> · </tspan>
+    <tspan class="violet">branch:main</tspan>
+  </text>
+  <text x="892" y="387" text-anchor="end" class="term-sm">
+    <tspan class="cyan">■</tspan><tspan class="dim">□□□□□□□□□</tspan>
+    <tspan class="muted"> 3% 128k</tspan>
+  </text>
 
-  <g class="sans" font-size="10.5" fill="#7c91af">
-    <text x="24"  y="479">1. Shift+Tab 切换 plan</text>
-    <text x="244" y="479">2. /permissions 沙箱实况</text>
-    <text x="478" y="479">3. .git/config 越界审批</text>
-    <text x="716" y="479">4. 拒绝后安全续跑</text>
-  </g>
+  <!-- Footer hairline progress -->
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="#192336"/>
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="url(#t1-bar)" class="prog-fill"/>
+  <text x="28" y="427" class="sans" font-size="10.8" fill="#778ca8">三轴正交：工作模式 × 写边界（macOS Seatbelt / Linux bwrap；Windows 逐条审批）× 审批偏好</text>
 </svg>

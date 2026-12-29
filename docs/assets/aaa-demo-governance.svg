@@ -1,10 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 490" width="920" height="490"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 436" width="920" height="436"
      role="img" aria-labelledby="demo3-title demo3-desc" xml:lang="zh-CN">
-  <title id="demo3-title">AAA 终端演示：四层模型治理、多实例角色库与旁路用量账本</title>
+  <title id="demo3-title">AAA 终端演示：四层模型治理与独立旁路用量账本</title>
   <desc id="demo3-desc">
-    真实终端交互三幕演示：1) /model types show 展示 6 类模型类型与 4 张清单表映射；
-    2) /agents 双页签展示独立 Agent 实例与共享角色库；
-    3) /usage 全屏账本面板展示模型类型页签、周期页签、柱状图、缓存命中率与离线冻结费用。
+    展示 AAA 的四层单向模型治理链（模型源、清单表、六类模型类型、多实例与共享角色库），
+    以及位于运行路径之外的 /usage 独立只读用量账本（柱状趋势、缓存命中率与入账冻结费用）。
   </desc>
 
   <defs>
@@ -17,285 +16,186 @@
     <style>
       .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
       .sans { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif; }
-      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 13px; }
-      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 11.8px; }
+      .term { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 13.5px; }
+      .term-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace; font-size: 12px; }
 
-      .fg      { fill: #e6edf5; }
-      .muted   { fill: #7f92ac; }
-      .dim     { fill: #586a84; }
+      .fg      { fill: #eef4fc; }
+      .muted   { fill: #8ba0bd; }
+      .dim     { fill: #5e728e; }
       .cyan    { fill: #37c9e6; }
-      .blue    { fill: #4db8ff; }
       .violet  { fill: #d09cff; }
       .amber   { fill: #f2b231; }
       .orange  { fill: #f18322; }
       .green   { fill: #56d364; }
 
-      /* 10s 3-scene timeline: S1 [0-32%], S2 [33-65%], S3 [66-99%] */
-      .sc1 { animation: sc1-vis 10s linear infinite; }
-      .sc2 { opacity: 0; animation: sc2-vis 10s linear infinite; }
-      .sc3 { opacity: 0; animation: sc3-vis 10s linear infinite; }
+      /* Single calm 9s loop: routing pulse + smooth bar chart rise */
+      .tier-glow { fill: none; stroke: #f2b231; opacity: 0; }
+      .tg1 { animation: t-beat 9s ease-in-out 0.0s infinite; }
+      .tg2 { animation: t-beat 9s ease-in-out 0.9s infinite; }
+      .tg3 { animation: t-beat 9s ease-in-out 1.8s infinite; }
+      .tg4 { animation: t-beat 9s ease-in-out 2.7s infinite; }
+
+      .bar-grow {
+        transform-box: fill-box;
+        transform-origin: center bottom;
+      }
+      .b1 { animation: grow-bar 9s ease-out 0.2s infinite; }
+      .b2 { animation: grow-bar 9s ease-out 0.4s infinite; }
+      .b3 { animation: grow-bar 9s ease-out 0.6s infinite; }
+      .b4 { animation: grow-bar 9s ease-out 0.8s infinite; }
+      .b5 { animation: grow-bar 9s ease-out 1.0s infinite; }
 
       .prog-fill {
         transform-box: fill-box;
         transform-origin: left center;
-        animation: prog-run 10s linear infinite;
+        animation: prog-run 9s linear infinite;
       }
 
-      @keyframes sc1-vis {
-        0%, 31.5%  { opacity: 1; }
-        33%, 99%   { opacity: 0; }
-        100%       { opacity: 1; }
+      @keyframes t-beat {
+        0%, 24%, 100% { opacity: 0; }
+        10%           { opacity: 0.95; }
       }
-      @keyframes sc2-vis {
-        0%, 32.5%  { opacity: 0; }
-        33%, 64.5% { opacity: 1; }
-        66%, 100%  { opacity: 0; }
-      }
-      @keyframes sc3-vis {
-        0%, 65.5%  { opacity: 0; }
-        66%, 98.5% { opacity: 1; }
-        100%       { opacity: 0; }
+      @keyframes grow-bar {
+        0%       { transform: scaleY(0.08); opacity: 0.45; }
+        18%, 92% { transform: scaleY(1);    opacity: 0.95; }
+        100%     { transform: scaleY(0.08); opacity: 0.45; }
       }
       @keyframes prog-run {
-        0%   { transform: scaleX(0.02); }
+        0%   { transform: scaleX(0.01); }
         100% { transform: scaleX(1); }
       }
 
       @media (prefers-reduced-motion: reduce) {
-        .sc1, .sc2 { animation: none !important; opacity: 0 !important; }
-        .sc3 { animation: none !important; opacity: 1 !important; }
-        .prog-fill { animation: none !important; }
+        .tier-glow, .prog-fill { animation: none !important; }
+        .tier-glow { display: none !important; }
+        .b1, .b2, .b3, .b4, .b5 { animation: none !important; transform: none !important; opacity: 0.95 !important; }
       }
     </style>
   </defs>
 
-  <rect x="1" y="1" width="918" height="488" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
-  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v23H1V15z" fill="#141b29"/>
-  <line x1="1" y1="38" x2="919" y2="38" stroke="#243147" stroke-width="1"/>
+  <!-- Self-contained terminal chrome -->
+  <rect x="1" y="1" width="918" height="434" rx="14" fill="#0d111a" stroke="#2d3c56" stroke-width="1.5"/>
+  <path d="M1 15C1 7.268 7.268 1 15 1h890c7.732 0 14 6.268 14 14v25H1V15z" fill="#141b29"/>
+  <line x1="1" y1="40" x2="919" y2="40" stroke="#243147" stroke-width="1"/>
   <rect x="16" y="1" width="888" height="2.5" rx="1.2" fill="url(#t3-bar)"/>
 
-  <circle cx="22" cy="20" r="5" fill="#3a4a63"/>
-  <circle cx="38" cy="20" r="5" fill="#3a4a63"/>
-  <circle cx="54" cy="20" r="5" fill="#3a4a63"/>
+  <circle cx="22" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="38" cy="21" r="5" fill="#3a4a63"/>
+  <circle cx="54" cy="21" r="5" fill="#3a4a63"/>
+  <text x="460" y="25" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#c3d3e8">aaa · 四层模型治理与独立旁路用量账本</text>
 
-  <text x="460" y="24" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#b7c7de">aaa — ~/demo-repo · 四层模型治理、多实例角色库与旁路用量账本</text>
-  <text x="898" y="24" text-anchor="end" class="mono" font-size="10.5" fill="#6f85a6">104×30 · zsh</text>
-
-  <!-- ==================== SCENE 1: /model types show ==================== -->
-  <g class="sc1">
-    <rect x="24" y="52" width="388" height="24" rx="6" fill="#271d14" stroke="#f18322" stroke-opacity="0.55"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#fbd79c">1 / 3 · /model types show — 六类模型类型与清单表映射</text>
-
-    <text x="26" y="104" class="term blue">▎</text>
-    <text x="40" y="104" class="term cyan">❯</text>
-    <text x="58" y="104" class="term fg">/model types show</text>
-
-    <rect x="24" y="118" width="872" height="296" rx="8" fill="#101725" stroke="#2c3e5e"/>
-    <text x="42" y="144" class="term fg" font-weight="700">模型类型绑定（第 3 层）</text>
-
-    <text x="42" y="172" class="term-sm cyan" font-weight="700">[Agent · LLM]</text>
-    <text x="60"  y="194" class="term-sm fg">chat</text>
-    <text x="210" y="194" class="term-sm muted">对话模型</text>
-    <text x="350" y="194" class="term-sm amber">表:DEFAULT</text>
-    <text x="478" y="194" class="term-sm fg">→ demo-hub/chat-v2 <tspan class="muted">(+1 备选 · fallback_models)</tspan></text>
-
-    <text x="42" y="226" class="term-sm violet" font-weight="700">[AI 服务 · LLM]</text>
-    <text x="60"  y="248" class="term-sm fg">memory</text>
-    <text x="210" y="248" class="term-sm muted">记忆抽取/蒸馏</text>
-    <text x="350" y="248" class="term-sm cyan">表:FAST</text>
-    <text x="478" y="248" class="term-sm fg">→ demo-hub/fast-mini</text>
-
-    <text x="60"  y="270" class="term-sm fg">tiny</text>
-    <text x="210" y="270" class="term-sm muted">标题等轻任务</text>
-    <text x="350" y="270" class="term-sm cyan">表:FAST</text>
-    <text x="478" y="270" class="term-sm fg">→ demo-hub/fast-mini</text>
-
-    <text x="60"  y="292" class="term-sm fg">judge</text>
-    <text x="210" y="292" class="term-sm muted">目标判定</text>
-    <text x="350" y="292" class="term-sm cyan">表:FAST</text>
-    <text x="478" y="292" class="term-sm fg">→ demo-hub/fast-mini <tspan class="muted">（独立调用，不带工具）</tspan></text>
-
-    <text x="42" y="324" class="term-sm amber" font-weight="700">[AI 服务 · embedding]</text>
-    <text x="60"  y="346" class="term-sm fg">knowledge_embed</text>
-    <text x="210" y="346" class="term-sm muted">知识库向量化</text>
-    <text x="350" y="346" class="term-sm orange">表:embedding</text>
-    <text x="478" y="346" class="term-sm fg">→ demo-hub/embed-v3 <tspan class="muted">（严禁跨模型 fallback）</tspan></text>
-
-    <text x="60"  y="368" class="term-sm fg">memory_embed</text>
-    <text x="210" y="368" class="term-sm muted">记忆向量化</text>
-    <text x="350" y="368" class="term-sm orange">表:embedding</text>
-    <text x="478" y="368" class="term-sm fg">→ demo-hub/embed-v3</text>
-
-    <text x="42" y="398" class="term-sm dim">四层单向链：模型源 secret.yaml → 清单表 fast/default/deep/embedding → 6 类模型类型 → 任务消费</text>
+  <g transform="translate(716 11)">
+    <rect x="0" y="0" width="184" height="20" rx="5" fill="#271c14" stroke="#855a2e"/>
+    <text x="92" y="13.5" text-anchor="middle" class="mono" font-size="10.5" fill="#fbd798">/model · /agents · /usage</text>
   </g>
 
-  <!-- ==================== SCENE 2: /agents dual-tab panel ==================== -->
-  <g class="sc2">
-    <rect x="24" y="52" width="404" height="24" rx="6" fill="#182238" stroke="#37c9e6" stroke-opacity="0.55"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#89e0f7">2 / 3 · /agents — 多实例隔离与跨实例共享角色库</text>
+  <!-- ==================== TOP BAND: 4-LAYER UNIDIRECTIONAL MODEL GOVERNANCE ==================== -->
+  <g transform="translate(28 56)">
+    <text x="0" y="14" class="sans" font-size="12" font-weight="700" fill="#fbd798">四层单向模型治理（/model · /agents）</text>
+    <text x="864" y="14" text-anchor="end" class="sans" font-size="11.2" fill="#8298b6">换模型重建执行体、沿用会话 ID · 向量严禁跨模型 fallback</text>
 
-    <!-- Full-screen style panel frame -->
-    <rect x="24" y="88" width="872" height="332" rx="8" fill="#0f1523" stroke="#324669" stroke-width="1.2"/>
-    <text x="42" y="112" class="term-sm cyan" font-weight="700">Agent 管理</text>
+    <!-- Tier 1 -->
+    <rect x="0" y="24" width="194" height="58" rx="9" fill="#141b2b" stroke="#5e4b2b"/>
+    <rect x="0" y="24" width="194" height="58" rx="9" class="tier-glow tg1" stroke-width="2"/>
+    <text x="14" y="46" class="sans" font-size="12.5" font-weight="700" fill="#f7d27a">1 · 模型源</text>
+    <text x="14" y="66" class="mono" font-size="11" fill="#9eb4d1">secret.yaml (0600)</text>
 
-    <!-- Dual tabs -->
-    <text x="42"  y="138" class="term-sm cyan" font-weight="700">◆ ⊞ Agent 实例</text>
-    <text x="188" y="138" class="term-sm violet">◈ 角色库（共享）</text>
-    <text x="878" y="138" text-anchor="end" class="term-sm dim">← → 切页</text>
-    <line x1="25" y1="150" x2="895" y2="150" stroke="#24344e" stroke-width="1"/>
+    <path d="M198 53h16m-4-4 4 4-4 4" fill="none" stroke="#f2b231" stroke-width="1.6" stroke-linecap="round"/>
 
-    <!-- Agent Instances Section -->
-    <rect x="38" y="160" width="844" height="28" rx="5" fill="#162840" stroke="#1da7ed" stroke-opacity="0.4"/>
-    <text x="48"  y="178" class="term-sm cyan" font-weight="700">❯ ●</text>
-    <text x="82"  y="178" class="term-sm fg" font-weight="700">Amaterasu[amaterasu]</text>
-    <text x="292" y="178" class="term-sm amber">Main Agent</text>
-    <text x="400" y="178" class="term-sm muted">身份角色：default</text>
-    <text x="572" y="178" class="term-sm green">运行中</text>
-    <text x="870" y="178" text-anchor="end" class="term-sm dim">~/.aaa/agent/agents/amaterasu/</text>
+    <!-- Tier 2 -->
+    <rect x="218" y="24" width="212" height="58" rx="9" fill="#141b2b" stroke="#5e4b2b"/>
+    <rect x="218" y="24" width="212" height="58" rx="9" class="tier-glow tg2" stroke-width="2"/>
+    <text x="232" y="46" class="sans" font-size="12.5" font-weight="700" fill="#f7d27a">2 · 四张清单表</text>
+    <text x="232" y="66" class="mono" font-size="10.4" fill="#9eb4d1">fast / default / deep / emb</text>
 
-    <text x="62"  y="208" class="term-sm muted">○</text>
-    <text x="82"  y="208" class="term-sm fg">Release Ops[ops-bot]</text>
-    <text x="292" y="208" class="term-sm muted">Agent</text>
-    <text x="400" y="208" class="term-sm muted">身份角色：reviewer</text>
-    <text x="572" y="208" class="term-sm dim">未运行</text>
-    <text x="870" y="208" text-anchor="end" class="term-sm dim">aaa --agent ops-bot 启动</text>
+    <path d="M434 53h12m-4-4 4 4-4 4" fill="none" stroke="#f2b231" stroke-width="1.6" stroke-linecap="round"/>
 
-    <!-- Shared Roles Preview Section -->
-    <line x1="38" y1="226" x2="882" y2="226" stroke="#23314a" stroke-dasharray="3 3"/>
-    <text x="42" y="248" class="term-sm violet" font-weight="700">◈ 共享角色库（~/.aaa/agent/roles/ · 跨实例复用）</text>
+    <!-- Tier 3 -->
+    <rect x="450" y="24" width="194" height="58" rx="9" fill="#141b2b" stroke="#5e4b2b"/>
+    <rect x="450" y="24" width="194" height="58" rx="9" class="tier-glow tg3" stroke-width="2"/>
+    <text x="464" y="46" class="sans" font-size="12.5" font-weight="700" fill="#f7d27a">3 · 六类模型类型</text>
+    <text x="464" y="66" class="mono" font-size="11" fill="#9eb4d1">chat / judge / mem / emb</text>
 
-    <text x="58"  y="274" class="term-sm fg">default</text>
-    <text x="168" y="274" class="term-sm muted">内置默认身份</text>
-    <text x="336" y="274" class="term-sm muted">模型：auto</text>
-    <text x="466" y="274" class="term-sm muted">工具：跟随默认</text>
-    <text x="636" y="274" class="term-sm dim">绑定：amaterasu</text>
+    <path d="M648 53h16m-4-4 4 4-4 4" fill="none" stroke="#f2b231" stroke-width="1.6" stroke-linecap="round"/>
 
-    <text x="58"  y="298" class="term-sm cyan">reviewer</text>
-    <text x="168" y="298" class="term-sm fg">Code Reviewer</text>
-    <text x="336" y="298" class="term-sm amber">模型：DEEP</text>
-    <text x="466" y="298" class="term-sm muted">工具：read_file, grep</text>
-    <text x="636" y="298" class="term-sm dim">绑定：ops-bot / 子代理</text>
-
-    <text x="58"  y="322" class="term-sm cyan">tester</text>
-    <text x="168" y="322" class="term-sm fg">QA Tester</text>
-    <text x="336" y="322" class="term-sm cyan">模型：FAST</text>
-    <text x="466" y="322" class="term-sm muted">工具：read_file, shell</text>
-    <text x="636" y="322" class="term-sm dim">可供委派与 Workflow</text>
-
-    <line x1="25" y1="348" x2="895" y2="348" stroke="#24344e" stroke-width="1"/>
-    <text x="42" y="372" class="term-sm muted">每个 Agent 实例拥有独立配置、密钥、会话、记忆与用量账本；一个实例对应一个独立进程。</text>
-    <line x1="25" y1="388" x2="895" y2="388" stroke="#24344e" stroke-width="1"/>
-    <text x="42" y="408" class="term-sm dim">↑↓ 选择 · ←→ 切页 · Enter 管理 · n 新建 · e 改名 · d 删除 · Esc 关闭</text>
+    <!-- Tier 4 -->
+    <rect x="670" y="24" width="194" height="58" rx="9" fill="#151b30" stroke="#45658f"/>
+    <rect x="670" y="24" width="194" height="58" rx="9" class="tier-glow tg4" stroke-width="2"/>
+    <text x="684" y="46" class="sans" font-size="12.5" font-weight="700" fill="#8de0f8">4 · 实例与共享角色</text>
+    <text x="684" y="66" class="mono" font-size="11" fill="#9eb4d1">多实例隔离 · 角色库复用</text>
   </g>
 
-  <!-- ==================== SCENE 3: /usage full-screen ledger ==================== -->
-  <g class="sc3">
-    <rect x="24" y="52" width="430" height="24" rx="6" fill="#271d14" stroke="#f2b231" stroke-opacity="0.6"/>
-    <text x="36" y="68" class="sans" font-size="11.5" font-weight="600" fill="#ffe1a6">3 / 3 · /usage — 独立只读用量账本（usage.db 离线冻结费用）</text>
+  <!-- ==================== BOTTOM PANEL: /usage OUT-OF-BAND LEDGER ==================== -->
+  <g transform="translate(28 154)">
+    <rect x="0" y="0" width="864" height="240" rx="11" fill="#101624" stroke="#7d582b" stroke-opacity="0.72" stroke-width="1.2"/>
 
-    <rect x="24" y="88" width="872" height="334" rx="8" fill="#0f1523" stroke="#7d582b" stroke-opacity="0.72" stroke-width="1.2"/>
-    <text x="42" y="110" class="term-sm amber" font-weight="700">/usage  ·  用量统计 Usage</text>
+    <!-- Panel header & tabs -->
+    <text x="18" y="26" class="term-sm amber" font-weight="700">/usage · 旁路用量账本</text>
+    <text x="202" y="26" class="term-sm cyan" font-weight="700">◆ 全部</text>
+    <text x="266" y="26" class="term-sm muted">对话</text>
+    <text x="314" y="26" class="term-sm muted">记忆</text>
+    <text x="362" y="26" class="term-sm muted">判定</text>
+    <text x="410" y="26" class="term-sm muted">向量</text>
 
-    <!-- Model type tabs (authentic Shift+Tab / Tab layout) -->
-    <text x="42"  y="134" class="term-sm cyan" font-weight="700">◆ 全部</text>
-    <text x="108" y="134" class="term-sm muted">对话</text>
-    <text x="158" y="134" class="term-sm muted">记忆</text>
-    <text x="208" y="134" class="term-sm muted">基础功能</text>
-    <text x="282" y="134" class="term-sm muted">目标判定</text>
-    <text x="356" y="134" class="term-sm muted">知识向量</text>
-    <text x="430" y="134" class="term-sm muted">记忆向量</text>
-    <text x="878" y="134" text-anchor="end" class="term-sm dim">Shift+Tab / Tab</text>
+    <rect x="698" y="10" width="148" height="22" rx="5" fill="#2d1913" stroke="#e6480f" stroke-opacity="0.65"/>
+    <text x="772" y="25" text-anchor="middle" class="sans" font-size="10.8" font-weight="600" fill="#ffd29d">只读派生 · usage.db</text>
 
-    <!-- Period tabs (authentic ← → layout) -->
-    <text x="42"  y="156" class="term-sm muted">今天</text>
-    <text x="98"  y="156" class="term-sm fg" font-weight="700">▸ 近3天</text>
-    <text x="172" y="156" class="term-sm muted">近一周</text>
-    <text x="236" y="156" class="term-sm muted">近30天</text>
-    <text x="304" y="156" class="term-sm muted">累计</text>
-    <text x="878" y="156" text-anchor="end" class="term-sm dim">← →</text>
+    <line x1="1" y1="40" x2="863" y2="40" stroke="#24344e" stroke-width="1"/>
 
-    <!-- KPI Row -->
-    <g transform="translate(42 170)">
-      <text x="0"   y="14" class="term-sm muted">Σ 总用量</text>
-      <text x="0"   y="34" class="term fg" font-weight="700">168K</text>
+    <!-- Left side: 3 crisp KPI blocks + model breakdown -->
+    <g transform="translate(18 56)">
+      <rect x="0" y="0" width="128" height="58" rx="8" fill="#151d30" stroke="#283958"/>
+      <text x="12" y="20" class="sans" font-size="11" fill="#899fba">Σ 近 3 天总量</text>
+      <text x="12" y="45" class="mono" font-size="19" font-weight="700" fill="#f0f6ff">168K</text>
 
-      <text x="156" y="14" class="term-sm muted">↓ 输入</text>
-      <text x="156" y="34" class="term fg" font-weight="700">147K</text>
+      <rect x="140" y="0" width="128" height="58" rx="8" fill="#122120" stroke="#295944"/>
+      <text x="152" y="20" class="sans" font-size="11" fill="#8bc9a4">≡ 缓存命中率</text>
+      <text x="152" y="45" class="mono" font-size="19" font-weight="700" fill="#56d364">66.1%</text>
 
-      <text x="312" y="14" class="term-sm muted">↑ 输出</text>
-      <text x="312" y="34" class="term fg" font-weight="700">20.7K</text>
+      <rect x="280" y="0" width="138" height="58" rx="8" fill="#241b15" stroke="#7d562d"/>
+      <text x="292" y="20" class="sans" font-size="11" fill="#d9b78a">$ 冻结费用</text>
+      <text x="292" y="45" class="mono" font-size="19" font-weight="700" fill="#f2b231">$0.172</text>
 
-      <text x="468" y="14" class="term-sm muted">≡ 缓存命中率</text>
-      <text x="468" y="34" class="term green" font-weight="700">66.1%</text>
+      <!-- Compact breakdown rows -->
+      <text x="0" y="86" class="sans" font-size="11.5" font-weight="600" fill="#a8bcd6">按 (渠道, 模型) 归因明细</text>
 
-      <text x="656" y="14" class="term-sm muted">$ 冻结费用</text>
-      <text x="656" y="34" class="term amber" font-weight="700">$0.172</text>
+      <rect x="0" y="98" width="418" height="28" rx="6" fill="#141c2e"/>
+      <rect x="10" y="106" width="5" height="12" rx="1.5" fill="#37c9e6"/>
+      <text x="24" y="116" class="term-sm fg">demo-hub / chat-v2</text>
+      <text x="278" y="116" class="term-sm muted">79.6%</text>
+      <text x="406" y="116" text-anchor="end" class="term-sm amber">$0.085</text>
+
+      <rect x="0" y="132" width="418" height="28" rx="6" fill="#141c2e"/>
+      <rect x="10" y="140" width="5" height="12" rx="1.5" fill="#a53ce7"/>
+      <text x="24" y="150" class="term-sm fg">demo-hub / reasoner-pro</text>
+      <text x="278" y="150" class="term-sm muted">20.4%</text>
+      <text x="406" y="150" text-anchor="end" class="term-sm amber">$0.087</text>
     </g>
 
-    <!-- Mini crisp vector bar chart echoing /usage bar chart -->
-    <g transform="translate(42 222)">
-      <line x1="48" y1="62" x2="830" y2="62" stroke="#2c3e5e" stroke-width="1"/>
-      <text x="40" y="14" text-anchor="end" class="mono" font-size="10" fill="#6f85a6">88.8K</text>
-      <text x="40" y="40" text-anchor="end" class="mono" font-size="10" fill="#6f85a6">44.4K</text>
-      <text x="40" y="65" text-anchor="end" class="mono" font-size="10" fill="#6f85a6">0</text>
+    <!-- Right side: Crisp animated trend bar chart -->
+    <g transform="translate(464 56)">
+      <rect x="0" y="0" width="382" height="162" rx="8" fill="#131a2b" stroke="#253654"/>
+      <text x="16" y="22" class="sans" font-size="11.5" font-weight="600" fill="#b4c6e0">近 3 天用量趋势（Token）</text>
+      <text x="366" y="22" text-anchor="end" class="mono" font-size="10.5" fill="#6f85a6">峰值 88.8K</text>
 
-      <!-- Bars -->
-      <rect x="108" y="48" width="52" height="14" rx="2" fill="#1da7ed" fill-opacity="0.75"/>
-      <rect x="242" y="16" width="52" height="46" rx="2" fill="#37c9e6" fill-opacity="0.88"/>
-      <rect x="376" y="34" width="52" height="28" rx="2" fill="#a53ce7" fill-opacity="0.85"/>
-      <rect x="510" y="8"  width="52" height="54" rx="2" fill="#37c9e6" fill-opacity="0.92"/>
-      <rect x="644" y="44" width="52" height="18" rx="2" fill="#f18322" fill-opacity="0.85"/>
+      <line x1="16" y1="130" x2="366" y2="130" stroke="#2c3e5e" stroke-width="1"/>
 
-      <text x="134" y="76" text-anchor="middle" class="mono" font-size="9.5" fill="#7c91af">D-2 上午</text>
-      <text x="268" y="76" text-anchor="middle" class="mono" font-size="9.5" fill="#7c91af">D-2 下午</text>
-      <text x="402" y="76" text-anchor="middle" class="mono" font-size="9.5" fill="#7c91af">D-1 上午</text>
-      <text x="536" y="76" text-anchor="middle" class="mono" font-size="9.5" fill="#7c91af">D-1 下午</text>
-      <text x="670" y="76" text-anchor="middle" class="mono" font-size="9.5" fill="#7c91af">今天</text>
+      <rect x="34"  y="102" width="44" height="28" rx="4" fill="#1da7ed" class="bar-grow b1"/>
+      <rect x="102" y="56"  width="44" height="74" rx="4" fill="#37c9e6" class="bar-grow b2"/>
+      <rect x="170" y="82"  width="44" height="48" rx="4" fill="#a53ce7" class="bar-grow b3"/>
+      <rect x="238" y="38"  width="44" height="92" rx="4" fill="#37c9e6" class="bar-grow b4"/>
+      <rect x="306" y="92"  width="44" height="38" rx="4" fill="#f18322" class="bar-grow b5"/>
+
+      <text x="56"  y="147" text-anchor="middle" class="mono" font-size="10" fill="#7c91af">D-2 上</text>
+      <text x="124" y="147" text-anchor="middle" class="mono" font-size="10" fill="#7c91af">D-2 下</text>
+      <text x="192" y="147" text-anchor="middle" class="mono" font-size="10" fill="#7c91af">D-1 上</text>
+      <text x="260" y="147" text-anchor="middle" class="mono" font-size="10" fill="#7c91af">D-1 下</text>
+      <text x="328" y="147" text-anchor="middle" class="mono" font-size="10" fill="#7c91af">今天</text>
     </g>
-
-    <!-- Model breakdown table -->
-    <text x="42"  y="322" class="term-sm fg" font-weight="700">模型明细 Models</text>
-    <text x="58"  y="342" class="term-sm dim">渠道</text>
-    <text x="176" y="342" class="term-sm dim">模型</text>
-    <text x="348" y="342" class="term-sm dim">输入</text>
-    <text x="434" y="342" class="term-sm dim">输出</text>
-    <text x="518" y="342" class="term-sm dim">缓存命中</text>
-    <text x="622" y="342" class="term-sm dim">合计</text>
-    <text x="708" y="342" class="term-sm dim">占比</text>
-    <text x="876" y="342" text-anchor="end" class="term-sm dim">费用</text>
-
-    <rect x="42" y="352" width="6" height="12" rx="1" fill="#37c9e6"/>
-    <text x="58"  y="362" class="term-sm fg">demo-hub</text>
-    <text x="176" y="362" class="term-sm fg">chat-v2</text>
-    <text x="348" y="362" class="term-sm fg">118K</text>
-    <text x="434" y="362" class="term-sm fg">15.9K</text>
-    <text x="518" y="362" class="term-sm green">67.4%</text>
-    <text x="622" y="362" class="term-sm fg">133K</text>
-    <text x="708" y="362" class="term-sm muted">79.6%</text>
-    <text x="876" y="362" text-anchor="end" class="term-sm amber">$0.085</text>
-
-    <rect x="42" y="372" width="6" height="12" rx="1" fill="#a53ce7"/>
-    <text x="58"  y="382" class="term-sm fg">demo-hub</text>
-    <text x="176" y="382" class="term-sm fg">reasoner-pro</text>
-    <text x="348" y="382" class="term-sm fg">29.4K</text>
-    <text x="434" y="382" class="term-sm fg">4.80K</text>
-    <text x="518" y="382" class="term-sm green">61.9%</text>
-    <text x="622" y="382" class="term-sm fg">34.2K</text>
-    <text x="708" y="382" class="term-sm muted">20.4%</text>
-    <text x="876" y="382" text-anchor="end" class="term-sm amber">$0.087</text>
-
-    <line x1="25" y1="396" x2="895" y2="396" stroke="#24344e" stroke-width="1"/>
-    <text x="42" y="413" class="term-sm dim">Shift+Tab / Tab 切类型 · ← → 切周期 · ↑↓ 滚动 · Esc 关闭</text>
   </g>
 
-  <!-- ==================== FOOTER TIMELINE PROGRESS BAR ==================== -->
-  <line x1="1" y1="444" x2="919" y2="444" stroke="#1e2a3e" stroke-width="1"/>
-  <rect x="24" y="458" width="872" height="5" rx="2.5" fill="#1a2436"/>
-  <rect x="24" y="458" width="872" height="5" rx="2.5" fill="url(#t3-bar)" class="prog-fill"/>
-
-  <g class="sans" font-size="10.5" fill="#7c91af">
-    <text x="24"  y="479">1. /model types show 四层治理</text>
-    <text x="330" y="479">2. /agents 多实例与共享角色库</text>
-    <text x="650" y="479">3. /usage 旁路账本与冻结费用</text>
-  </g>
+  <!-- Minimal footer progress hairline -->
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="#192336"/>
+  <rect x="28" y="408" width="864" height="4" rx="2" fill="url(#t3-bar)" class="prog-fill"/>
+  <text x="28" y="427" class="sans" font-size="10.8" fill="#778ca8">成本治理不进运行路径：run 结束后离线归因并冻结金额，改价不影响历史账单</text>
 </svg>
