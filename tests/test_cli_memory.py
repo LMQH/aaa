@@ -408,7 +408,13 @@ class CompletionTest(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             print_help()
-        self.assertIn("/memory", buf.getvalue())
+        self.assertNotIn("/memory", buf.getvalue())
+        self.assertIn("/help all", buf.getvalue())
+
+        expanded = io.StringIO()
+        with contextlib.redirect_stdout(expanded):
+            print_help(expanded=True)
+        self.assertIn("/memory", expanded.getvalue())
 
 
 if __name__ == "__main__":

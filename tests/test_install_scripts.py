@@ -130,4 +130,8 @@ fi
         self.assertIn("releases/latest/download/install.ps1", result.stderr)
         self.assertIn("-Mirror cn", result.stderr)
         self.assertIn("-Version 'v0.0.1'", result.stderr)
-        self.assertIn(self.wheel.name.replace("'", "''"), result.stderr)
+        joined = " ".join(
+            line.split("|", 1)[1].strip() if "|" in line else line.strip()
+            for line in result.stderr.splitlines()
+        )
+        self.assertIn(self.wheel.name.replace("'", "''"), joined)
