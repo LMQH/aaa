@@ -1,8 +1,12 @@
 """TODO 树、Git 与编辑器状态行的显示行为。"""
 
+import asyncio
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
-from aaa.cli.git_status import GitStatus, _parse
+from aaa.cli.git_status import GitStatus, GitStatusPoller, _parse
 from aaa.cli.ui import (
     THINKING_GLYPHS,
     TODO_MARKS,
@@ -15,6 +19,48 @@ from aaa.cli.ui import (
 
 ACTIVE = TODO_MARKS["in_progress"]
 PENDING = TODO_MARKS["pending"]
+
+
+class GitPollingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_polling_begins_after_git_discovery_and_stops_on_leaving(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            plain = root / "plain"
+            plain.mkdir()
+            work = root / "work"
+            work.mkdir()
+            status = GitStatus("topic", 0, 0)
+            calls = []
+            published = asyncio.Event()
+
+            def publish(value):
+                calls.append(value)
+                if value is not None:
+                    published.set()
+
+            poller = GitStatusPoller(publish, interval=0.02, timeout=0.1)
+            probe = AsyncMock(return_value=status)
+            with patch("aaa.cli.git_status.read_status", probe):
+                try:
+                    poller.refresh(plain)
+                    await asyncio.sleep(0.08)
+                    probe.assert_not_called()
+                    self.assertEqual(calls, [])
+
+                    poller.refresh(work)
+                    (work / ".git").mkdir()
+                    poller.refresh(work)
+                    await asyncio.wait_for(published.wait(), timeout=1)
+                    probe.assert_awaited_with(work, 0.1)
+                    self.assertEqual(calls[-1], status)
+
+                    poller.refresh(plain)
+                    count = probe.await_count
+                    await asyncio.sleep(0.08)
+                    self.assertEqual(probe.await_count, count)
+                    self.assertIsNone(calls[-1])
+                finally:
+                    await poller.close()
 
 
 class TodoTreeTest(unittest.TestCase):

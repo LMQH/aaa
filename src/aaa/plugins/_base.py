@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Protocol, Tuple
@@ -12,7 +13,7 @@ __all__ = [
     "BUILTIN_SKILLS_DIR", "COMMAND_NAME", "COMMAND_NAME_RE", "COMMANDS_DIR_DEFAULT",
     "EXTENSIONS_DIR_DEFAULT", "MODES_DIR", "PACKAGE_DIR", "SKILLS_ROOT_DEFAULT",
     "SettingsLike", "_frontmatter", "_is_dir_quiet", "_pairs", "project_dirs",
-    "project_root",
+    "project_root", "git_project_root",
 ]
 
 
@@ -39,18 +40,53 @@ def _pairs(dirs):
             yield Path(item), "user"
 
 
+def _git_marker(path: Path) -> bool:
+    if path.is_dir():
+        return os.access(path, os.R_OK | os.X_OK)
+    if not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(8) == b"gitdir: "
+
+
+def _discover_root(start: Optional[Path]) -> tuple[Path, bool]:
+    """在家目录以内或家目录之外的路径中，先找版本目录，再找最近的本地项目标记。"""
+    current = Path(start) if start is not None else Path.cwd()
+    try:
+        current = current.resolve()
+        home = Path.home().resolve()
+        marked = None
+        for candidate in (current, *current.parents):
+            if candidate == home or candidate == candidate.parent:
+                break
+            if _git_marker(candidate / ".git"):
+                return candidate, True
+            if marked is None:
+                agents = candidate / "AGENTS.md"
+                local = candidate / ".aaa"
+                if (agents.is_file() and os.access(agents, os.R_OK)) or (
+                    local.is_dir() and os.access(local, os.R_OK | os.X_OK)
+                ):
+                    marked = candidate
+        return marked or current, False
+    except (OSError, RuntimeError):
+        return current.absolute(), False
+
+
 def project_root(start: Optional[Path] = None) -> Path:
-    """向上找含 .git 的项目根；没有 git 时取起点自身。"""
-    current = (Path(start) if start is not None else Path.cwd()).resolve()
-    for candidate in (current, *current.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return current
+    return _discover_root(start)[0]
 
 
-def project_dirs(start: Optional[Path] = None) -> Dict[str, Path]:
-    """项目级扩展目录与 AGENTS.md 位置。"""
+def git_project_root(start: Optional[Path] = None) -> Optional[Path]:
+    root, is_git = _discover_root(start)
+    return root if is_git else None
+
+
+def project_dirs(start: Optional[Path] = None) -> Optional[Dict[str, Path]]:
+    """项目扩展与 AGENTS.md 的路径；家目录不作为隐式项目。"""
     root = project_root(start)
+    if root == Path.home().resolve():
+        return None
     base = root / ".aaa"
     return {
         "root": root,

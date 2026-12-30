@@ -280,4 +280,4 @@ def trusted_project_dir(settings, kind: str) -> Optional[Path]:
     if not bool(settings.get("project.enabled")):
         return None
     project = plugins.project_dirs()
-    return project[kind] if kind in trusted_kinds(project) else None
+    return project[kind] if project and kind in trusted_kinds(project) else None

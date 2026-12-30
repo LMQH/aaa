@@ -44,6 +44,7 @@ from ._base import (
     _frontmatter,
     _is_dir_quiet,
     _pairs,
+    git_project_root,
     project_dirs,
     project_root,
 )
@@ -182,7 +183,7 @@ __all__ = [
     "discover_commands", "discover_extensions", "discover_mcp", "discover_modes",
     "force_close_mcp_sessions", "iter_mode_files", "iter_skill_dirs",
     "make_create_tools", "mcp_timeout", "open_mcp_tools", "pack_infos",
-    "parse_mode_order", "probe_mcp", "project_dirs", "project_root",
+    "git_project_root", "parse_mode_order", "probe_mcp", "project_dirs", "project_root",
     "remove_mcp_server", "resolve_user_skill_dirs", "sort_modes",
     "toggle_extension", "toggle_mode",
 ]

@@ -116,7 +116,7 @@ class BuildAgentTest(unittest.TestCase):
         request = agent.model.invocations[0]
         self.assertIn("mcp_echo", {item["function"]["name"] for item in request["tools"]})
         system = next(message.content for message in request["messages"] if message.role == "system")
-        self.assertIn("你是运行在用户终端里的 aaa 助手", system)
+        self.assertIn("本地文件夹中的 aaa 通用助手", system)
         self.assertNotIn("mcp_echo", system)
 
     def test_mcp_tool_confirmation_stays_paused_for_policy_judge(self) -> None:
@@ -139,7 +139,7 @@ class BuildAgentTest(unittest.TestCase):
         requests = agent.model.invocations
         system = next(message.content for message in requests[0]["messages"] if message.role == "system")
         self.assertIn("自定义基础指令\n\n用户追加指令", system)
-        self.assertNotIn("你是运行在用户终端里的 aaa 助手", system)
+        self.assertNotIn("本地文件夹中的 aaa 通用助手", system)
         # Agno 技能索引随系统消息注入：技能名与描述在，但正文不预载。
         self.assertIn("<skills_system>", system)
         self.assertIn("create-extension", system)
@@ -271,7 +271,7 @@ class BuildAgentTest(unittest.TestCase):
         system = next(m.content for m in request["messages"] if m.role == "system")
         self.assertIn("- search_notes: 搜索记忆", system)
         self.assertIn("先检索记忆再回答", system)
-        self.assertIn("你是运行在用户终端里的 aaa 助手", system)  # 宿主模板未被引擎替换
+        self.assertIn("本地文件夹中的 aaa 通用助手", system)  # 宿主模板未被引擎替换
 
         self.assertEqual(result.content, "查到了")
         name, args, context = engine.calls[0]

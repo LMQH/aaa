@@ -2,9 +2,12 @@
 
 import asyncio
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
+
+from ..plugins import git_project_root
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ def _parse(data: bytes) -> Optional[GitStatus]:
 
 async def read_status(cwd: Path, timeout: float) -> Optional[GitStatus]:
     """只读 `git status --porcelain=v1 -z --branch`；非仓库/超时返回 None。"""
+    process = None
     try:
         process = await asyncio.create_subprocess_exec(
             "git", "status", "--porcelain=v1", "-z", "--branch",
@@ -65,12 +69,55 @@ async def read_status(cwd: Path, timeout: float) -> Optional[GitStatus]:
         return _parse(out)
     except asyncio.TimeoutError:
         logger.debug("git status timed out")
-        try:
-            process.kill()
-            await process.wait()
-        except (UnboundLocalError, ProcessLookupError):
-            pass
         return None
     except OSError:
         logger.debug("git status unavailable", exc_info=True)
         return None
+    finally:
+        if process is not None and process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+
+
+class GitStatusPoller:
+    """只在识别到版本目录时保留轮询任务，目录切换或首轮初始化后重判。"""
+
+    def __init__(
+        self, publish: Callable[[Optional[GitStatus]], None], *, interval: float, timeout: float,
+    ) -> None:
+        self.publish = publish
+        self.interval = interval
+        self.timeout = timeout
+        self._location: Optional[tuple[Path, Path]] = None
+        self._task: Optional[asyncio.Task] = None
+
+    def refresh(self, cwd: Path) -> None:
+        root = git_project_root(cwd)
+        location = (cwd, root) if root is not None else None
+        if location == self._location and (
+            location is None or (self._task is not None and not self._task.done())
+        ):
+            return
+        if self._task is not None:
+            self._task.cancel()
+        self._location = location
+        self.publish(None)
+        self._task = asyncio.create_task(self._poll(cwd, root)) if root is not None else None
+
+    async def _poll(self, cwd: Path, root: Path) -> None:
+        while git_project_root(cwd) == root:
+            status = await read_status(cwd, self.timeout)
+            self.publish(status)
+            if status is None:
+                return
+            await asyncio.sleep(self.interval)
+        self.publish(None)
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+        self._location = None

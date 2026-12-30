@@ -70,6 +70,24 @@ class FingerprintTest(TrustBase):
         self.assertNotIn("skills", trust_mod.trusted_kinds(self.project))
 
 
+class PlainProjectTrustTest(unittest.TestCase):
+    def test_parent_project_modes_use_fingerprint_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sub = root / "sub"
+            sub.mkdir()
+            mode = _write(root / ".aaa" / "modes" / "review.md", "只检查资料。")
+            project = plugins.project_dirs(sub)
+            self.assertEqual(project["root"], root)
+            with mock.patch.object(trust_mod, "TRUST_FILE", root / "trust.json"):
+                self.assertEqual(trust_mod.pending_kinds(project), ["modes"])
+                trusted = trust_mod.ensure(project, interactive=True, ask=lambda *_: "once")
+                self.assertEqual(trusted, {"modes"})
+                _write(mode, "检查，然后总结。")
+                self.assertNotIn("modes", trust_mod.trusted_kinds(project))
+                self.assertEqual(trust_mod.pending_kinds(project), ["modes"])
+
+
 class EnsureTest(TrustBase):
     def test_non_interactive_never_asks(self) -> None:
         _write(self.project["memory_engines"] / "proj.py", "ENGINE = lambda data_dir: None\n")

@@ -99,7 +99,7 @@ from .compaction import (
 )
 from .controller import Controller
 from .errors import display_message, identify_exc
-from .git_status import read_status
+from .git_status import GitStatusPoller
 from .goal import format_elapsed
 from .key_input import (
     create_cli_input,
@@ -2751,18 +2751,21 @@ def _run_application(
 
         background = state.background_delegation
 
-        async def git_loop() -> None:
-            interval = float(settings.get("ui.git_interval"))
-            timeout = float(settings.get("ui.git_timeout"))
-            try:
-                while not controller.shutdown:
-                    hud["git"] = await read_status(Path.cwd(), timeout)
-                    controller.redraw()
-                    await asyncio.sleep(interval)
-            except asyncio.CancelledError:
-                return
+        def publish_git_status(status) -> None:
+            hud["git"] = status
+            controller.redraw()
 
-        git_task = asyncio.create_task(git_loop())
+        git = GitStatusPoller(
+            publish_git_status, interval=float(settings.get("ui.git_interval")),
+            timeout=float(settings.get("ui.git_timeout")),
+        )
+
+        def on_turn_done(summary, user_turn, healthy) -> None:
+            coordinator.on_turn_done(summary, user_turn, healthy)
+            git.refresh(Path.cwd())
+
+        controller.turn_done = on_turn_done
+        git.refresh(Path.cwd())
         if options.continue_session or options.resume:
             coordinator.maybe_start_resume_handoff()
         pending = options.message
@@ -2802,6 +2805,7 @@ def _run_application(
                     submission = accepted_submission["value"]
                     accepted_submission["value"] = None
                 coordinator.handle_submission(text, from_startup=from_startup, submission=submission)
+                git.refresh(Path.cwd())
                 if text.strip():
                     turn_ran = True
                 draft = prefill.pop(0) if prefill else ""
@@ -2816,7 +2820,7 @@ def _run_application(
             if controller.busy:
                 await controller.done.wait()
             notify_work_mode_switch(state, state.work_mode, "default", state.session_id)
-            git_task.cancel()
+            await git.close()
             try:
                 paste_files.cleanup()
             except OSError:

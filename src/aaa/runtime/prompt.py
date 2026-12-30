@@ -43,7 +43,10 @@ def project_instructions(max_chars: int) -> str:
     """项目根 AGENTS.md 的注入块；上限为 0 或文件缺失时返回空。"""
     if max_chars <= 0:
         return ""
-    text = _optional(project_dirs()["agents_md"])
+    project = project_dirs()
+    if project is None:
+        return ""
+    text = _optional(project["agents_md"])
     if not text:
         return ""
     if len(text) > max_chars:
@@ -72,7 +75,7 @@ def _compact_permission_note(mode: str, sandbox_available: bool) -> str:
     if not sandbox_available:
         return "权限：当前无可用 OS 沙箱，受限模式下命令需逐条确认，写范围限当前工作区。"
     return (
-        "权限：当前可写工作区与临时目录（顶层 .git/.agents/.aws/.aaa 只读），"
+        "权限：当前可写启动文件夹与临时目录（受保护的顶层目录只读），"
         "越界写或撞沙箱需显式申请审批（escalate=true）。"
     )
 
