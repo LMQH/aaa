@@ -3,8 +3,10 @@
 import logging
 import os
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from threading import RLock
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from agno.agent import Agent
@@ -20,13 +22,14 @@ from ..config.paths import (
     CONFIG_FILE,
     DB_FILE,
     DELEGATIONS_DIR,
+    HOME_DIR,
     LOG_FILE,
     MODEL_CATALOG_CACHE,
     SECRET_FILE,
     SKILLS_DIRS,
     WORKFLOWS_DIR,
 )
-from ..config.settings import Settings, save
+from ..config.settings import Settings, configuration_lock, save
 from ..context.params import SmallModelProfile, resolve_small_model_profile
 from ..extensions import ExtensionRegistry, load_extensions, set_default_registry
 from ..extensions.protocol import RenderInfo, WorkModeSpec
@@ -375,9 +378,24 @@ class AppState:
     # 上一次迁移前的目录；透传用它解析 `> cd -`（每条命令都是新起的 shell，没有自己的上一目录）。
     previous_cwd: Optional[str] = None
 
+    session_writer: Any = field(default=None, repr=False)
+    _session_guard: Any = field(default_factory=RLock, repr=False)
+
+    @contextmanager
+    def session_title_write(self, session_id: str):
+        """迟到的标题仅在本进程仍拥有该会话时写回。"""
+        with self._session_guard:
+            yield self.session_id == session_id and self.session_writer is not None
+
+    def close_session_writer(self) -> None:
+        with self._session_guard:
+            instances.release_lock(self.session_writer)
+            self.session_writer = None
+
     @classmethod
     def start(cls, config: Dict, settings: Settings, trusted: frozenset = frozenset(),
-              *, interactive: bool = False) -> "AppState":
+              *, interactive: bool = False, session_id: Optional[str] = None,
+              session_writer=None) -> "AppState":
         """按归一后的配置构造主 Agent，发现扩展点。`trusted` 是已确认的仓库信任类别。"""
         catalog = from_config(config, settings, capabilities.load_cache(MODEL_CATALOG_CACHE))
         default = config["default"]
@@ -459,7 +477,7 @@ class AppState:
             for ext in extensions
         }
 
-        session_id = new_session_id(settings)
+        session_id = session_id or new_session_id(settings)
         delegation = DelegationRegistry(DELEGATIONS_DIR)
         workflows = WorkflowRegistry(WORKFLOWS_DIR)
         background_delegation = BackgroundDelegation(settings)
@@ -538,6 +556,9 @@ class AppState:
             role_id=role_id,
             role_obj=role_obj,
         )
+        state.session_writer = session_writer
+        if session_writer is not None and state.runnable.db.get_session(session_id, runs_limit=0) is not None:
+            raise instances.SessionBusyError("新对话编号已存在，请重新启动 aaa。")
         try:
             session_roles.save(session_id, role_id, DB_FILE)
         except Exception:
@@ -586,16 +607,34 @@ class AppState:
         return role
 
     def select_session(self, session: AgentSession | None, *, keep_work_mode: bool = False) -> None:
-        """新建或续接 Agent 会话；除 `/fork` 显式保留外，工作模式重置回 default。
-
-        目标契约与创建时的身份角色随会话持久化：离开会话时进行中的目标转暂停；`/fork`
-        复制一份暂停目标与角色；切回或续接恢复该会话的角色；新建会话取当前 Agent 的身份角色。
-        角色定义变化只在新建会话/下次启动时生效，当前会话不变。重建失败时会话切换连同
-        目标与角色状态一并撤回。
-        """
+        """先取得目标写锁，切换失败时保留当前会话及其写锁。"""
         session_id = session.session_id if session is not None else new_session_id(self.settings)
         if session_id == self.session_id:
+            if session is None:
+                raise instances.SessionBusyError("新对话编号已存在，请重试 /new。")
             return
+        with self._session_guard:
+            previous_writer = self.session_writer
+            writer = None
+            if previous_writer is not None:
+                writer = instances.acquire_session_writer(HOME_DIR, session_id)
+                if writer is None:
+                    raise instances.SessionBusyError(instances.SESSION_BUSY_MESSAGE)
+            try:
+                if writer is not None:
+                    exists = self.runnable.db.get_session(session_id, runs_limit=0) is not None
+                    if exists != (session is not None):
+                        raise instances.SessionBusyError("对话已被其他终端修改，请刷新列表后重试。")
+                self._switch_session(session_id, is_new=session is None, keep_work_mode=keep_work_mode)
+            finally:
+                if self.session_id == session_id:
+                    self.session_writer = writer
+                    instances.release_lock(previous_writer)
+                else:
+                    instances.release_lock(writer)
+
+    def _switch_session(self, session_id: str, *, is_new: bool, keep_work_mode: bool) -> None:
+        """转换会话的角色与工作模式；失败时撤回已经切换的状态。"""
         previous_session = self.session_id
         previous_work_mode = self.work_mode
         previous_goal = self.goal
@@ -605,7 +644,7 @@ class AppState:
         previous_target = self.active_main_target
         previous_provider, previous_model = self.provider, self.model_id
         previous_permission_mode = self.mode
-        if session is None:
+        if is_new:
             role_id = self._current_instance_role_id()
             role_save_needed = True
         elif keep_work_mode:
@@ -995,26 +1034,36 @@ class AppState:
         next_approval = approval if approval is not None else prev_approval
         changed_mode = next_mode != prev_mode
         changed_approval = next_approval != prev_approval
-        if changed_mode or changed_approval:
-            self.mode = next_mode
-            self.approval = next_approval
-            try:
-                self.rebuild_runnable()
-            except Exception:
-                self.mode = prev_mode
-                self.approval = prev_approval
-                raise
-            if changed_approval:
-                self.approved.clear()
-                self.tool_allows.clear()
-            if changed_mode and self.background_delegation is not None:
-                self.background_delegation.cancel_owner(self.delegation_owner)
-        if persist and getattr(self, "settings", None) is not None:
+        settings = self.settings if persist else None
+        previous_runtime = (self.runnable, self.completer, self.context_tokens) if settings is not None else None
+        previous_settings = {}
+        if settings is not None:
+            updates = {}
             if mode is not None:
-                self.settings.set("boundary.default_mode", next_mode)
+                updates["boundary.default_mode"] = next_mode
             if approval is not None:
-                self.settings.set("boundary.default_approval", next_approval)
-            save(self.settings)
+                updates["boundary.default_approval"] = next_approval
+            for path, value in updates.items():
+                previous_settings[path] = settings.get(path)
+                settings.set(path, value)
+        try:
+            if changed_mode or changed_approval:
+                self.mode, self.approval = next_mode, next_approval
+                self.rebuild_runnable()
+            if settings is not None:
+                save(settings)
+        except Exception:
+            self.mode, self.approval = prev_mode, prev_approval
+            if previous_runtime is not None:
+                self.runnable, self.completer, self.context_tokens = previous_runtime
+            for path, value in previous_settings.items():
+                settings.set(path, value)
+            raise
+        if changed_approval:
+            self.approved.clear()
+            self.tool_allows.clear()
+        if changed_mode and self.background_delegation is not None:
+            self.background_delegation.cancel_owner(self.delegation_owner)
 
     def set_approval(self, approval: str, *, persist: bool = False) -> None:
         """切换交互偏好轴（hitl / on-request / never），清审批缓存并重建执行体同步提示词。"""
@@ -1387,24 +1436,26 @@ class AppState:
 
         # 校验与试构通过后再写盘；双文件写入若第二步失败则回滚第一步，避免留下半写状态
         should_save_settings = persist_settings or bool(reverted_deep)
-        if persist_secret:
-            save_config(target_config)
-        if should_save_settings:
-            try:
-                save(candidate_settings)
-            except Exception as exc:
+        if persist_secret or should_save_settings:
+            with configuration_lock(SECRET_FILE):
                 if persist_secret:
+                    save_config(target_config, settings=self.settings)
+                if should_save_settings:
                     try:
-                        save_config(self.config)
-                    except Exception as rollback_exc:
-                        raise PartialConfigSaveError(
-                            f"{SECRET_FILE} 已写入，但写入 {CONFIG_FILE} 失败（{exc}）"
-                            f"且回滚 {SECRET_FILE} 失败（{rollback_exc}）；请检查配置文件"
-                        ) from exc
-                    raise RuntimeError(
-                        f"写入 {CONFIG_FILE} 失败（{exc}），已自动回滚 {SECRET_FILE}；配置未保存"
-                    ) from exc
-                raise
+                        save(candidate_settings)
+                    except Exception as exc:
+                        if persist_secret:
+                            try:
+                                save_config(self.config, settings=self.settings)
+                            except Exception as rollback_exc:
+                                raise PartialConfigSaveError(
+                                    f"{SECRET_FILE} 已写入，但写入 {CONFIG_FILE} 失败（{exc}）"
+                                    f"且回滚 {SECRET_FILE} 失败（{rollback_exc}）；请检查配置文件"
+                                ) from exc
+                            raise RuntimeError(
+                                f"写入 {CONFIG_FILE} 失败（{exc}），已自动回滚 {SECRET_FILE}；配置未保存"
+                            ) from exc
+                        raise
 
         # 落盘成功后原子交换内存字段
         if gov_changed:

@@ -111,8 +111,8 @@ class FirstSetupTest(unittest.TestCase):
             ), mock.patch.object(
                 channel, "probe_models", return_value=(["gemini"], {}),
             ) as probe, mock.patch.object(loader, "SECRET_FILE", secret), mock.patch.object(
-                loader, "HOME_DIR", secret.parent,
-            ), mock.patch.object(channel, "SECRET_FILE", secret), redirect_stdout(output):
+                channel, "SECRET_FILE", secret,
+            ), redirect_stdout(output):
                 config = channel.configure(None, Settings())
                 self.assertEqual(loader.load_config(Settings()), config)
             text.assert_not_called()

@@ -62,7 +62,7 @@ from ..config.paths import (
     ANIMATIONS_DIR,
     HISTORY_FILE,
 )
-from ..config.settings import load_settings
+from ..config.settings import ConfigConflictError, load_settings
 from ..context.params import compact_threshold
 from ..memory import MemoryEngineError
 from ..model.catalog import (
@@ -77,6 +77,7 @@ from ..sessions.goals import STATUS_ACTIVE, STATUS_PAUSED
 from ..sessions.query import (
     find_session,
     latest_session_for_cwd,
+    new_session_id,
     remember_session,
 )
 from ..todo_contract import normalize
@@ -203,16 +204,19 @@ def apply_options(state: AppState, options: Options) -> None:
         except ValueError as exc:
             _fail(str(exc), options, type(exc).__name__)
 
-    if options.continue_session:
-        session = latest_session_for_cwd(state.runnable, str(Path.cwd()), state.settings)
-        if session is None:
-            _fail(f"当前目录没有可续聊的 Agent 会话：{Path.cwd()}", options)
-        state.select_session(session)
-    elif options.resume:
-        session = find_session(state.runnable, options.resume, state.settings)
-        if session is None:
-            _fail(f"没有匹配的会话：{options.resume}", options)
-        state.select_session(session)
+    try:
+        if options.continue_session:
+            session = latest_session_for_cwd(state.runnable, str(Path.cwd()), state.settings)
+            if session is None:
+                _fail(f"当前目录没有可续聊的 Agent 会话：{Path.cwd()}", options)
+            state.select_session(session)
+        elif options.resume:
+            session = find_session(state.runnable, options.resume, state.settings)
+            if session is None:
+                _fail(f"没有匹配的会话：{options.resume}", options)
+            state.select_session(session)
+    except instances_mod.SessionBusyError as exc:
+        _fail(f"{exc} 直接运行 aaa 可新建对话。", options, type(exc).__name__)
 
 
 def _fail(
@@ -1299,14 +1303,18 @@ def main(argv: Optional[List[str]] = None) -> None:
     project = plugins.project_dirs() if settings.get("project.enabled") else None
     trusted = trust_mod.ensure(project, interactive=options.interactive, always=options.trust_repo)
 
+    session_id = new_session_id(settings)
     try:
-        lock_handle = instances_mod.acquire_lock(current_instance)
-    except instances_mod.InstanceError as exc:
-        print(f"{GLYPH['fail']} {exc}", file=sys.stderr)
-        raise SystemExit(EXIT_USAGE)
+        writer = instances_mod.acquire_initial_writer(current_instance, session_id)
+    except (instances_mod.InstanceError, OSError) as exc:
+        _fail(str(exc), options, type(exc).__name__)
+    state = None
     try:
         try:
-            state = AppState.start(config, settings, trusted=trusted, interactive=options.interactive)
+            state = AppState.start(
+                config, settings, trusted=trusted, interactive=options.interactive,
+                session_id=session_id, session_writer=writer,
+            )
         except MemoryEngineError as exc:
             error_type, error_id = identify_exc(exc)
             logger.error("startup error: error_type=%s error_id=%s message=%s",
@@ -1316,6 +1324,8 @@ def main(argv: Optional[List[str]] = None) -> None:
                   file=sys.stderr)
             print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
             raise SystemExit(EXIT_USAGE)
+        except (ConfigConflictError, instances_mod.SessionBusyError) as exc:
+            _fail(str(exc), options, type(exc).__name__)
         except Exception:
             if not first_setup:
                 raise
@@ -1325,9 +1335,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         restart_request: Optional[Dict[str, Optional[str]]] = None
         try:
             if first_setup:
-                save_config(config)
+                save_config(config, settings=settings)
                 print(f"已保存 {SECRET_FILE}")
             restart_request = _run_application(state, options, project=project, trusted=trusted)
+        except ConfigConflictError as exc:
+            _fail(str(exc), options, type(exc).__name__)
         finally:
             state.close_memory()
             state.close_knowledge()
@@ -1337,7 +1349,10 @@ def main(argv: Optional[List[str]] = None) -> None:
             shutdown_all_managed_jobs()
             clear_credentials(state.runnable)
     finally:
-        instances_mod.release_lock(lock_handle)
+        if state is None:
+            instances_mod.release_lock(writer)
+        else:
+            state.close_session_writer()
     if restart_request is not None:
         exec_restart(restart_request.get("resume_id"))
 

@@ -95,7 +95,7 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 **工作模式（第三正交维度）**
 
-执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与工作模式（`WorkMode`，含提示词姿态、阶段只读收窄与回合间生命周期协议）。内置 `default`、`plan` 与 `goal`，自定义经 Agent 家目录 `modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_work_mode` 开放；宿主负责调度、状态持久化、权限交集、审批面板与控制器续跑，模式阶段约束只收窄、不修改权限配置。`judge` 为通用判定模型类型，与主执行隔离且无工具；工作模式仅限交互主会话（REPL），非交互与委派子代理固定 `default`。一个 Agent 实例对应一个独立进程，运行状态按实例与会话隔离，不设全局用量硬上限。完整机制见 [`work-mode-design.md`](work-mode-design.md) 与 [`plans/work-mode-spec.md`](plans/work-mode-spec.md)。
+执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与工作模式（`WorkMode`，含提示词姿态、阶段只读收窄与回合间生命周期协议）。内置 `default`、`plan` 与 `goal`，自定义经 Agent 家目录 `modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_work_mode` 开放；宿主负责调度、状态持久化、权限交集、审批面板与控制器续跑，模式阶段约束只收窄、不修改权限配置。`judge` 为通用判定模型类型，与主执行隔离且无工具；工作模式仅限交互主会话（REPL），非交互与委派子代理固定 `default`。同一个 Agent 实例可在多个终端进程运行；会话只允许一个进程写入，运行状态按会话隔离，不设全局用量硬上限。完整机制见 [`work-mode-design.md`](work-mode-design.md) 与 [`plans/work-mode-spec.md`](plans/work-mode-spec.md)。
 
 **隔离能力**
 

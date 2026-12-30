@@ -7,12 +7,18 @@ Agent 家目录在 `BASE_HOME_DIR/agent/agents/<标识>/`；共享注册表在
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 import shutil
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
+from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, Iterator, List, Optional
 
 from . import paths
@@ -130,14 +136,19 @@ def _load_registry() -> Optional[Dict[str, Any]]:
     return {"version": 1, "default": default, "last_number": last_number, "agents": agents}
 
 
+def _registry_write(func):
+    @wraps(func)
+    def locked_write(*args, **kwargs):
+        with short_lock(registry_file().with_suffix(".lock")):
+            return func(*args, **kwargs)
+    return locked_write
+
+
 def _write_registry(data: Dict[str, Any]) -> None:
-    path = registry_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temp.replace(path)
+    atomic_write(registry_file(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+@_registry_write
 def ensure_default_agent() -> InstanceInfo:
     """确保注册表和初始默认 Agent `amaterasu` 存在；重复调用幂等。"""
     directory = agents_dir()
@@ -207,6 +218,7 @@ def get_instance(agent_id: str) -> InstanceInfo:
     return _info_for(agent_id, data)
 
 
+@_registry_write
 def create_instance(identifier: Optional[str], display_name: str, role: str = DEFAULT_ROLE_ID) -> InstanceInfo:
     display = str(display_name or "").strip()
     if not display:
@@ -238,6 +250,7 @@ def create_instance(identifier: Optional[str], display_name: str, role: str = DE
     return _info_for(agent_id, data)
 
 
+@_registry_write
 def update_instance(agent_id: str, *, display_name: Optional[str] = None,
                     role: Optional[str] = None) -> InstanceInfo:
     data = _load_registry()
@@ -260,6 +273,7 @@ def update_instance(agent_id: str, *, display_name: Optional[str] = None,
     return _info_for(info.id, data)
 
 
+@_registry_write
 def set_default_agent(agent_id: str) -> InstanceInfo:
     """切换 Main Agent（默认入口）指针；仅影响下一次启动。"""
     data = _load_registry()
@@ -272,6 +286,7 @@ def set_default_agent(agent_id: str) -> InstanceInfo:
     return _info_for(info.id, data)
 
 
+@_registry_write
 def delete_instance(agent_id: str) -> None:
     data = _load_registry()
     if data is None:
@@ -387,18 +402,105 @@ def is_running(agent_id: str) -> bool:
         get_instance(agent_id)
     except InstanceError:
         return False
-    path = _lock_path(agent_id)
-    if not path.exists():
-        return False
+    directory = _session_lock_dir(agents_dir() / agent_id)
+    return any(_is_locked(path) for path in (_lock_path(agent_id), *directory.glob("*.writer")))
+
+
+def _is_locked(path: Path) -> bool:
     try:
-        handle = open(path, "r+")
-    except OSError:
+        with path.open("r+") as handle:
+            try:
+                _try_lock(handle, blocking=False)
+            except OSError:
+                return True
+            _unlock(handle)
+            return False
+    except FileNotFoundError:
         return False
+
+
+_active_short_locks = threading.local()
+
+
+@contextmanager
+def short_lock(path: Path) -> Iterator[None]:
+    """跨进程短事务锁。同一线程可重入，锁文件保持稳定。"""
+    path = path.resolve()
+    held = getattr(_active_short_locks, "paths", None)
+    if held is None:
+        held = _active_short_locks.paths = set()
+    if path in held:
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+")
     try:
-        _try_lock(handle, blocking=False)
-    except OSError:
+        _try_lock(handle, blocking=True)
+    except BaseException:
         handle.close()
-        return True
-    _unlock(handle)
-    handle.close()
-    return False
+        raise
+    held.add(path)
+    try:
+        yield
+    finally:
+        held.remove(path)
+        release_lock(handle)
+
+
+def atomic_write(path: Path, text: str, *, private: bool = False) -> None:
+    """同目录独立暂存文件，关闭后再原子替换。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    pending = Path(stream.name)
+    try:
+        with stream:
+            stream.write(text)
+        if private:
+            os.chmod(pending, 0o600)
+        elif path.exists():
+            os.chmod(pending, path.stat().st_mode & 0o777)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _session_lock_dir(agent_home: Path) -> Path:
+    db_path = (Path(agent_home) / "data" / "sessions.db").resolve()
+    return db_path.with_name(db_path.name + ".writers")
+
+
+def session_admission(agent_home: Path):
+    return short_lock(_session_lock_dir(agent_home) / "admission.lock")
+
+
+class SessionBusyError(InstanceError):
+    pass
+
+
+SESSION_BUSY_MESSAGE = "此对话正在另一个终端使用。请新建对话，或关闭另一终端后再试。"
+
+
+def acquire_session_writer(agent_home: Path, full_session_id: str):
+    """按真实数据路径与完整会话 ID 独占写入，竞争时返回 None。"""
+    lock_name = sha256(full_session_id.encode("utf-8")).hexdigest() + ".writer"
+    directory = _session_lock_dir(agent_home)
+    with session_admission(agent_home):
+        handle = (directory / lock_name).open("a+")
+        try:
+            _try_lock(handle, blocking=False)
+        except OSError as exc:
+            handle.close()
+            if isinstance(exc, BlockingIOError) or exc.errno in (errno.EACCES, errno.EAGAIN):
+                return None
+            raise
+    return handle
+
+
+def acquire_initial_writer(agent_id: str, session_id: str):
+    """与 Agent 删除互斥地取首个会话锁。后续切换始终至少持有一把。"""
+    with short_lock(registry_file().with_suffix(".lock")):
+        info = get_instance(agent_id)
+        handle = acquire_session_writer(info.root, session_id)
+    if handle is None:
+        raise SessionBusyError(SESSION_BUSY_MESSAGE)
+    return handle

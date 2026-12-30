@@ -5,7 +5,7 @@
 两个文件、两类事实：
 
 - 路径布局集中在 `config/paths.py`：`~/.aaa/agent/agents/<标识>/` 是每个 Agent 的完整家目录，`~/.aaa/agent/roles/` 是共享角色库，`~/.aaa/agent/agents.json` 保存 Agent 注册表、编号计数与 Main Agent 指针；旧版根布局经一次确认迁移（仅保留 `secret.yaml` 与 `config.toml`）。
-- `~/.aaa/.aaa-layout-migration/` 仅在迁移期间存在，进程锁防止并发迁移；先在 `new/` 备好新目录，再将旧条目移入 `old/`。`new/` 整体改名为 `agent/` 是生效点；中断后按注册表是否已发布决定恢复旧目录或仅清理暂存数据，暂存未清完时不能报告成功。
+- `~/.aaa/.aaa-layout-migration/` 仅在迁移期间存在，迁移锁位于全局数据根的同级目录，进程退出后仍保留该锁文件；先在 `new/` 备好新目录，再将旧条目移入 `old/`。`new/` 整体改名为 `agent/` 是生效点；中断后按注册表是否已发布决定恢复旧目录或仅清理暂存数据，暂存未清完时不能报告成功。
 - 每个 Agent 的 `secret.yaml`：渠道（协议、地址、api_key、模型清单）、默认模型、可切换范围。密钥只在这里。
 - 每个 Agent 的 `config.toml`：其余所有可调设置（记忆、上下文、模型参数、工具上限、默认权限模式、日志、界面、会话语义）。
 
@@ -18,6 +18,7 @@
 - `secret.yaml` 读时不改用户文件：v1 只内存归一，下次保存才落 v2；保存原子且 `0600`。
 - `secret.yaml` 存在但读不出有效配置时抛 `ConfigError`，绝不进向导（向导会覆盖原文件）；只有文件不存在才视为未配置。
 - `config.toml` 的键表是唯一来源（`settings.py` 的 `KEYS`）：路径、默认值、类型、范围、生效方式、规范化与校验（含 `log.level` 枚举及大写归一），以及纯数据界面元信息（`title`、`common`、`readonly_hint`、`hidden`、`option_descriptions`）都在一处声明；`/config` 视图与命令直接消费 `Key` 描述符，不另维护平行影子表，且 `config` 保持零 `cli` 依赖。
+- 共享配置用短锁执行版本核对与原子写入；磁盘内容已变时拒绝覆盖，提示重启重载。Agent 注册表、信任记录等共享索引在短锁内重新读取并合并本次更新。
 - `config.toml` 全量写回（原子替换）；未知键忽略，缺失或非法值使用默认值，非法值记入 `Settings.warnings`。
 - **计划（工作模式与目标配置，待实施）**：设计见 [docs/work-mode-design.md](../../../docs/work-mode-design.md)，规格见 [docs/plans/work-mode-spec.md](../../../docs/plans/work-mode-spec.md)。新增 `modes.order`（逗号/分号分隔的全局 `Shift+Tab` 顺序，未列出按模式 `order` 兜底）；新增 `goal.no_progress_turns`（默认 8）、`goal.failure_retries`（3）、`goal.judge_retries`（1）、`goal.judge_evidence_chars`（32_000）；`goal.max_turns` 默认改为 250；删除 `goal.token_budget` 与 `goal.max_consecutive_failures`；不新增全局 token/金额/并发实例硬上限。模型类型 `judge` 的绑定归统一模型治理，不进 `/config`。
 - 上下文自动压缩开关：`context.auto_compact`（默认 `true`，立即生效，归「模型与上下文」页）控制宿主在模型/会话/角色/续接/分叉切换与轮前预检时调用 Agno `agent.compact()`；关闭后不触发宿主自动压缩，但保留 Agno 原生阈值压缩、溢出恢复与手动 `/compact`。机制见 [docs/compaction-design.md](../../../docs/compaction-design.md)。

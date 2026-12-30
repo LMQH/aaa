@@ -104,38 +104,34 @@ def migrate_legacy_layout(base_home: Path | None = None) -> bool:
     base = Path(base_home or paths.BASE_HOME_DIR)
     if not legacy_layout_present(base):
         return False
-    staging = base / _STAGING
-    old, candidate, lock = staging / "old", staging / "new", staging / "lock"
-    if any(p.is_symlink() for p in (staging, old, candidate, lock)):
-        raise OSError(f"迁移暂存路径不能是符号链接：{staging}")
-    staging.mkdir(mode=0o700, exist_ok=True)
-    handle = lock.open("a+")
-    try:
-        instances._try_lock(handle, blocking=False)
-    except OSError as exc:
-        handle.close()
-        raise OSError("另一进程正在迁移，稍后再试。") from exc
-    try:
-        agent = base / "agent"
-        if not (agent / "agents.json").is_file():
-            # 进程被强制中断时，旧文件可能分散在根目录与 old/ 两处。
-            _restore(base, old, candidate)
-            try:
-                _prepare_agent(base, candidate)
-                old.mkdir()
-                for child in list(base.iterdir()):
-                    if child != staging:
-                        child.rename(old / child.name)
-                candidate.rename(agent)
-            except BaseException:
-                if not (agent / "agents.json").is_file():
-                    _restore(base, old, candidate)
-                raise
-        if old.exists():
-            shutil.rmtree(old)
-    finally:
-        instances.release_lock(handle)
-        if not old.exists() and not candidate.exists():
-            lock.unlink()
-            staging.rmdir()
+    with instances.short_lock(base.with_name(base.name + ".layout.lock")):
+        if not legacy_layout_present(base):
+            return False
+        staging = base / _STAGING
+        old, candidate, lock = staging / "old", staging / "new", staging / "lock"
+        if any(p.is_symlink() for p in (staging, old, candidate, lock)):
+            raise OSError(f"迁移暂存路径不能是符号链接：{staging}")
+        staging.mkdir(mode=0o700, exist_ok=True)
+        try:
+            agent = base / "agent"
+            if not (agent / "agents.json").is_file():
+                # 进程被强制中断时，旧文件可能分散在根目录与 old/ 两处。
+                _restore(base, old, candidate)
+                try:
+                    _prepare_agent(base, candidate)
+                    old.mkdir()
+                    for child in list(base.iterdir()):
+                        if child != staging:
+                            child.rename(old / child.name)
+                    candidate.rename(agent)
+                except BaseException:
+                    if not (agent / "agents.json").is_file():
+                        _restore(base, old, candidate)
+                    raise
+            if old.exists():
+                shutil.rmtree(old)
+        finally:
+            if not old.exists() and not candidate.exists():
+                lock.unlink(missing_ok=True)
+                staging.rmdir()
     return True

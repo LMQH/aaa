@@ -4,6 +4,7 @@
 """
 
 import uuid
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Optional, Protocol, Set
 
@@ -127,6 +128,7 @@ def ensure_session_name(
     settings: SettingsLike,
     *,
     cwd: Optional[str] = None,
+    write_guard=None,
 ) -> None:
     """首次发言后生成会话标题；已有名字则跳过。"""
     if session_id in named:
@@ -139,7 +141,11 @@ def ensure_session_name(
             )
             if not title:
                 return
-            agent.db.rename_session(session_id, SessionType.AGENT, f"{title_prefix} {title}")
+            guard = write_guard(session_id) if write_guard is not None else nullcontext(True)
+            with guard as owns_writer:
+                if not owns_writer:
+                    return
+                agent.db.rename_session(session_id, SessionType.AGENT, f"{title_prefix} {title}")
     except Exception:
         return
     named.add(session_id)

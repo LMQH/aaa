@@ -25,6 +25,7 @@ from ..model.governance import (
     parse_governance,
     serialize_governance,
 )
+from .instances import atomic_write, short_lock
 from .paths import (
     CONFIG_FILE,
     KNOWLEDGE_DATA_ROOT,
@@ -519,6 +520,14 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
+class ConfigConflictError(RuntimeError):
+    """磁盘配置已更新，旧快照不可覆盖。"""
+
+
+def configuration_lock(path: Path):
+    return short_lock(path.parent / ".config-edit.lock")
+
+
 class Settings:
     """一份生效中的设置；不可变语义由调用方维护，写入都经 `set` + `save`。"""
 
@@ -531,6 +540,7 @@ class Settings:
         self._values: Dict[str, Any] = {key.path: key.default for key in KEYS}
         self._governance: ModelGovernance = governance if governance is not None else default_governance()
         self.warnings: List[str] = []
+        self._file_versions: Dict[Path, Optional[bytes]] = {}
         for path, value in (values or {}).items():
             key = BY_PATH.get(path)
             if key is None:
@@ -552,7 +562,20 @@ class Settings:
         """返回携带新治理配置的副本，供保存前预检试构使用，不改原对象。"""
         clone = Settings(dict(self._values), governance=gov)
         clone.warnings = list(self.warnings)
+        clone._file_versions = self._file_versions
         return clone
+
+    def remember_file(self, path: Path, contents: Optional[bytes]) -> None:
+        self._file_versions[path] = contents
+
+    def check_files(self) -> None:
+        for path, expected in self._file_versions.items():
+            try:
+                actual = path.read_bytes()
+            except FileNotFoundError:
+                actual = None
+            if actual != expected:
+                raise ConfigConflictError(f"{path.name} 已在其他终端更新。请重启 aaa 重新载入后再修改。")
 
     def get(self, path: str) -> Any:
         return self._values[path]
@@ -668,10 +691,17 @@ def load_settings() -> Settings:
 def load_settings_from(file: Path) -> Settings:
     """读取指定 config.toml（用于旧 miniviking 配置迁移等跨 Agent 场景）。"""
     settings = Settings()
-    if not file.exists():
-        return settings
     try:
-        data = tomllib.loads(file.read_text(encoding="utf-8"))
+        contents = file.read_bytes()
+    except FileNotFoundError:
+        settings.remember_file(file, None)
+        return settings
+    except OSError as exc:
+        settings.warnings.append(f"config.toml 无法读取（{exc}），已全部使用默认值")
+        return settings
+    settings.remember_file(file, contents)
+    try:
+        data = tomllib.loads(contents.decode("utf-8"))
     except Exception as exc:
         settings.warnings.append(f"config.toml 无法解析（{exc}），已全部使用默认值")
         return settings
@@ -692,12 +722,14 @@ def load_settings_from(file: Path) -> Settings:
     flat = _migrate_memory(flat)
     merged = Settings(flat, governance=governance)
     merged.warnings = settings.warnings + gov_warnings + merged.warnings
+    merged.remember_file(file, contents)
     return merged
 
 
 def save(settings: Settings) -> None:
     """全量写回 config.toml（原子替换）。"""
-    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temp = CONFIG_FILE.with_suffix(".tmp")
-    temp.write_text(settings.to_toml(), encoding="utf-8")
-    temp.replace(CONFIG_FILE)
+    text = settings.to_toml()
+    with configuration_lock(CONFIG_FILE):
+        settings.check_files()
+        atomic_write(CONFIG_FILE, text)
+        settings.remember_file(CONFIG_FILE, CONFIG_FILE.read_bytes())

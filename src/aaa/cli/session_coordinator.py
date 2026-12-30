@@ -25,7 +25,9 @@ from typing import (
 
 from agno.run.base import RunStatus
 
-from ..config.paths import DB_FILE, DELEGATION_RUNS_FILE, WORKFLOW_RUNS_FILE
+from ..config.instances import SessionBusyError, session_admission
+from ..config.paths import DB_FILE, DELEGATION_RUNS_FILE, HOME_DIR, WORKFLOW_RUNS_FILE
+from ..config.settings import ConfigConflictError
 from ..model.catalog import max_images_of, vision_of
 from ..runtime.auxiliary import bare_response, recent_messages
 from ..sessions import work_modes as mode_store
@@ -480,6 +482,7 @@ class InteractiveCoordinator:
                             GLYPH["title"],
                             self.state.settings,
                             cwd=str(Path.cwd()),
+                            write_guard=getattr(self.state, "session_title_write", None),
                         )
                     finally:
                         try:
@@ -582,17 +585,19 @@ class InteractiveCoordinator:
             self.ui.clear_screen()
             print(f"{GLYPH['ok']} 已新建会话 {self.state.session_id}，回到第 1 轮之前。")
         else:
-            new_id = fork_before(
-                self.state.runnable,
-                self.state.session_id,
-                turn.run_id,
-                user_id=user_id(self.state),
-            )
-            self.hud["carry_over"] = True
-            self.state.select_session(
-                find_session(self.state.runnable, new_id, self.state.settings),
-                keep_work_mode=True,
-            )
+            # Agno 生成副本 ID。发布副本后，必须先取得该 ID 的写锁才让其他终端进入。
+            with session_admission(HOME_DIR):
+                new_id = fork_before(
+                    self.state.runnable,
+                    self.state.session_id,
+                    turn.run_id,
+                    user_id=user_id(self.state),
+                )
+                session = find_session(self.state.runnable, new_id, self.state.settings)
+                if session is None:
+                    raise SessionBusyError("未能读取分叉会话，请刷新列表后重试。")
+                self.state.select_session(session, keep_work_mode=True)
+                self.hud["carry_over"] = True
             # 继承值落账一次：之后切走再切回或重启续接，都能从账本回填出同样的继承值。
             try:
                 usage_ledger.record_base(self.state.session_id, self.hud["usage"], self.hud["cost"])
@@ -921,13 +926,17 @@ class InteractiveCoordinator:
         bypass_preflight: bool = False,
     ) -> None:
         snapshot = self.handoff_snapshot()
-        self._dispatch_impl(
-            text,
-            from_queue=from_queue,
-            queue_only=queue_only,
-            submission=submission,
-            bypass_preflight=bypass_preflight,
-        )
+        try:
+            self._dispatch_impl(
+                text,
+                from_queue=from_queue,
+                queue_only=queue_only,
+                submission=submission,
+                bypass_preflight=bypass_preflight,
+            )
+        except (SessionBusyError, ConfigConflictError) as exc:
+            print(f"{GLYPH['fail']} {exc}")
+            return
         if self.state.session_id == snapshot["session_id"]:
             self.maybe_start_handoff(snapshot)
 

@@ -47,13 +47,15 @@ def latest(db_file: Path, cwd: str) -> Optional[str]:
     return store.read(db_file, query)
 
 
-def forget(db_file: Path, cwd: str, session_id: str) -> None:
-    """会话删除后清掉指向它的索引；不匹配（目录已指向别的会话）则不动。"""
+def forget(db_file: Path, cwd: Optional[str], session_id: str) -> None:
+    """删除指向会话的索引。目录为空时移除所有指向该会话的索引。"""
+    sql = "DELETE FROM aaa_cwd_session WHERE session_id = ?"
+    params = (session_id,)
+    if cwd is not None:
+        sql += " AND cwd = ?"
+        params += (cwd,)
     store.write(
         db_file,
-        lambda conn: conn.execute(
-            "DELETE FROM aaa_cwd_session WHERE cwd = ? AND session_id = ?",
-            (cwd, session_id),
-        ),
+        lambda conn: conn.execute(sql, params),
         create=False,
     )

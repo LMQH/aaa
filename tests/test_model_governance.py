@@ -944,11 +944,10 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
 
         p1 = patch.object(config_settings, "CONFIG_FILE", cfg_file)
         p2 = patch.object(config_loader, "SECRET_FILE", sec_file)
-        p3 = patch.object(config_loader, "HOME_DIR", tmp)
         p4 = patch("aaa.runtime.agent.DB_FILE", db_file)
         p5 = patch("aaa.runtime.agent.DATA_DIR", tmp)
         p6 = patch.object(state_mod, "DELEGATIONS_DIR", tmp / "delegations")
-        for p in (p1, p2, p3, p4, p5, p6):
+        for p in (p1, p2, p4, p5, p6):
             p.start()
             self.addCleanup(p.stop)
         config_loader.save_config(cfg)
@@ -1232,10 +1231,10 @@ class P5CliControlSurfaceAndAtomicSaveTest(unittest.TestCase):
             real_save_config = state_mod.save_config
             calls = {"n": 0}
 
-            def fail_on_rollback(cfg):
+            def fail_on_rollback(cfg, **kwargs):
                 calls["n"] += 1
                 if calls["n"] == 1:
-                    return real_save_config(cfg)
+                    return real_save_config(cfg, **kwargs)
                 raise OSError("rollback io error")
 
             with (

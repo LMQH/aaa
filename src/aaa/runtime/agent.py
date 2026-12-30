@@ -27,6 +27,8 @@ from agno.run.agent import RunOutput
 from agno.session import AgentSession
 from agno.skills import Skills
 from agno.tools.function import Function
+from sqlalchemy import event
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from ..boundary.dangerous_command import set_powershell_executable
 from ..boundary.policy import (
@@ -254,9 +256,19 @@ def _extension_hooks(extensions: Optional[ExtensionRegistry],
     return {"pre_hooks": [pre_hook], "post_hooks": [post_hook]}
 
 
+def _idempotent_session_ddl(conn, cursor, statement, parameters, context, executemany):
+    """让 SQLite 原子处理 Agno 首次建表时的并发 check-then-create。"""
+    ddl = getattr(context.compiled, "statement", None)
+    if isinstance(ddl, (CreateTable, CreateIndex)) and not ddl.if_not_exists:
+        statement = str(type(ddl)(ddl.element, if_not_exists=True).compile(dialect=conn.dialect))
+    return statement, parameters
+
+
 def _session_db() -> SqliteDb:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    return SqliteDb(db_file=str(DB_FILE))
+    db = SqliteDb(db_file=str(DB_FILE))
+    event.listen(db.db_engine, "before_cursor_execute", _idempotent_session_ddl, retval=True)
+    return db
 
 
 def _memory_tool_entrypoint(memory: MemoryHost, name: str):

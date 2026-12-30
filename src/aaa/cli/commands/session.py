@@ -1,11 +1,15 @@
 """`/session`：直达可筛选会话切换，子命令支持重命名、删除与查看后台委派结果。"""
 
-from pathlib import Path
-
 from agno.db.base import SessionType
 from agno.session import AgentSession
 
-from ...config.paths import DB_FILE
+from ...config.instances import (
+    SESSION_BUSY_MESSAGE,
+    SessionBusyError,
+    acquire_session_writer,
+    release_lock,
+)
+from ...config.paths import DB_FILE, HOME_DIR
 from ...sessions import goal_roles, index
 from ...sessions import goals as goal_store
 from ...sessions import roles as session_roles
@@ -114,12 +118,22 @@ def _delete_interactive(state: AppState) -> None:
         return
     if _confirm(state, f"删除会话 {session_label(picked)}？此操作不可恢复。") is not True:
         return
-    state.runnable.db.delete_session(session_id=picked.session_id)
-    index.forget(DB_FILE, str(Path.cwd()), picked.session_id)
-    goal_store.delete(picked.session_id, DB_FILE)
-    goal_roles.delete(picked.session_id, DB_FILE)
-    session_roles.delete(picked.session_id, DB_FILE)
-    print(f"{GLYPH['ok']} 已删除会话：{picked.session_id}")
+    _delete_session(state, picked.session_id)
+
+
+def _delete_session(state: AppState, session_id: str) -> None:
+    handle = acquire_session_writer(HOME_DIR, session_id)
+    if handle is None:
+        raise SessionBusyError(SESSION_BUSY_MESSAGE)
+    try:
+        state.runnable.db.delete_session(session_id=session_id)
+        index.forget(DB_FILE, None, session_id)
+        goal_store.delete(session_id, DB_FILE)
+        goal_roles.delete(session_id, DB_FILE)
+        session_roles.delete(session_id, DB_FILE)
+    finally:
+        release_lock(handle)
+    print(f"{GLYPH['ok']} 已删除会话：{session_id}")
 
 
 def _session_command(state: AppState, argument: str) -> None:
@@ -152,12 +166,7 @@ def _session_command(state: AppState, argument: str) -> None:
             return
         if _confirm(state, f"删除会话 {session_label(target)}？此操作不可恢复。") is not True:
             return
-        state.runnable.db.delete_session(session_id=target.session_id)
-        index.forget(DB_FILE, str(Path.cwd()), target.session_id)
-        goal_store.delete(target.session_id, DB_FILE)
-        goal_roles.delete(target.session_id, DB_FILE)
-        session_roles.delete(target.session_id, DB_FILE)
-        print(f"{GLYPH['ok']} 已删除会话：{target.session_id}")
+        _delete_session(state, target.session_id)
         return
 
     if sub == "search":

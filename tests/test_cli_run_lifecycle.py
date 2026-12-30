@@ -689,8 +689,7 @@ class MemoryToolApprovalTest(unittest.TestCase):
         with contextlib.redirect_stderr(err), \
                 mock.patch("aaa.cli.app.legacy_layout_present", return_value=False), \
                 mock.patch("aaa.cli.app.instances_mod.ensure_default_agent"), \
-                mock.patch("aaa.cli.app.instances_mod.acquire_lock", return_value=None), \
-                mock.patch("aaa.cli.app.instances_mod.release_lock"), \
+                mock.patch("aaa.cli.app.instances_mod.acquire_initial_writer", return_value=None), \
                 mock.patch("aaa.cli.app.load_config", return_value=config), \
                 mock.patch.object(state_mod, "from_config", return_value=catalog), \
                 mock.patch.object(state_mod, "build_agent", side_effect=build_with_conflict):

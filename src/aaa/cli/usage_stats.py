@@ -4,8 +4,8 @@
 """
 
 import json
-import os
 
+from ..config.instances import atomic_write, short_lock
 from ..config.paths import COMMAND_USAGE_FILE
 
 
@@ -21,13 +21,11 @@ def read_counts() -> dict[str, int]:
 
 def note_used(name: str) -> None:
     """记一次使用；name 不含斜杠（如 "memory"）。写失败不打扰。"""
-    counts = read_counts()
-    counts[name] = counts.get(name, 0) + 1
-    tmp = COMMAND_USAGE_FILE.with_suffix(".json.tmp")
     try:
-        COMMAND_USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(counts, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, COMMAND_USAGE_FILE)
+        with short_lock(COMMAND_USAGE_FILE.with_suffix(".lock")):
+            counts = read_counts()
+            counts[name] = counts.get(name, 0) + 1
+            atomic_write(COMMAND_USAGE_FILE, json.dumps(counts, ensure_ascii=False, sort_keys=True))
     except OSError:
         pass
 

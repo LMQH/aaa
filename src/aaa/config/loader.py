@@ -7,12 +7,9 @@ config.toml（见 `settings.py`）。v1 的 `providers` 列表写法在内存里
 
 import json
 import logging
-import os
 import re
 import urllib.parse
 import urllib.request
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import monotonic
 from typing import Dict, List, Optional
 
@@ -26,8 +23,9 @@ from ..model.provider import (
     MODEL_KINDS,
     parse_cost,
 )
-from .paths import HOME_DIR, SECRET_FILE
-from .settings import Settings
+from .instances import atomic_write
+from .paths import SECRET_FILE
+from .settings import Settings, configuration_lock
 
 CONFIG_VERSION = 2
 
@@ -44,10 +42,13 @@ def load_config(settings: Settings) -> Optional[Dict]:
     文件不存在返回 None（首次启动）；存在但不可解析或没有有效渠道时抛
     `ConfigError`——调用方据此报错退出，不覆盖原文件。
     """
-    if not SECRET_FILE.exists():
-        return None
     try:
-        data = yaml.safe_load(SECRET_FILE.read_text(encoding="utf-8")) or {}
+        contents = SECRET_FILE.read_bytes()
+        settings.remember_file(SECRET_FILE, contents)
+        data = yaml.safe_load(contents.decode("utf-8")) or {}
+    except FileNotFoundError:
+        settings.remember_file(SECRET_FILE, None)
+        return None
     except Exception as exc:
         raise ConfigError(f"无法解析 {SECRET_FILE}：{exc}")
     if not isinstance(data, dict):
@@ -58,21 +59,15 @@ def load_config(settings: Settings) -> Optional[Dict]:
     return config
 
 
-def save_config(config: Dict) -> None:
+def save_config(config: Dict, *, settings: Optional[Settings] = None) -> None:
     """原子写入 secret.yaml，权限固定 0600。"""
-    HOME_DIR.mkdir(parents=True, exist_ok=True)
     payload = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
-    stream = NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=SECRET_FILE.parent, delete=False,
-    )
-    temp = Path(stream.name)
-    try:
-        with stream:
-            stream.write(payload)
-        os.chmod(temp, 0o600)
-        temp.replace(SECRET_FILE)
-    finally:
-        temp.unlink(missing_ok=True)
+    with configuration_lock(SECRET_FILE):
+        if settings is not None:
+            settings.check_files()
+        atomic_write(SECRET_FILE, payload, private=True)
+        if settings is not None:
+            settings.remember_file(SECRET_FILE, SECRET_FILE.read_bytes())
 
 
 def normalize_config(data: Dict, settings: Settings) -> Optional[Dict]:

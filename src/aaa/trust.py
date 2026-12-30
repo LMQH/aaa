@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence, Set
 
+from .config.instances import atomic_write, short_lock
 from .config.paths import TRUST_FILE
 
 KINDS = ("animations", "memory_engines", "knowledge_engines", "extensions", "skills", "modes")
@@ -120,10 +120,7 @@ def _load() -> Dict[str, Dict[str, str]]:
 
 
 def _save(data: Dict[str, Dict[str, str]]) -> None:
-    TRUST_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = TRUST_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, TRUST_FILE)
+    atomic_write(TRUST_FILE, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def stored(project: Dict[str, Path]) -> Dict[str, str]:
@@ -162,13 +159,15 @@ def pending_kinds(project: Dict[str, Path]) -> list[str]:
 
 
 def _record(project: Dict[str, Path], kinds: Sequence[str], value: Callable[[str], str]) -> None:
-    data = _load()
-    record = data.setdefault(str(project["root"]), {})
+    updates = {}
     for kind in kinds:
         encoded = value(fingerprint(project, kind))
         if encoded:
-            record[kind] = encoded
-    _save(data)
+            updates[kind] = encoded
+    with short_lock(TRUST_FILE.with_suffix(".lock")):
+        data = _load()
+        data.setdefault(str(project["root"]), {}).update(updates)
+        _save(data)
 
 
 def approve(project: Dict[str, Path], kinds: Sequence[str], policy: str = "once") -> None:
@@ -196,12 +195,13 @@ def status(project: Dict[str, Path], kind: str) -> str:
 
 
 def revoke(root: str) -> bool:
-    data = _load()
-    if root not in data:
-        return False
-    data.pop(root)
-    _save(data)
-    return True
+    with short_lock(TRUST_FILE.with_suffix(".lock")):
+        data = _load()
+        if root not in data:
+            return False
+        data.pop(root)
+        _save(data)
+        return True
 
 
 def entries() -> Dict[str, Dict[str, str]]:
