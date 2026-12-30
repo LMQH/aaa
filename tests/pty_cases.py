@@ -52,7 +52,7 @@ class PtyRepl:
     """把 REPL 放进伪终端，按文本等待与发送按键。"""
 
     def __init__(self, home: Path, work: Path, *, bootstrap: str | None = None,
-                 controlling: bool = False) -> None:
+                 controlling: bool = False, extra_env: dict[str, str] | None = None) -> None:
         env = os.environ.copy()
         env.pop("ALL_PROXY", None)
         env.pop("all_proxy", None)
@@ -61,6 +61,8 @@ class PtyRepl:
         env.pop("AAA_AGENT", None)
         env["HOME"] = str(home)
         env["PYTHONPATH"] = os.pathsep.join((str(SRC), str(ROOT / "tests")))
+        if extra_env:
+            env.update(extra_env)
         self.master, slave = pty.openpty()
         options = {}
         if controlling:
@@ -1810,5 +1812,60 @@ main()
             record(name, "PASS", "白话审批、500ms 防误触可见反馈、本会话放行持续告警且关键路径仍硬拦")
         else:
             record(name, "FAIL", f"拒绝关键路径删除未生效；尾部：{repl.buffer[-500:]!r}")
+    finally:
+        repl.close()
+
+
+def newline_hint_case(record) -> None:
+    """SSH 环境下显示 Ctrl+J 换行提示且 Ctrl+J 实际插入换行不提前提交。"""
+    name = "PTY-newline-hint"
+    home = _home()
+    work = _tempdir("aaa-nl-work-")
+    secret = agent_dir(home) / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    secret.chmod(0o600)
+    bootstrap = """
+from fixtures import FakeModel, text
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+
+class EchoModel(FakeModel):
+    def __init__(self):
+        super().__init__([text("MULTILINE_OK")])
+    def _next(self, messages, **kwargs):
+        last = ""
+        for msg in reversed(messages or ()):
+            if getattr(msg, "role", None) == "user":
+                last = str(getattr(msg, "content", "") or "")
+                break
+        if "line-a\\nline-b" in last:
+            return text("MULTILINE_OK")
+        return text("UNEXPECTED:" + repr(last))
+
+Catalog.build = lambda *args, **kwargs: EchoModel()
+Catalog.title_model = lambda *args: FakeModel([text("NL")])
+main()
+"""
+    repl = PtyRepl(
+        home, work, bootstrap=bootstrap,
+        extra_env={"SSH_TTY": "/dev/pts/1", "TERM_PROGRAM": "iTerm.app"},
+    )
+    try:
+        if not repl.wait_for("输入 / 查看常用操作 · Ctrl+J 换行", timeout=10):
+            record(name, "FAIL", f"SSH 环境下未显示 Ctrl+J 换行提示；尾部：{repl.buffer[-400:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("line-a\x0aline-b\r")
+        if repl.wait_for("MULTILINE_OK", timeout=10):
+            record(name, "PASS", "SSH 环境显示 Ctrl+J 换行提示并成功提交多行输入")
+        else:
+            record(name, "FAIL", f"Ctrl+J 多行输入未正确提交；尾部：{repl.buffer[-500:]!r}")
     finally:
         repl.close()

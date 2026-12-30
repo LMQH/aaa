@@ -310,3 +310,37 @@ class TmuxExtendedKeysHintTest(unittest.TestCase):
             self.assertIsNone(tmux_extended_keys_hint(dict(self._IN_TMUX)))
         with mock.patch('aaa.cli.key_input.subprocess.run', side_effect=subprocess.TimeoutExpired('tmux', 2)):
             self.assertIsNone(tmux_extended_keys_hint(dict(self._IN_TMUX)))
+
+
+class NewlineHintTest(unittest.TestCase):
+    def test_ssh_tmux_and_unknown_terminals_show_ctrl_j_hint(self):
+        from aaa.cli.key_input import newline_hint
+
+        for env in (
+            {'TERM_PROGRAM': 'iTerm.app', 'SSH_TTY': '/dev/pts/1'},
+            {'TERM_PROGRAM': 'iTerm.app', 'SSH_CONNECTION': '10.0.0.1 1234 10.0.0.2 22'},
+            {'TERM_PROGRAM': 'iTerm.app', 'SSH_CLIENT': '10.0.0.1 1234 22'},
+            {'TMUX': '/tmp/tmux,1,0', 'TERM': 'tmux-256color'},
+            {'TERM_PROGRAM': 'tmux', 'TERM': 'screen-256color'},
+            {'TERM_PROGRAM': 'Apple_Terminal', 'TERM': 'xterm-256color'},
+            {'TERM': 'xterm-256color'},
+        ):
+            with self.subTest(env=env):
+                hint = newline_hint(env)
+                self.assertEqual(hint, 'Ctrl+J 换行')
+                self.assertNotIn('extended-keys', hint)
+
+    @unittest.skipIf(os.name == "nt", "Windows 无 modifyOtherKeys，恒提示 Ctrl+J 换行")
+    def test_known_local_terminals_stay_minimal(self):
+        from aaa.cli.key_input import newline_hint
+
+        for env in (
+            {'TERM_PROGRAM': 'iTerm.app'},
+            {'TERM_PROGRAM': 'WezTerm'},
+            {'TERM_PROGRAM': 'vscode'},
+            {'TERM_PROGRAM': 'ghostty'},
+            {'TERM': 'xterm-ghostty'},
+            {'WT_SESSION': 'abc'},
+        ):
+            with self.subTest(env=env):
+                self.assertIsNone(newline_hint(env))

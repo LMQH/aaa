@@ -72,6 +72,25 @@ def supports_modified_keys(env=None) -> bool:
     )
 
 
+def newline_hint(env=None) -> Optional[str]:
+    """在 SSH、tmux 或键盘增强协议能力未知的终端返回简洁换行键提示。
+
+    不执行外部命令、不抛 `extended-keys` 等配置参数；支持 Shift+Enter 的本地终端返回 None。
+    """
+    env = os.environ if env is None else env
+    in_ssh = any((env.get(name) or "").strip() for name in ("SSH_TTY", "SSH_CONNECTION", "SSH_CLIENT"))
+    term_program = (env.get("TERM_PROGRAM") or "").strip()
+    term = (env.get("TERM") or "").strip().lower()
+    in_tmux = bool(
+        (env.get("TMUX") or "").strip()
+        or term_program == "tmux"
+        or term.startswith("tmux")
+    )
+    if in_ssh or in_tmux or not supports_modified_keys(env):
+        return "Ctrl+J 换行"
+    return None
+
+
 def tmux_extended_keys_hint(env=None) -> Optional[str]:
     """在 tmux 内且未开启 extended-keys 时返回一句修复提示；其余情况返回 None。
 

@@ -106,6 +106,7 @@ from .key_input import (
     create_cli_input,
     extended_keys,
     is_shift_enter,
+    newline_hint,
     restore_terminal_keys,
 )
 from .prediction import (
@@ -651,6 +652,13 @@ class _DeferredReject:
         if self.handle is not None:
             self.handle.cancel()
             self.handle = None
+
+
+def idle_editor_hint(env=None) -> str:
+    """空闲输入提示：SSH、tmux 或能力未知终端附加简洁 Ctrl+J 换行提示。"""
+    base = "输入 / 查看常用操作"
+    hint = newline_hint(env)
+    return f"{base} · {hint}" if hint else base
 
 
 def enter_action(buffer: Buffer, data: Optional[str], commands: Optional[set] = None) -> None:
@@ -1963,6 +1971,8 @@ def _run_application(
                     and str(settings.get("ui.motion")) != "none"):
                 motion_state["task"] = asyncio.ensure_future(_motion_tick())
 
+        idle_hint_text = idle_editor_hint()
+
         def editor_hint() -> FormattedText:
             if is_done() or controller is None or controller.phase == "stopping" or controller.compacting:
                 return FormattedText([])
@@ -1973,7 +1983,7 @@ def _run_application(
             elif controller.busy:
                 text = "Enter 插话 · Alt+Enter 排队 · Esc 打断" if session.default_buffer.text.strip() else "Esc 打断"
             else:
-                text = "输入 / 查看常用操作"
+                text = idle_hint_text
             return FormattedText([("class:status.hint", " " + text)])
 
         def invalidate() -> None:
