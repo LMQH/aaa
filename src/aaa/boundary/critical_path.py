@@ -91,7 +91,7 @@ def shell_target(node, paths: Paths, recursive: bool) -> Optional[Hit]:
                 return paths.cwd
             if raw in ("$TMPDIR", "${TMPDIR}") and paths.temp:
                 return paths.temp[0]
-            if re.fullmatch(r"\$(?:\w+|\{\w+(?::[-+=]?)?\})", raw):
+            if re.fullmatch(r"\$(?:\w+|\{\w+(?::?[-+=]?)?\})", raw):
                 empty = True
                 return ""
             return raw

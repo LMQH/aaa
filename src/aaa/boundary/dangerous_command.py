@@ -92,17 +92,145 @@ def _delete_hit(args, paths, *, native=False):
     return None
 
 
-def _after_env_prefix(command: Sequence[str]) -> List[str]:
+_SUDO_OPTIONS_WITH_VALUE = frozenset({
+    "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "-R", "-a", "-c",
+    "--user", "--group", "--close-from", "--chdir", "--host", "--prompt",
+    "--role", "--type", "--other-user", "--command-timeout", "--chroot",
+    "--auth-type", "--login-class",
+})
+_SUDO_SHORT_VALUE_CHARS = frozenset("ugCDhprtUTRca")
+_ENV_FLAGS_NO_VALUE = frozenset({"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"})
+_ENV_OPTIONS_WITH_VALUE = frozenset({"-u", "--unset", "-C", "--chdir"})
+_ENV_SPLIT_OPTIONS = frozenset({"-S", "--split-string"})
+
+
+def _after_sudo_prefix(command: Sequence[str]) -> List[str]:
     index = 1
     while index < len(command):
         argument = command[index]
         if argument == "--":
             index += 1
             break
-        name, sep, _ = argument.partition("=")
-        if argument in ("-i", "--ignore-environment") or (sep and name and not name.startswith("-")):
+        if argument in _SUDO_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if argument.startswith("--"):
             index += 1
             continue
+        if argument.startswith("-") and len(argument) > 1:
+            consumes_next = False
+            for pos, ch in enumerate(argument[1:]):
+                if ch in _SUDO_SHORT_VALUE_CHARS:
+                    if pos == len(argument) - 2:
+                        consumes_next = True
+                    break
+            index += 2 if consumes_next else 1
+            continue
+        name, sep, _ = argument.partition("=")
+        if sep and name and not name.startswith("-"):
+            index += 1
+            continue
+        break
+    return list(command[index:])
+
+
+def _after_env_prefix(command: Sequence[str]) -> List[str]:
+    pending = list(command[1:])
+    index = 0
+    split_count = 0
+    while index < len(pending):
+        argument = pending[index]
+        if argument == "--":
+            index += 1
+            break
+        if argument in _ENV_FLAGS_NO_VALUE:
+            index += 1
+            continue
+        if argument in _ENV_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if argument.startswith(("--unset=", "--chdir=")):
+            index += 1
+            continue
+        if argument.startswith(("-u", "-C")) and len(argument) > 2:
+            index += 1
+            continue
+        split_arg: Optional[str] = None
+        consume = 1
+        if argument in _ENV_SPLIT_OPTIONS:
+            if index + 1 >= len(pending):
+                return []
+            split_arg = pending[index + 1]
+            consume = 2
+        elif argument.startswith("--split-string="):
+            split_arg = argument.split("=", 1)[1]
+        elif argument.startswith("-S") and len(argument) > 2:
+            split_arg = argument[2:]
+        if split_arg is not None:
+            split_count += 1
+            if split_count > MAX_WRAPPER_DEPTH:
+                return []
+            try:
+                parts = shlex.split(split_arg)
+            except ValueError:
+                return []
+            pending = parts + pending[index + consume:]
+            index = 0
+            continue
+        if argument.startswith("-") and not argument.startswith("--") and len(argument) > 1:
+            if set(argument[1:]) <= {"i", "0", "v"}:
+                index += 1
+                continue
+        if argument.startswith("--") and "=" in argument:
+            index += 1
+            continue
+        name, sep, _ = argument.partition("=")
+        if sep and name and not name.startswith("-"):
+            index += 1
+            continue
+        break
+    return pending[index:]
+
+
+def _after_exec_prefix(command: Sequence[str]) -> List[str]:
+    index = 1
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            index += 1
+            break
+        if argument == "-a":
+            index += 2
+            continue
+        if argument.startswith("-") and not argument.startswith("--") and len(argument) > 1:
+            flags = set(argument[1:])
+            if argument.endswith("a") and flags <= {"a", "c", "l"}:
+                index += 2
+                continue
+            if flags <= {"c", "l"}:
+                index += 1
+                continue
+            if argument[1] == "a":
+                index += 1
+                continue
+        break
+    return list(command[index:])
+
+
+def _after_command_prefix(command: Sequence[str]) -> List[str]:
+    index = 1
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            index += 1
+            break
+        if argument.startswith("-") and not argument.startswith("--") and len(argument) > 1:
+            flags = set(argument[1:])
+            if flags & {"v", "V"}:
+                return []
+            if flags <= {"p"}:
+                index += 1
+                continue
         break
     return list(command[index:])
 
@@ -117,9 +245,13 @@ def _match(command: Sequence[str], depth: int, paths: Paths):
     if name in ("rm", "rmdir") or (paths.windows and name in _DELETE_CMDLETS):
         return _delete_hit(command[1:], paths, native=paths.windows)
     if name == "sudo":
-        return _match(command[1:], depth + 1, paths)
+        return _match(_after_sudo_prefix(command), depth + 1, paths)
     if name == "env":
         return _match(_after_env_prefix(command), depth + 1, paths)
+    if name == "exec":
+        return _match(_after_exec_prefix(command), depth + 1, paths)
+    if name == "command":
+        return _match(_after_command_prefix(command), depth + 1, paths)
     if name == "trap":
         action_index = 2 if len(command) > 1 and command[1] == "--" else 1
         action = command[action_index] if action_index < len(command) else None
@@ -181,9 +313,13 @@ def _match_git_init(command: Sequence[str], depth: int, windows: bool) -> bool:
     if name == "git":
         return _is_git_init_invocation(command[1:])
     if name == "sudo":
-        return _match_git_init(command[1:], depth + 1, windows)
+        return _match_git_init(_after_sudo_prefix(command), depth + 1, windows)
     if name == "env":
         return _match_git_init(_after_env_prefix(command), depth + 1, windows)
+    if name == "exec":
+        return _match_git_init(_after_exec_prefix(command), depth + 1, windows)
+    if name == "command":
+        return _match_git_init(_after_command_prefix(command), depth + 1, windows)
     if name == "trap":
         action_index = 2 if len(command) > 1 and command[1] == "--" else 1
         action = command[action_index] if action_index < len(command) else None
@@ -199,37 +335,14 @@ def _match_git_init(command: Sequence[str], depth: int, windows: bool) -> bool:
             if script:
                 return git_init_powershell_script(script)
         if name == "cmd":
-            rest = list(command[1:])
-            while rest:
-                lower = rest[0].lower()
-                if lower in ("/c", "/r", "-c"):
-                    rest = rest[1:]
-                    break
-                if lower.startswith("/"):
-                    rest = rest[1:]
-                    continue
+            segments = _cmd_segments(command)
+            if not segments:
                 return False
-            if not rest:
-                return False
-            if len(rest) == 1:
-                try:
-                    cmd_tokens = shlex.split(rest[0], posix=False) or list(rest)
-                except ValueError:
-                    return False
-            else:
-                cmd_tokens = rest
-            tokens: List[str] = []
-            for token in cmd_tokens:
-                tokens.extend(_split_embedded_cmd_operators(token))
-            segment: List[str] = []
-            for token in tokens:
-                if token in ("&", "&&", "|", "||"):
-                    if segment and _match_git_init(segment, depth + 1, True):
-                        return True
-                    segment = []
-                else:
-                    segment.append(token)
-            return bool(segment and _match_git_init(segment, depth + 1, True))
+            for segment in segments:
+                normalized = _normalize_cmd_segment(segment)
+                if normalized and _match_git_init(normalized, depth + 1, True):
+                    return True
+            return False
     return False
 
 
@@ -472,11 +585,71 @@ def _split_embedded_cmd_operators(token: str) -> List[str]:
     return [part for part in parts if part.strip()]
 
 
-def _dangerous_cmd(command: Sequence[str], paths: Paths):
+def _strip_matching_wrap(text: str) -> str:
+    s = text.strip()
+    while len(s) >= 2:
+        if (s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'"):
+            s = s[1:-1].strip()
+        elif s[0] == "(" and s[-1] == ")":
+            depth = 0
+            matched = True
+            for i, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                if depth == 0 and i < len(s) - 1:
+                    matched = False
+                    break
+            if matched and depth == 0:
+                s = s[1:-1].strip()
+            else:
+                break
+        else:
+            break
+    return s
+
+
+def _unwrap_cmd_token(token: str) -> str:
+    s = token.strip()
+    while len(s) >= 2 and (
+        (s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")
+    ):
+        s = s[1:-1]
+    return s
+
+
+def _normalize_cmd_segment(segment: Sequence[str]) -> List[str]:
+    parts = list(segment)
+    for _ in range(MAX_WRAPPER_DEPTH):
+        if len(parts) != 1:
+            break
+        unwrapped = _strip_matching_wrap(parts[0])
+        if unwrapped == parts[0].strip():
+            break
+        try:
+            resplit = shlex.split(unwrapped, posix=False)
+        except ValueError:
+            break
+        if not resplit or resplit == parts:
+            break
+        parts = resplit
+    if parts:
+        first = parts[0].lstrip("(")
+        last = (parts[-1] if len(parts) > 1 else first).rstrip(")")
+        if len(parts) == 1:
+            parts[0] = last
+        else:
+            parts[0] = first
+            parts[-1] = last
+    return [_unwrap_cmd_token(token) for token in parts if _unwrap_cmd_token(token)]
+
+
+def _cmd_segments(command: Sequence[str]) -> Optional[List[List[str]]]:
     rest = list(command[1:])
     while rest:
         lower = rest[0].lower()
-        if lower in ("/c", "/r", "-c"):
+        if lower in ("/c", "/k", "/r", "-c"):
             rest = rest[1:]
             break
         if lower.startswith("/"):
@@ -486,14 +659,26 @@ def _dangerous_cmd(command: Sequence[str], paths: Paths):
     if not rest:
         return None
 
-    cmd_tokens: List[str]
-    if len(rest) == 1:
+    cmd_tokens: List[str] = list(rest)
+    if len(cmd_tokens) == 1:
+        candidate = _strip_matching_wrap(cmd_tokens[0])
         try:
-            cmd_tokens = shlex.split(rest[0], posix=False) or list(rest)
+            cmd_tokens = shlex.split(candidate, posix=False) or [candidate]
         except ValueError:
             return None
-    else:
-        cmd_tokens = rest
+        for _ in range(MAX_WRAPPER_DEPTH):
+            if len(cmd_tokens) != 1:
+                break
+            unwrapped = _strip_matching_wrap(cmd_tokens[0])
+            if unwrapped == cmd_tokens[0].strip():
+                break
+            try:
+                resplit = shlex.split(unwrapped, posix=False)
+            except ValueError:
+                break
+            if not resplit or resplit == cmd_tokens:
+                break
+            cmd_tokens = resplit
     tokens: List[str] = []
     for token in cmd_tokens:
         tokens.extend(_split_embedded_cmd_operators(token))
@@ -506,14 +691,22 @@ def _dangerous_cmd(command: Sequence[str], paths: Paths):
             segments.append(segment)
         else:
             segment.append(token)
+    return [piece for piece in segments if piece]
+
+
+def _dangerous_cmd(command: Sequence[str], paths: Paths):
+    segments = _cmd_segments(command)
+    if not segments:
+        return None
     for piece in segments:
-        if not piece:
+        normalized = _normalize_cmd_segment(piece)
+        if not normalized:
             continue
-        head = piece[0].lower()
-        if head == "start" and _args_have_url(piece):
+        head = normalized[0].lower()
+        if head == "start" and _args_have_url(normalized):
             return WINDOWS_DANGEROUS
         if head in _DELETE_CMDLETS:
-            hit = _delete_hit(piece[1:], paths, native=True)
+            hit = _delete_hit(normalized[1:], paths, native=True)
             if hit:
                 return hit
     return None

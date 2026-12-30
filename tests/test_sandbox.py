@@ -413,20 +413,56 @@ class GitInitConsistencyTest(unittest.TestCase):
             ["git", "-C", "sub", "init"],
             ["git", "-c", "init.defaultBranch=main", "init"],
             ["sudo", "env", "A=1", "git", "init"],
+            ["sudo", "-u", "root", "git", "init"],
+            ["sudo", "--", "git", "init"],
+            ["env", "-u", "FOO", "git", "init"],
+            ["env", "-S", "git init"],
+            ["env", "-C", "/tmp", "git", "init"],
+            ["sh", "-c", "exec git init"],
+            ["sh", "-c", "command git init"],
+            ["sh", "-c", "command -p git init"],
             ["/bin/sh", "-c", "mkdir sub && git -C sub init"],
         ):
             self.assertTrue(git_init_command(cmd, windows=False), cmd)
-        self.assertTrue(git_init_command(["cmd", "/c", "git init"], windows=True))
+        for win_cmd in (
+            ["cmd", "/c", "git init"],
+            ["cmd", "/c", '"git" init'],
+            ["cmd", "/c", '"git init"'],
+            ["cmd", "/c", "(git init)"],
+            ["cmd", "/k", "git init"],
+            ["cmd", "/c", "echo ok && (git init)"],
+        ):
+            self.assertTrue(git_init_command(win_cmd, windows=True), win_cmd)
         self.assertTrue(git_init_powershell_script("git init", parse=lambda _: [["git", "init"]]))
         for safe_cmd in (
             ["git", "status"],
             ["git", "commit", "-m", "init"],
             ["git", "-c", "init.defaultBranch=main", "status"],
+            ["sudo", "-u", "root", "git", "status"],
+            ["env", "-u", "FOO", "git", "status"],
+            ["command", "-v", "git", "init"],
+            ["sh", "-c", "command -v git"],
         ):
             self.assertFalse(git_init_command(safe_cmd, windows=False), safe_cmd)
+        for safe_win in (
+            ["cmd", "/c", 'echo "git init"'],
+            ["cmd", "/c", 'git commit -m "(init)"'],
+        ):
+            self.assertFalse(git_init_command(safe_win, windows=True), safe_win)
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve()
+            self.assertEqual(
+                judge(
+                    "run_shell_command",
+                    {"args": ["env", "-u", "FOO", "git", "init"]},
+                    ws,
+                    MODE_WRITE,
+                    approval=APPROVAL_ON_REQUEST,
+                    sandbox_available=True,
+                ),
+                (JUDGE_DENY, GIT_INIT_DENY_REASON),
+            )
             for mode in (MODE_READ, MODE_WRITE):
                 for approval in APPROVAL_POLICIES:
                     for extra in ({}, {"escalate": True, "justification": "init repo"}):

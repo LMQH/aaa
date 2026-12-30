@@ -71,3 +71,48 @@ class CriticalPathTest(unittest.TestCase):
         call.assert_not_called()
         guard(call, {"args": ["rm", "-rf", "build"]})
         call.assert_called_once()
+
+    def test_wrapper_options_and_colonless_posix_expansions(self):
+        for cmd in (
+            ["sudo", "-u", "root", "rm", "-rf", "/"],
+            ["sudo", "--", "rm", "-rf", "/"],
+            ["sudo", "-g", "wheel", "-C", "3", "-D", "/tmp", "-h", "localhost",
+             "-p", "pw:", "-r", "role", "-t", "type", "-U", "other", "rm", "-rf", "/"],
+            ["sudo", "-uroot", "rm", "-rf", "/"],
+            ["sudo", "-Hu", "root", "rm", "-rf", "/"],
+            ["env", "-u", "FOO", "rm", "-rf", "/"],
+            ["env", "--unset=FOO", "--chdir=/tmp", "-0", "-v", "rm", "-rf", "/"],
+            ["env", "-S", "rm -rf /"],
+            ["env", "--split-string=-u FOO rm -rf /"],
+            ["command", "rm", "-rf", "/"],
+            ["command", "-p", "--", "rm", "-rf", "/"],
+            ["exec", "rm", "-rf", "/"],
+            ["exec", "-a", "fake", "--", "rm", "-rf", "/"],
+            ["sh", "-c", 'rm -rf "${DIR-}"/*'],
+            ["sh", "-c", 'rm -rf "${DIR=}"/*'],
+            ["sh", "-c", 'rm -rf "${DIR-}/"*'],
+        ):
+            self.assertIsNotNone(dangerous_command(cmd, **self.posix), cmd)
+
+        self.assertIsNotNone(dangerous_command(["cmd", "/k", "rd /s /q C:\\"], **self.windows))
+
+        for safe_cmd in (
+            ["sh", "-c", 'rm -rf "${DIR:?}"/*'],
+            ["sh", "-c", 'rm -rf "${DIR?}"/*'],
+            ["sh", "-c", 'rm -rf "${HOME:-/tmp}"'],
+            ["command", "-v", "rm"],
+            ["sh", "-c", "command -v rm"],
+        ):
+            self.assertIsNone(dangerous_command(safe_cmd, **self.posix), safe_cmd)
+
+        ws = Path("/work/team/project")
+        verdict, reason = judge(
+            "run_shell_command",
+            {"args": ["sudo", "-u", "root", "rm", "-rf", "/"]},
+            ws,
+            "read-only",
+            approval="on-request",
+            sandbox_available=False,
+        )
+        self.assertEqual(verdict, "confirm")
+        self.assertIn("关键路径", reason)

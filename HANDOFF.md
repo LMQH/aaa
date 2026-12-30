@@ -44,6 +44,17 @@
 
 ## 当前验证证据
 
+### 安全门禁 BLOCK 缺陷修复与回归复验（2026-12-30）
+
+- 日期与环境：2026-12-30，北京时间，macOS arm64，独立 worktree `/Users/lmqhx/orca/workspaces/aaa/terminal-surface-impl`（分支 `LMQH/terminal-surface-impl`，基线 `faca398`），`.venv`（Python 3.13），隔离临时 `AAA_BASE_HOME`、`AGNO_TELEMETRY=false`、`UV_OFFLINE=1`。
+- 命令或人工步骤：
+  1. 只读 Python 逐条复验全部 P0 攻击向量（`sudo`/`env` 选项穿透、`env -S`、无冒号 `${DIR-}`/`${DIR=}`、`command`/`exec`、`cmd /k` 与引号/括号变体）及 P1 脱敏/bidi/fail-closed 断言。
+  2. `uvx --offline ruff==0.17.6 check && TMP_HOME="$(mktemp -d)" && trap 'rm -rf "$TMP_HOME"' EXIT && AAA_BASE_HOME="$TMP_HOME" AGNO_TELEMETRY=false UV_OFFLINE=1 ./tests/run.sh`。
+- 预期依据：独立安全盲审报告 `BLOCK` 清单（2 项 P0 绕过 + 4 项 P1 加固）：P0-1 新增 `_after_sudo_prefix`、扩展 `_after_env_prefix`（含 `-u`/`--unset`/`-C`/`--chdir`/`-0`/`--null`/`-v`/`--debug`/`-S`/`--split-string`）并在 `_match` 与 `_match_git_init` 复用；P0-2 `critical_path.py` 覆盖无冒号 `${DIR-}`/`${DIR=}`、`_match` 与 `_match_git_init` 穿透 `exec`/`command`（跳过 `-p`/`-a` 等且排除 `command -v`/`-V`）、Windows `cmd` 兼容 `/k` 并抽离 `_cmd_segments`/`_normalize_cmd_segment` 去除外层成对引号/括号与重拆单一加引号串；P1-1 `service_client.py:_sanitize_reason` 与 `miniviking/llm.py:_clean_reason` 补齐 `AIza...`/`ghp_...`/`api_key=...`/`?key=...`/`xoxb-...`/`https://user:pass@...`/ANSI/OSC/bidi 脱敏；P1-2 `cli/run.py` 审批卡片改用 `safe_text`；P1-3 `cli/errors.py:safe_text` 补齐 `?key=...`/`&key=...`/`xox[baprs]-...`；P1-4 `_sandbox_exec.py` 在 `policy.mode != MODE_FULL` 且 `sandbox is None` 时 fail-closed 拒绝执行。
+- 结果：全部 P0/P1 复现向量与负向检查通过；`uvx --offline ruff==0.17.6 check` 为 `All checks passed!`；全量 `./tests/run.sh` 为 **Ran 1363 tests in 65.560s — OK (skipped=2)**（0 失败，退出码 0）。
+- 证据位置：`src/aaa/boundary/{dangerous_command,critical_path}.py`、`src/aaa/memory/service_client.py`、`src/miniviking/llm.py`、`src/aaa/cli/{errors,run}.py`、`src/aaa/tools/builtin/_sandbox_exec.py`、`tests/test_{critical_path,sandbox,memory_service,miniviking,cli_errors,approval_unsandboxed}.py`。
+- 未覆盖风险：本机仅在 macOS arm64 离线环境下实测，未在 Windows 实机复跑 `cmd.exe` 解析与 `bwrap` 写隔离；全量日志仍含既有 SQLite/锁文件 `ResourceWarning`（退出码为 0）；审查报告中未列入本轮的 `override_key` 绑定 `background`/`escalate` 与 `plan_ui.sync` `on_ready` 保持原状。
+
 ### 终端默认面收口（P0 全 16 项 + P1 全 4 项，2026-12-30）
 
 - 日期与环境：2026-12-30，北京时间，macOS arm64，独立 worktree `/Users/lmqhx/orca/workspaces/aaa/terminal-surface-impl`（分支 `LMQH/terminal-surface-impl`，基线 `42f5cba`），`.venv`（Python 3.13），隔离临时 `AAA_BASE_HOME`、`AGNO_TELEMETRY=false`、`UV_OFFLINE=1`。

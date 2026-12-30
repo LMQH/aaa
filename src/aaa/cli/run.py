@@ -124,7 +124,7 @@ def approval_target(name: str, args) -> str:
 
 
 def _plain_approval_reason(name: str, description: str) -> str:
-    text = sanitize(description).strip()
+    text = safe_text(description).strip()
     prefixes = (f"{name}（提权 · 本次将在沙箱外执行）：", f"{name}（无沙箱降级 · 本次将直接运行）：", f"{name}：")
     for prefix in prefixes:
         if text.startswith(prefix):
@@ -161,7 +161,7 @@ def format_approval_card(
     title = tool_action(name)
     if title == name and name.startswith("mcp_"):
         title = "调用外部工具"
-    target = sanitize(approval_target(name, args))
+    target = safe_text(approval_target(name, args))
     risk_lines: List[str] = []
     if description:
         plain = _plain_approval_reason(name, str(description))

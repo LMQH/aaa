@@ -56,7 +56,7 @@ def resolve_command_execution(
             return True, None
         return False, "Error: 提权执行未经批准（当前模式下禁止绕过沙箱）"
     if sandbox is None:
-        return True, None
+        return False, "Error: 未装配 OS 沙箱，受限模式下拒绝执行命令"
     probe = sandbox.probe()
     if not probe.available:
         degraded_ok = consume_degraded_override(

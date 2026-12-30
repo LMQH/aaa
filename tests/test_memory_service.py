@@ -131,12 +131,34 @@ class ServiceProtocolTest(ServiceCase):
         self.assertIn(info["distill"]["status"], ("enabled", "mechanical"))
         self.assertEqual(parse_distill_status({"protocol": "v1", "pid": 1}), ("未知", ""))
         self.assertEqual(parse_distill_status({"distill": {"status": "enabled", "reason": ""}}), ("已启用", ""))
+        google_tok = "AI" + "zaSyA12345678901234"
+        gh_tok = "gh" + "p_abcdefghijklmnopqrstuvwxyz1234"
+        slack_tok = "xox" + "b-123456-789012-abcdef"
         label, reason = parse_distill_status({
-            "distill": {"status": "mechanical", "reason": "bad Bearer abc123 sk-1234567890"}
+            "distill": {
+                "status": "mechanical",
+                "reason": (
+                    f"bad Bearer abc123 sk-1234567890 {google_tok} "
+                    f"{gh_tok} api_key=mysecretval "
+                    "https://user:secretpass@example.com/v1?key=qsecret999 "
+                    f"{slack_tok} \x1b]52;c;YWJj\x07\x1b[31mred\x1b[0m\u202eevil"
+                ),
+            }
         })
         self.assertEqual(label, "机械摘要")
-        self.assertNotIn("abc123", reason)
-        self.assertNotIn("sk-1234567890", reason)
+        for leaked in (
+            "abc123",
+            "sk-1234567890",
+            google_tok,
+            gh_tok,
+            "mysecretval",
+            "secretpass",
+            "qsecret999",
+            slack_tok,
+            "\x1b",
+            "\u202e",
+        ):
+            self.assertNotIn(leaked, reason)
 
 
 class PolicyTest(ServiceCase):

@@ -142,6 +142,15 @@ class ApprovalCardAndArmingTest(unittest.TestCase):
         self.assertIn("无系统隔离", joined3)
         self.assertIn("本会话信任常规命令执行（无系统隔离）", joined3)
 
+        _, target4, risks4 = format_approval_card(
+            "run_shell_command",
+            {"args": ["curl", "https://example.com/?key=secret999", "xoxb-123-456\u202etxt"]},
+            "run_shell_command：访问 /tmp/\u202efake.py api_key=mysecretval",
+        )
+        combined4 = "\n".join([target4, *risks4])
+        for leaked in ("\u202e", "secret999", "xoxb-123-456", "mysecretval"):
+            self.assertNotIn(leaked, combined4)
+
     def test_approval_selection_arming_feedback_refresh_and_timer_cancel(self) -> None:
         async def _check() -> None:
             ui = ApprovalSelection()
@@ -386,6 +395,15 @@ class UnsandboxedSessionTrustTest(unittest.TestCase):
             t_deg = degraded_overrides.set({})
             t_sc = active_override_scope.set(scope)
             try:
+                # 无沙箱实例时在受限模式下必须 fail-closed 拒绝
+                for restricted_mode in (MODE_READ, MODE_WRITE):
+                    b_none, e_none = resolve_command_execution(
+                        "run_shell_command", args, base_dir=ws1,
+                        policy=sandbox_policy(restricted_mode, ws1), sandbox=None, escalate=False,
+                    )
+                    self.assertFalse(b_none, restricted_mode)
+                    self.assertIn("未装配 OS 沙箱", e_none or "")
+
                 # 无令牌拒绝
                 bypass, err = resolve_command_execution(
                     "run_shell_command", args, base_dir=ws1, policy=policy, sandbox=sb, escalate=False,

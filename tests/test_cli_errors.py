@@ -177,12 +177,23 @@ class CliErrorsTests(unittest.TestCase):
         self.assertEqual(display_message("boom", None, fallback="启动失败"), "启动失败：boom")
 
     def test_high_frequency_and_secret_redaction(self):
+        from aaa.cli.errors import safe_text
+
         for reason, action in (("401", "/provide"), ("429 insufficient_quota", "额度"),
                                ("Connection refused", "检查网络"), ("429", "稍后重试")):
             self.assertIn(action, display_message(reason, "model_provider_error"))
         text = display_message("API_KEY=fixture Authorization: Bearer hidden\x1b[2J", None)
         for value in ("fixture", "hidden", "\x1b"):
             self.assertNotIn(value, text)
+
+        slack_tok = "xox" + "b-123456-789012-abcdef"
+        redacted = safe_text(
+            "https://generativelanguage.googleapis.com/v1/models?key=geminisecret123&alt=json "
+            f"https://host.example/x?a=1&key=qsecret456 {slack_tok}"
+        )
+        for value in ("geminisecret123", "qsecret456", slack_tok):
+            self.assertNotIn(value, redacted)
+        self.assertIn("&alt=json", redacted)
 
     def test_identify_helpers_preserve_semantics(self) -> None:
         event = SimpleNamespace(error_type="model_provider_error", error_id="rate_limit")

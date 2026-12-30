@@ -16,7 +16,8 @@ def safe_text(text: str) -> str:
     """展示前移除终端指令与常见凭据，保留多行结构。"""
     text = re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", sanitize(text))
     text = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1***@", text)
-    text = re.sub(r"(?i)\b(?:sk-[\w-]{6,}|AIza[\w-]{12,}|gh[pousr]_[\w-]+)", "***", text)
+    text = re.sub(r"(?i)([?&](?:api[_-]?)?key=)[^&\s\"'#;]+", r"\1***", text)
+    text = re.sub(r"(?i)\b(?:sk-[\w-]{6,}|AIza[\w-]{12,}|gh[pousr]_[\w-]+|xox[baprs]-[\w-]+)", "***", text)
     return re.sub(
         r"""(?ix)((?:bearer|basic)\s+|(?:[\w-]*(?:api[_-]?key|password|token|secret)|authorization)["']?\s*
             (?:[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?["']?)[^\s"',;&}]+""", r"\1***", text,

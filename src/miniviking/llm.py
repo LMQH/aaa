@@ -99,11 +99,29 @@ OPENAI_COMPAT_APIS = frozenset({
 })
 
 
+_CONTROL_RE = re.compile(
+    r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
+)
+_BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+
+
 def _clean_reason(text: str) -> str:
     """清理控制字符与常见凭据形态，确保原因可安全展示。"""
-    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or "")).strip()
-    cleaned = re.sub(r"(?i)bearer\s+[A-Za-z0-9._\-]+", "Bearer [REDACTED]", cleaned)
-    cleaned = re.sub(r"\bsk-[A-Za-z0-9_\-]{8,}\b", "[REDACTED]", cleaned)
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or ""))
+    cleaned = _BIDI_RE.sub("", _CONTROL_RE.sub("", cleaned)).strip()
+    cleaned = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1[REDACTED]@", cleaned)
+    cleaned = re.sub(r"(?i)([?&](?:api[_-]?)?key=)[^&\s\"'#;]+", r"\1[REDACTED]", cleaned)
+    cleaned = re.sub(
+        r"(?i)\b(?:sk-[\w-]{6,}|AIza[\w-]{12,}|gh[pousr]_[\w-]+|xox[baprs]-[\w-]+)",
+        "[REDACTED]",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"""(?ix)((?:bearer|basic)\s+|(?:[\w-]*(?:api[_-]?key|password|token|secret)|authorization)["']?\s*
+            (?:[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?["']?)[^\s"',;&}]+""",
+        r"\1[REDACTED]",
+        cleaned,
+    )
     return cleaned
 
 

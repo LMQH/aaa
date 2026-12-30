@@ -654,6 +654,32 @@ class DistillStatusTest(unittest.TestCase):
         self.assertEqual(status["distill_status"], "mechanical")
         self.assertIn("embedding", status)
 
+    def test_clean_reason_redacts_secrets_and_control_sequences(self) -> None:
+        from miniviking.llm import _clean_reason
+
+        google_tok = "AI" + "zaSyA12345678901234"
+        gh_tok = "gh" + "p_abcdefghijklmnopqrstuvwxyz1234"
+        slack_tok = "xox" + "b-123456-789012-abcdef"
+        cleaned = _clean_reason(
+            f"fail Bearer abc123 sk-1234567890 {google_tok} "
+            f"{gh_tok} api_key=mysecretval "
+            "https://user:secretpass@example.com/v1?key=qsecret999 "
+            f"{slack_tok} \x1b]52;c;YWJj\x07\x1b[31mred\x1b[0m\u202eevil"
+        )
+        for leaked in (
+            "abc123",
+            "sk-1234567890",
+            google_tok,
+            gh_tok,
+            "mysecretval",
+            "secretpass",
+            "qsecret999",
+            slack_tok,
+            "\x1b",
+            "\u202e",
+        ):
+            self.assertNotIn(leaked, cleaned)
+
 
 class CloseTest(unittest.TestCase):
     def test_close_stops_worker(self) -> None:
