@@ -16,7 +16,12 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 from weakref import finalize
 
 from .critical_path import Paths
-from .dangerous_command import dangerous_command, dangerous_powershell_script
+from .dangerous_command import (
+    dangerous_command,
+    dangerous_powershell_script,
+    git_init_command,
+    git_init_powershell_script,
+)
 
 # ── 权限约束轴（沙箱边界）────────────────────────────────────────────────────
 MODE_READ = "read-only"
@@ -66,6 +71,12 @@ ALWAYS_ASK_TOOLS = frozenset({"create_plugin", "create_skill"})
 
 # 工作区内默认只读的顶层子目录：可读，写入需要审批或显式提权。
 READONLY_SUBDIRS = (".git", ".agents", ".aws", ".aaa")
+
+GIT_INIT_DENY_REASON = (
+    "当前受限模式下暂不支持自动执行 git init（macOS/Linux 暂无法仅放行新建 .git "
+    "而保持其余目录隔离，不会为此整次解除隔离）；请在终端手动运行 git init，"
+    "或显式切换为完全开放模式。"
+)
 
 # ── 单次审批覆盖令牌（仅由外层 HITL 决议在用户批准后写入，工具消费一次即销毁）──
 approved_overrides: ContextVar[Optional[Dict[str, int]]] = ContextVar(
@@ -289,6 +300,17 @@ def judge(
             if values.get("background"):
                 return JUDGE_DENY, str(danger)
             return ask_or_deny(str(danger))
+
+        if effective.mode != MODE_FULL:
+            is_win = os.name == "nt"
+            if name == "run_shell_command":
+                argv = values.get("args")
+                is_git_init = isinstance(argv, (list, tuple)) and git_init_command(argv, windows=is_win)
+            else:
+                command = values.get("command")
+                is_git_init = isinstance(command, str) and bool(command) and git_init_powershell_script(command)
+            if is_git_init:
+                return JUDGE_DENY, GIT_INIT_DENY_REASON
 
         if bool(values.get("escalate")):
             justification = str(values.get("justification") or "").strip()

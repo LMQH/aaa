@@ -19,6 +19,7 @@ from ...boundary.policy import (
     MODES,
     READONLY_SUBDIRS,
 )
+from ...plugins import git_project_root
 from .. import picker
 from ..state import AppState
 from ..ui import GLYPH, SANDBOX_DEGRADED_GLYPH, SANDBOX_MODE_GLYPHS
@@ -61,7 +62,13 @@ def sandbox_status_line(state: AppState) -> str:
         return current
     if probe.available:
         backend = _BACKEND_LABELS.get(str(probe.backend or ""), str(probe.backend or "OS 沙箱"))
-        protected = " ".join(READONLY_SUBDIRS)
+        cwd = getattr(state, "cwd", None)
+        protected_dirs = (
+            READONLY_SUBDIRS
+            if git_project_root(cwd) is not None
+            else tuple(name for name in READONLY_SUBDIRS if name != ".git")
+        )
+        protected = " ".join(protected_dirs)
         return f"只读保护 {protected} · {current} · {backend} 可用"
     detail = probe.reason or "平台不支持"
     hint = f"（{probe.hint}）" if probe.hint else ""

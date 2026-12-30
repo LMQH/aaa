@@ -394,5 +394,82 @@ class BwrapSandboxTest(unittest.TestCase):
             self.assertEqual(res_nonzero.exit_code, 3)
 
 
+class GitInitConsistencyTest(unittest.TestCase):
+    def test_git_init_is_consistently_denied_without_full_bypass(self):
+        from aaa.boundary.dangerous_command import (
+            git_init_command,
+            git_init_powershell_script,
+        )
+        from aaa.boundary.policy import (
+            GIT_INIT_DENY_REASON,
+            JUDGE_ALLOW,
+            JUDGE_DENY,
+            judge,
+        )
+
+        for cmd in (
+            ["git", "init"],
+            ["/usr/bin/git", "init", "sub"],
+            ["git", "-C", "sub", "init"],
+            ["git", "-c", "init.defaultBranch=main", "init"],
+            ["sudo", "env", "A=1", "git", "init"],
+            ["/bin/sh", "-c", "mkdir sub && git -C sub init"],
+        ):
+            self.assertTrue(git_init_command(cmd, windows=False), cmd)
+        self.assertTrue(git_init_command(["cmd", "/c", "git init"], windows=True))
+        self.assertTrue(git_init_powershell_script("git init", parse=lambda _: [["git", "init"]]))
+        for safe_cmd in (
+            ["git", "status"],
+            ["git", "commit", "-m", "init"],
+            ["git", "-c", "init.defaultBranch=main", "status"],
+        ):
+            self.assertFalse(git_init_command(safe_cmd, windows=False), safe_cmd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            for mode in (MODE_READ, MODE_WRITE):
+                for approval in APPROVAL_POLICIES:
+                    for extra in ({}, {"escalate": True, "justification": "init repo"}):
+                        verdict, reason = judge(
+                            "run_shell_command",
+                            {"args": ["git", "init"], **extra},
+                            ws,
+                            mode,
+                            approval=approval,
+                            sandbox_available=True,
+                        )
+                        self.assertEqual(verdict, JUDGE_DENY, (mode, approval, extra))
+                        self.assertEqual(reason, GIT_INIT_DENY_REASON)
+            # 非 git init 的普通命令在 workspace-write + on-request 仍放行
+            self.assertEqual(
+                judge("run_shell_command", {"args": ["git", "status"]}, ws, MODE_WRITE, approval=APPROVAL_ON_REQUEST)[0],
+                JUDGE_ALLOW,
+            )
+            # 显式 danger-full-access 下不触发受限模式 git init 拒绝
+            self.assertEqual(
+                judge("run_shell_command", {"args": ["git", "init"]}, ws, MODE_FULL, approval=APPROVAL_ON_REQUEST)[0],
+                JUDGE_ALLOW,
+            )
+
+    def test_protected_subdirs_stay_enforced_in_non_git_dir(self):
+        from aaa.sandbox.macos import build_seatbelt_profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            # 非 Git 目录：不预先创建 .git / .agents / .aws / .aaa
+            policy = sandbox_policy(MODE_WRITE, ws)
+            for name in (".git", ".agents", ".aws", ".aaa"):
+                self.assertFalse(policy.can_write(ws / name), name)
+                self.assertFalse(policy.can_write(ws / name / "config"), name)
+            profile = build_seatbelt_profile(policy)
+            for name in (".git", ".agents", ".aws", ".aaa"):
+                self.assertIn(f'(deny file-write* (literal "{ws / name}")', profile)
+            # bwrap 仅对已存在目录挖只读洞，不在非 Git 工作区造占位目录
+            bwrap_argv = list(build_bwrap_argv(["/bin/echo", "hi"], cwd=ws, policy=policy, executable="/usr/bin/bwrap"))
+            self.assertNotIn("--ro-bind", [bwrap_argv[i] for i in range(len(bwrap_argv)) if bwrap_argv[i] == "--ro-bind" and i + 1 < len(bwrap_argv) and str(ws) in bwrap_argv[i + 1]])
+            for name in (".git", ".agents", ".aws", ".aaa"):
+                self.assertFalse((ws / name).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

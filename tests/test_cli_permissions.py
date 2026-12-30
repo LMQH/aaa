@@ -106,6 +106,27 @@ class PermissionsCommandTest(unittest.TestCase):
         self.assertIn("缺少 bwrap", line_bad)
         self.assertIn("安装 bubblewrap", line_bad)
 
+    def test_sandbox_status_line_hides_git_outside_repo_without_weakening_policy(self) -> None:
+        import tempfile
+
+        from aaa.boundary.policy import sandbox_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plain_dir = Path(tmp).resolve()
+            state = SimpleNamespace(
+                cwd=plain_dir,
+                mode=MODE_WRITE,
+                approval=APPROVAL_ON_REQUEST,
+                sandbox_probe=lambda: SandboxProbe(available=True, backend="seatbelt"),
+            )
+            line = perm_cmd.sandbox_status_line(state)
+            self.assertNotIn(".git", line)
+            for name in (".agents", ".aws", ".aaa"):
+                self.assertIn(name, line)
+            policy = sandbox_policy(MODE_WRITE, plain_dir)
+            for name in (".git", ".agents", ".aws", ".aaa"):
+                self.assertFalse(policy.can_write(plain_dir / name), f"{name} must stay protected")
+
     def test_permissions_persists_and_guards_danger_full_access(self) -> None:
         calls: list[tuple] = []
 

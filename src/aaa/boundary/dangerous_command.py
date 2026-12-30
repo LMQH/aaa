@@ -151,6 +151,116 @@ def dangerous_command(command: Sequence[str], *, cwd=None, home=None, workspace=
     return _match([str(part) for part in command], 0, Paths.current(cwd, home, workspace, windows))
 
 
+_GIT_OPTIONS_WITH_VALUE = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+})
+
+
+def _is_git_init_invocation(args: Sequence[str]) -> bool:
+    """判断 git 参数列是否调用 `init` 子命令（跳过常见全局选项）。"""
+    index = 0
+    while index < len(args):
+        arg = str(args[index])
+        if arg == "--":
+            index += 1
+            break
+        if arg in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        return arg.lower() == "init"
+    return index < len(args) and str(args[index]).lower() == "init"
+
+
+def _match_git_init(command: Sequence[str], depth: int, windows: bool) -> bool:
+    if depth > MAX_WRAPPER_DEPTH or not command:
+        return False
+    name = _executable_name(command[0], windows)
+    if name == "git":
+        return _is_git_init_invocation(command[1:])
+    if name == "sudo":
+        return _match_git_init(command[1:], depth + 1, windows)
+    if name == "env":
+        return _match_git_init(_after_env_prefix(command), depth + 1, windows)
+    if name == "trap":
+        action_index = 2 if len(command) > 1 and command[1] == "--" else 1
+        action = command[action_index] if action_index < len(command) else None
+        if action is not None and not action.startswith("-"):
+            return _match_git_init(["sh", "-c", action], depth + 1, windows)
+        return False
+    for literal in _shell_literal_commands(command) or ():
+        if _match_git_init([str(part) for part in literal], depth + 1, windows):
+            return True
+    if windows:
+        if name in _POWERSHELL_EXES:
+            script = _script_of_powershell_invocation(command[1:])
+            if script:
+                return git_init_powershell_script(script)
+        if name == "cmd":
+            rest = list(command[1:])
+            while rest:
+                lower = rest[0].lower()
+                if lower in ("/c", "/r", "-c"):
+                    rest = rest[1:]
+                    break
+                if lower.startswith("/"):
+                    rest = rest[1:]
+                    continue
+                return False
+            if not rest:
+                return False
+            if len(rest) == 1:
+                try:
+                    cmd_tokens = shlex.split(rest[0], posix=False) or list(rest)
+                except ValueError:
+                    return False
+            else:
+                cmd_tokens = rest
+            tokens: List[str] = []
+            for token in cmd_tokens:
+                tokens.extend(_split_embedded_cmd_operators(token))
+            segment: List[str] = []
+            for token in tokens:
+                if token in ("&", "&&", "|", "||"):
+                    if segment and _match_git_init(segment, depth + 1, True):
+                        return True
+                    segment = []
+                else:
+                    segment.append(token)
+            return bool(segment and _match_git_init(segment, depth + 1, True))
+    return False
+
+
+def git_init_command(command: Sequence[str], *, windows=None) -> bool:
+    """判断命令是否包含 `git init`（含包装层与 shell/cmd/PowerShell 穿透）。"""
+    is_win = os.name == "nt" if windows is None else bool(windows)
+    return _match_git_init([str(part) for part in command], 0, is_win)
+
+
+def git_init_powershell_script(
+    script: str,
+    *,
+    parse: Optional[Callable[[str], Optional[List[List[str]]]]] = None,
+    executable: Optional[str] = None,
+) -> bool:
+    """判断 PowerShell 脚本是否包含 `git init` 调用。"""
+    if parse is None:
+        if executable is None:
+            executable = _powershell
+        if executable is None:
+            return False
+        parse = lambda text: _powershell_script_commands(text, executable)  # noqa: E731
+    try:
+        commands = parse(script)
+    except Exception:
+        commands = None
+    if not commands:
+        return False
+    return any(words and (_executable_name(words[0], True) == "git") and _is_git_init_invocation(words[1:]) for words in commands)
+
+
 # ---------------------------------------------------------------------------
 # sh -c "..." 的字面命令提取（tree-sitter）
 # ---------------------------------------------------------------------------

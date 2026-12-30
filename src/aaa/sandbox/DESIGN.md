@@ -108,6 +108,7 @@ class Sandbox(Protocol):
 - 平台能力差异如实说明：
   - macOS Seatbelt 通过 SBPL `(deny file-write* (literal …) (subpath …))` 同时阻断修改已有受保护目录以及新建尚不存在的顶层 `.git`/`.agents`/`.aws`/`.aaa`。
   - Linux `bwrap` 对工作区内已存在的受保护顶层子目录执行 `--ro-bind` 挖只读洞；Linux 挂载点必须以宿主机 inode 存在，在可写 `--bind` 工作区内挂载不存在路径会污染宿主机工作区，故 `bwrap` 不为不存在的受保护子目录创建占位文件（内置文件工具在全平台仍通过进程内 `SandboxPolicy.can_write` 阻断写入或新建这些路径）。
+  - 跨平台一致保护：在两平台均能仅放行新建 `.git` 而保持其余隔离之前，`judge` 在受限模式下（含 `escalate=True`）统一拒绝 `git init` 并提示用户手动初始化或切换完全开放模式，绝不为此整次解除隔离。
 - 写拒绝归类只匹配内核写隔离错误信号（Seatbelt 的 `EPERM` / `"operation not permitted"` 与 `bwrap` 的 `EROFS` / `"read-only file system"`），不匹配通用 `EACCES`（`"permission denied"`），避免将普通非可执行文件或 SSH 认证失败误报为沙箱拦截。
 
 ## 六、测试方向
