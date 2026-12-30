@@ -675,6 +675,7 @@ def editor_status(
     work_mode="",
     approval="on-request",
     sandbox_available=True,
+    unsandboxed_trusted=False,
     detail=False,
     warning_ratio=1,
     thinking="",
@@ -699,7 +700,7 @@ def editor_status(
         if mode == "workspace-write" and approval == "on-request":
             mode_glyph = ""
     if not sandbox_available:
-        mode_glyph = "无系统隔离"
+        mode_glyph = "无系统隔离 · 已放行" if unsandboxed_trusted else "无系统隔离"
         mode_variant = "danger"
     warning = "上下文即将压缩" if compact_at and tokens is not None and tokens >= compact_at * warning_ratio else ""
     think_glyph, think_style = thinking_badge(

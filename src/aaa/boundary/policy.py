@@ -84,6 +84,122 @@ approved_overrides: ContextVar[Optional[Dict[str, int]]] = ContextVar(
 )
 
 
+@dataclass(frozen=True)
+class OverrideScope:
+    """本轮运行的执行身份与策略快照，供无隔离会话放行的执行前全量复核。"""
+
+    session_id: str
+    cwd: str
+    run_kind: str
+    work_mode: str
+    mode: str
+    approval: str
+    sandbox_available: bool
+
+
+@dataclass(frozen=True)
+class DegradedGrant:
+    """绑定到单个前台命令与运行身份的无隔离一次性放行令牌。"""
+
+    tool_name: str
+    args_key: str
+    session_id: str
+    cwd: str
+    run_kind: str
+    work_mode: str
+    mode: str
+    approval: str
+    sandbox_available: bool
+
+
+active_override_scope: ContextVar[Optional[OverrideScope]] = ContextVar(
+    "aaa_active_override_scope", default=None,
+)
+degraded_overrides: ContextVar[Optional[Dict[str, DegradedGrant]]] = ContextVar(
+    "aaa_degraded_overrides", default=None,
+)
+
+
+def _is_degraded_scope_eligible(scope: Optional[OverrideScope]) -> bool:
+    return (
+        scope is not None
+        and scope.run_kind == "main_interactive"
+        and scope.work_mode == "default"
+        and scope.mode == MODE_WRITE
+        and scope.approval == APPROVAL_ON_REQUEST
+        and scope.sandbox_available is False
+    )
+
+
+def grant_degraded_override(
+    tool_name: str,
+    args: Any,
+    base: Path,
+    scope: Optional[OverrideScope],
+) -> bool:
+    """仅为符合全部约束的普通前台 shell/PowerShell 签发绑定身份的一次性无隔离令牌。"""
+    grants = degraded_overrides.get()
+    if grants is None or not _is_degraded_scope_eligible(scope):
+        return False
+    if tool_name not in SHELL_TOOLS:
+        return False
+    values = args if isinstance(args, Mapping) else {}
+    if values.get("background") or values.get("escalate"):
+        return False
+    resolved_cwd = str(Path(base).resolve())
+    if scope.cwd != resolved_cwd:
+        return False
+    key = override_key(tool_name, args, base)
+    grants[key] = DegradedGrant(
+        tool_name=tool_name,
+        args_key=key,
+        session_id=scope.session_id,
+        cwd=resolved_cwd,
+        run_kind=scope.run_kind,
+        work_mode=scope.work_mode,
+        mode=scope.mode,
+        approval=scope.approval,
+        sandbox_available=False,
+    )
+    return True
+
+
+def consume_degraded_override(
+    tool_name: str,
+    args: Any,
+    base: Path,
+    *,
+    background: bool = False,
+    escalate: bool = False,
+    sandbox_available: bool,
+) -> Optional[bool]:
+    """执行前全量复核无隔离令牌；无记录返回 None，命中且全匹配消费返回 True，错配销毁返回 False。"""
+    grants = degraded_overrides.get()
+    if not grants:
+        return None
+    key = override_key(tool_name, args, base)
+    grant = grants.pop(key, None)
+    if grant is None:
+        return None
+    if tool_name not in SHELL_TOOLS or background or escalate or sandbox_available:
+        return False
+    scope = active_override_scope.get()
+    if not _is_degraded_scope_eligible(scope):
+        return False
+    resolved_cwd = str(Path(base).resolve())
+    return (
+        grant.tool_name == tool_name
+        and grant.args_key == key
+        and grant.session_id == scope.session_id
+        and grant.cwd == scope.cwd == resolved_cwd
+        and grant.run_kind == scope.run_kind
+        and grant.work_mode == scope.work_mode
+        and grant.mode == scope.mode
+        and grant.approval == scope.approval
+        and grant.sandbox_available is False
+    )
+
+
 def grant_override(key: str) -> None:
     """为本轮已获用户批准的越界写/提权/降级命令登记一次有效令牌。"""
     grants = approved_overrides.get()

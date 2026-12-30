@@ -430,7 +430,10 @@ class InteractiveCoordinator:
             vision=vision_of(self.state.catalog, self.state.provider, self.state.model_id),
             limit=max_images_of(self.state.catalog, self.state.provider, self.state.model_id, self.state.settings),
         )
-        ctx = TurnContext.from_state(self.state)
+        ctx = TurnContext.from_state(
+            self.state,
+            interactive=not (background_wake or auto_goal),
+        )
         session_id = ctx.session_id
         on_usage = self.usage_reporter()
 
@@ -507,7 +510,7 @@ class InteractiveCoordinator:
     def start_continue(self, kwargs: Dict, *, bypass_preflight: bool = False) -> None:
         if not bypass_preflight and self.maybe_start_preflight(lambda: self.start_continue(kwargs)):
             return
-        ctx = TurnContext.from_state(self.state)
+        ctx = TurnContext.from_state(self.state, interactive=True)
         on_usage = self.usage_reporter()
 
         def worker(emitter, handle):

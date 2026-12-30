@@ -115,10 +115,12 @@ from .prediction import (
 from .render import render_markdown, sanitize
 from .run import (
     ALWAYS_ALLOW,
+    TRUST_UNSANDBOXED_SESSION,
     HumanEmitter,
     JsonEmitter,
     PlainEmitter,
     code_theme_for,
+    format_approval_card,
     markdown_theme,
     stream_run,
     tool_action,
@@ -142,6 +144,7 @@ from .ui import (
     THEME_TOKENS,
     clear_terminal,
     completion_rows,
+    display_width,
     editor_status,
     ellipsize,
     reset_cursor_color,
@@ -568,26 +571,62 @@ APPROVAL_ARM_SECONDS = 0.5
 
 
 class ApprovalSelection:
-    """审批选择状态：新审批重置选中项，并给挂载保护期防止误确认。"""
+    """审批选择状态：新审批重置选中项，并给挂载保护期防止误确认；到时触发刷新，换单/关闭取消定时器。"""
 
     def __init__(self) -> None:
         self.index = 0
         self.current = None
         self.armed_until = 0.0
+        self.blocked_notice = False
+        self._arm_timer = None
 
-    def sync(self, approval, now: Optional[float] = None) -> None:
+    def cancel_timer(self) -> None:
+        if self._arm_timer is not None:
+            self._arm_timer.cancel()
+            self._arm_timer = None
+
+    def sync(self, approval, now: Optional[float] = None, *, on_ready: Optional[Callable[[], None]] = None) -> None:
         now = time.monotonic() if now is None else now
         if approval is not self.current:
+            self.cancel_timer()
             self.current = approval
             self.index = 0
+            self.blocked_notice = False
+            if approval is None:
+                self.armed_until = 0.0
+                return
             self.armed_until = now + APPROVAL_ARM_SECONDS
+            if on_ready is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    return
+
+                def _expire(expected=approval) -> None:
+                    self._arm_timer = None
+                    if self.current is expected:
+                        self.blocked_notice = False
+                        on_ready()
+
+                self._arm_timer = loop.call_later(APPROVAL_ARM_SECONDS, _expire)
 
     def move(self, delta: int, count: int = 2) -> None:
         self.index = (self.index + delta) % count
 
+    def mark_blocked(self) -> None:
+        self.blocked_notice = True
+
     def ready(self, now: Optional[float] = None) -> bool:
         now = time.monotonic() if now is None else now
         return now >= self.armed_until
+
+    def arm_hint(self, now: Optional[float] = None) -> str:
+        now = time.monotonic() if now is None else now
+        if now >= self.armed_until:
+            return ""
+        if self.blocked_notice:
+            return "防误触保护中，请稍后再按 Enter · Esc 可立即拒绝"
+        return "防误触保护中（约 0.5 秒后可确认）· Esc 拒绝 · Ctrl-O 详情"
 
 
 class _DeferredReject:
@@ -1472,6 +1511,11 @@ def _run_application(
             mode=state.mode,
             approval=getattr(state, "approval", APPROVAL_ON_REQUEST),
             sandbox_available=sandbox_ok,
+            unsandboxed_trusted=bool(
+                not sandbox_ok
+                and callable(getattr(state, "has_unsandboxed_session_grant", None))
+                and state.has_unsandboxed_session_grant()
+            ),
             thinking=thinking_level,
             thinking_phase=pulse_phase,
             theme=theme_state["current"],
@@ -1532,13 +1576,22 @@ def _run_application(
         approval_choices = (("批准", True), ("本会话总是允许", ALWAYS_ALLOW), ("拒绝", False))
 
         def _approval_choices(approval) -> tuple:
-            """越界动作不提供「本会话总是允许」——每次越界都要过目。"""
+            """越界动作不提供「本会话总是允许」；无系统隔离常规前台命令可提供本会话放行。"""
+            if approval is not None and getattr(approval, "allow_session_unsandboxed", False):
+                return (
+                    ("仅批准本次", True),
+                    ("本会话信任常规命令执行（无系统隔离）", TRUST_UNSANDBOXED_SESSION),
+                    ("拒绝", False),
+                )
             if approval is not None and getattr(approval, "allow_always", True):
                 return approval_choices
             return approval_choices[:1] + approval_choices[2:]
 
         def approval_active() -> bool:
-            return controller is not None and controller.approval is not None
+            active = controller is not None and controller.approval is not None
+            if not active:
+                approval_ui.cancel_timer()
+            return active
 
         approval_filter = Condition(approval_active)
         deferred_reject = _DeferredReject()
@@ -1556,7 +1609,7 @@ def _run_application(
             plan_ui.sync(controller.plan_proposal)
 
         def sync_approval() -> None:
-            approval_ui.sync(controller.approval if controller is not None else None)
+            approval_ui.sync(controller.approval if controller is not None else None, on_ready=invalidate)
 
         paste_files = paste_mod.TempPasteFiles()
         paste_ui = {"pending": None, "index": 0, "swallow_until": 0.0}
@@ -1605,25 +1658,33 @@ def _run_application(
         approval_size = {"rows": 0, "visible": False}
 
         def approval_rows() -> FormattedText:
-            """审批理由按可用高度截断，选项各占一行。"""
+            """审批卡片以通俗中文显示动作、目标与风险摘要，防误触等待可见反馈，窄屏优先保选项。"""
             sync_approval()
             approval = controller.approval
             size = session.app.output.get_size()
             cap = max(0, size.rows - 4 - (3 if tool_details.expanded else 0))
-            name = sanitize(approval.name) if approval is not None else ""
-            description = getattr(approval, "description", None) if approval is not None else None
-            desc_lines = wrap(sanitize(str(description)), size.columns) if description else []
             choices = _approval_choices(approval)
             required = len(choices) + 2
             approval_size["visible"] = cap >= required
             if not approval_size["visible"]:
                 lines = [[("class:picker.hint", "窗口太矮，放大后才能批准；Esc 拒绝")]]
             else:
+                title, target, risk_lines = format_approval_card(
+                    approval.name if approval is not None else "",
+                    approval.args if approval is not None else None,
+                    getattr(approval, "description", None) if approval is not None else None,
+                    allow_session_unsandboxed=bool(getattr(approval, "allow_session_unsandboxed", False)),
+                )
+                desc_lines: List[str] = []
+                if target:
+                    desc_lines.extend(wrap(f"目标：{target}", size.columns))
+                for risk in risk_lines:
+                    desc_lines.extend(wrap(risk, size.columns))
                 budget = cap - required
                 shown = desc_lines[:budget]
                 if len(desc_lines) > budget and budget:
                     shown = desc_lines[:budget - 1] + ["… 按 Ctrl-O 查看完整详情"]
-                lines = [[("class:picker.title", f"审批 {name}")]]
+                lines = [[("class:picker.title", f"确认操作：{title}")]]
                 lines.extend([[("class:picker.description", line)] for line in shown])
                 for index, (label, _) in enumerate(choices):
                     selected = index == approval_ui.index
@@ -1631,7 +1692,9 @@ def _run_application(
                         ("class:picker.pointer" if selected else "", GLYPH["pointer"] + " " if selected else "  "),
                         ("class:picker.selected" if selected else "class:picker.description", label),
                     ])
-                lines.append([("class:picker.hint", "↑↓ 选择 · Enter 确认 · Esc 拒绝 · Ctrl-O 详情")])
+                hint = approval_ui.arm_hint() or "↑↓ 选择 · Enter 确认 · Esc 拒绝 · Ctrl-O 详情"
+                hint_style = "class:status.mode.danger" if approval_ui.blocked_notice else "class:picker.hint"
+                lines.append([(hint_style, ellipsize(hint, size.columns))])
             approval_size["rows"] = len(lines)
             fragments = []
             for index, line in enumerate(lines):
@@ -1658,10 +1721,20 @@ def _run_application(
                 # Alt+Enter 的后半：前面那下 Esc 没有拒绝审批。Shift+Enter 只是换行，不算。
                 deferred_reject.cancel()
             approval = controller.approval if controller is not None else None
+            is_ready = approval_ui.ready() and approval_size["visible"]
+            if (
+                not is_shift_enter(data)
+                and not event.current_buffer.text.strip()
+                and not approval_ui.ready()
+                and approval_size["visible"]
+            ):
+                approval_ui.mark_blocked()
+                event.app.invalidate()
+                return
             approval_enter(
                 event.current_buffer,
                 data,
-                approval_ui.ready() and approval_size["visible"],
+                is_ready,
                 _approval_choices(approval)[approval_ui.index][1],
                 controller.answer,
             )
@@ -2417,12 +2490,23 @@ def _run_application(
         )
 
         def composer_rule() -> FormattedText:
-            """顶部全宽语义细线：全权限或无沙箱降级时切换暖警色。"""
+            """顶部全宽语义细线：全权限或无沙箱降级时切换暖警色，并持续标明无系统隔离。"""
             columns = max(1, session.app.output.get_size().columns)
-            alert = state.mode == MODE_FULL or (
-                hasattr(state, "sandbox_probe") and not state.sandbox_probe().available
-            )
+            sandbox_ok = state.sandbox_probe().available if hasattr(state, "sandbox_probe") else True
+            alert = state.mode == MODE_FULL or not sandbox_ok
             style = "class:composer.rule.alert" if alert else "class:composer.rule"
+            if not sandbox_ok:
+                trusted = bool(
+                    callable(getattr(state, "has_unsandboxed_session_grant", None))
+                    and state.has_unsandboxed_session_grant()
+                )
+                label = " 无系统隔离 · 已放行 " if trusted else " 无系统隔离 "
+                if columns <= display_width(label):
+                    return FormattedText([(style, ellipsize(label.strip(), columns))])
+                fill = columns - display_width(label)
+                left = min(2, fill)
+                right = fill - left
+                return FormattedText([(style, "─" * left + label + "─" * right)])
             return FormattedText([(style, "─" * columns)])
 
         rule_view = ConditionalContainer(
@@ -2594,9 +2678,11 @@ def _run_application(
             def _terminal_width(self) -> int:
                 return session.app.output.get_size().columns
 
-            def preview_approval(self, name, args, description=None) -> None:
+            def preview_approval(self, name, args, description=None, *, allow_session_unsandboxed=False) -> None:
                 tool_details.update("approval", tool=name, args=args, description=description)
-                super().preview_approval(name, args, description)
+                super().preview_approval(
+                    name, args, description, allow_session_unsandboxed=allow_session_unsandboxed,
+                )
 
             def event(self, kind: str, **data) -> None:
                 tool_details.update(kind, **data)
@@ -2832,6 +2918,9 @@ def _run_application(
                     turn_ran = True
                 draft = prefill.pop(0) if prefill else ""
         finally:
+            approval_ui.cancel_timer()
+            plan_ui.cancel_timer()
+            deferred_reject.cancel()
             motion_task = motion_state.get("task")
             if motion_task is not None:
                 motion_task.cancel()

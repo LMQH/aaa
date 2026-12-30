@@ -24,7 +24,8 @@ class Approval:
     description: Optional[str]
     allow_always: bool
     ready: threading.Event
-    answer: bool = False
+    answer: object = False
+    allow_session_unsandboxed: bool = False
 
 
 def interrupt_message(original: Optional[str], calls: list, text: str) -> str:
@@ -54,8 +55,12 @@ class InteractiveEmitter:
     def event(self, kind, **data):
         self.loop.call_soon_threadsafe(self.deliver, self.token, kind, data, self.session_id)
 
-    def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False):
-        request = Approval(name, args, description, allow_always, threading.Event())
+    def ask_approval(self, name, args, description=None, allow_always=True, mandatory=False,
+                     allow_session_unsandboxed=False):
+        request = Approval(
+            name, args, description, allow_always, threading.Event(),
+            allow_session_unsandboxed=bool(allow_session_unsandboxed),
+        )
         try:
             self.loop.call_soon_threadsafe(self.deliver, self.token, "approval", request, self.session_id)
         except RuntimeError:
@@ -430,7 +435,13 @@ class Controller:
                 return
             try:
                 if self.render is not None:
-                    self.render.preview_approval(data.name, data.args, data.description)
+                    try:
+                        self.render.preview_approval(
+                            data.name, data.args, data.description,
+                            allow_session_unsandboxed=bool(getattr(data, "allow_session_unsandboxed", False)),
+                        )
+                    except TypeError:
+                        self.render.preview_approval(data.name, data.args, data.description)
                     print("审批待处理：↑↓ 选择，Enter 确认，Esc 拒绝。")
                 else:
                     if data.description:

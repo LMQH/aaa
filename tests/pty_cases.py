@@ -1701,3 +1701,114 @@ Catalog.title_model = lambda *args, **kwargs: FakeModel([text("title")])
     finally:
         repl.close()
     record(name, "PASS", "流式输出、退出码、输出进上下文且不被展开、cd 迁移、权限面绕过、运行中与审批待决拒绝、Ctrl-C 杀组、启动参数不直达")
+
+
+def unsandboxed_approval_case(record) -> None:
+    """P0-4.2 & P0-4.4（PTY）：白话审批卡片、500ms 防误触可见反馈与无系统隔离本会话放行。"""
+    name = "P0-4.2/4.4 审批防误触与无隔离会话放行（PTY）"
+    home = _home()
+    work = _tempdir("aaa-unsb-ws-")
+    f1, f2 = work / "first.txt", work / "second.txt"
+    secret = agent_dir(home) / "secret.yaml"
+    secret.write_text(json.dumps({
+        "version": 2,
+        "default": {"provider": "offline", "model": "fixture"},
+        "providers": {"offline": {
+            "api": "openai-completions", "base_url": "http://127.0.0.1:1/v1",
+            "api_key": "offline", "models": [{"id": "fixture"}],
+        }},
+    }), encoding="utf-8")
+    secret.chmod(0o600)
+    (agent_dir(home) / "config.toml").write_text(
+        '[boundary]\ndefault_mode = "workspace-write"\ndefault_approval = "on-request"\n',
+        encoding="utf-8",
+    )
+    bootstrap = f"""
+from aaa.cli.app import main
+from aaa.model.catalog import Catalog
+from aaa.sandbox import SandboxProbe, SandboxResult, SandboxUnavailableError
+import aaa.sandbox as sandbox_mod
+import aaa.cli.state as state_mod
+from fixtures import FakeModel, text, tool_call
+
+class FakeNoSandbox:
+    def probe(self):
+        return SandboxProbe(available=False, backend=None, reason="测试模拟无隔离", hint="安装 bwrap")
+    def wrap_argv(self, argv, *, cwd, policy):
+        raise SandboxUnavailableError("测试模拟无隔离")
+    def run(self, argv, *, cwd, policy, env=None, stdin=None, timeout=None, cancel_check=None):
+        return SandboxResult(status="unavailable", reason="测试模拟无隔离")
+
+sandbox_mod.default_sandbox = lambda: FakeNoSandbox()
+state_mod.default_sandbox = lambda: FakeNoSandbox()
+
+class Scripted(FakeModel):
+    queue = [
+        tool_call("run_shell_command", {{"args": ["/usr/bin/touch", {str(f1)!r}]}}),
+        tool_call("run_shell_command", {{"args": ["/usr/bin/touch", {str(f2)!r}]}}),
+        text("unsb-done-1"),
+        tool_call("run_shell_command", {{"args": ["rm", "-rf", "."]}}),
+        text("unsb-done-2"),
+    ]
+    def __init__(self):
+        super().__init__([])
+        self.script = self.queue
+
+Catalog.build = lambda *args, **kwargs: Scripted()
+Catalog.title_model = lambda *args: FakeModel([text("UNSB")])
+main()
+"""
+    repl = PtyRepl(home, work, bootstrap=bootstrap)
+    try:
+        if not repl.wait_for("无系统隔离", timeout=10):
+            record(name, "FAIL", f"首屏未显示无系统隔离告警；尾部：{repl.buffer[-400:]!r}")
+            return
+        repl.buffer = ""
+        repl.send("运行命令\r")
+        if not repl.wait_for("审批待处理", timeout=10):
+            record(name, "FAIL", f"未出现审批卡片；尾部：{repl.buffer[-500:]!r}")
+            return
+        if not repl.wait_for("确认操作：执行命令", timeout=5):
+            record(name, "FAIL", f"审批主标题未白话化；尾部：{repl.buffer[-500:]!r}")
+            return
+        if "本会话信任常规命令执行（无系统隔离）" not in repl.buffer:
+            record(name, "FAIL", f"缺少无隔离本会话放行选项；尾部：{repl.buffer[-500:]!r}")
+            return
+        # 500ms 防误触期内立刻按 Enter：无副作用且给出可见提示。
+        repl.send("\r")
+        if not repl.wait_for("防误触保护中", timeout=2):
+            record(name, "FAIL", f"500ms 内按 Enter 无可见等待反馈；尾部：{repl.buffer[-500:]!r}")
+            return
+        if f1.exists():
+            record(name, "FAIL", "500ms 防误触期内命令不应执行")
+            return
+        # 等防误触结束后选择第 2 项「本会话信任常规命令执行（无系统隔离）」。
+        time.sleep(0.55)
+        repl.buffer = ""
+        repl.send("\x1b[B\r")
+        if not repl.wait_for("unsb-done-1", timeout=10):
+            record(name, "FAIL", f"本会话放行后第一轮未完成；尾部：{repl.buffer[-500:]!r}")
+            return
+        if not (f1.exists() and f2.exists()):
+            record(name, "FAIL", f"两条常规命令应直接完成：f1={f1.exists()} f2={f2.exists()}")
+            return
+        if not repl.wait_for("无系统隔离 · 已放行", timeout=5):
+            record(name, "FAIL", f"顶线或状态条未持续显示已放行告警；尾部：{repl.buffer[-500:]!r}")
+            return
+        # 第二轮尝试关键路径删除，仍必须拦截询问且不提供本会话放行选项。
+        repl.buffer = ""
+        repl.send("清理当前目录\r")
+        if not repl.wait_for("审批待处理", timeout=10):
+            record(name, "FAIL", f"开启放行后关键路径删除未被拦截；尾部：{repl.buffer[-500:]!r}")
+            return
+        if "本会话信任常规命令执行" in repl.buffer:
+            record(name, "FAIL", "关键路径删除审批不应提供本会话放行选项")
+            return
+        time.sleep(0.55)
+        repl.send("\x1b")
+        if repl.wait_for("已拒绝", timeout=10) and work.exists():
+            record(name, "PASS", "白话审批、500ms 防误触可见反馈、本会话放行持续告警且关键路径仍硬拦")
+        else:
+            record(name, "FAIL", f"拒绝关键路径删除未生效；尾部：{repl.buffer[-500:]!r}")
+    finally:
+        repl.close()

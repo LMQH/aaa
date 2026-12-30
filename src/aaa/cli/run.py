@@ -4,6 +4,7 @@
 给非交互模式用，三者共用同一套事件与审批逻辑。
 """
 
+import inspect
 import json
 import logging
 import os
@@ -25,12 +26,17 @@ from ..boundary.policy import (
     JUDGED_TOOLS,
     MODE_FULL,
     MODE_READ,
+    MODE_WRITE,
     READ_TOOLS,
     SHELL_TOOLS,
     WRITE_TOOLS,
+    OverrideScope,
     SandboxPolicy,
+    active_override_scope,
     approved_overrides,
+    degraded_overrides,
     get_tool_meta,
+    grant_degraded_override,
     grant_override,
     judge,
     override_key,
@@ -86,13 +92,87 @@ def _first_str(args: dict, *keys: str) -> str:
 _ACTIONS = {
     "read_file": "读取文件", "list_files": "查看目录", "grep": "搜索内容", "find": "搜索文件",
     "write_file": "写入文件", "edit_file": "编辑文件", "move_file": "移动文件", "delete_file": "删除文件",
-    "web_search": "检索网页", "web_fetch": "读取网页", **dict.fromkeys(SHELL_TOOLS, "执行命令"),
+    "web_search": "检索网页", "web_fetch": "读取网页",
+    "create_plugin": "创建扩展", "create_skill": "创建技能",
+    "delegate_task": "委派后台任务", "run_workflow": "运行工作流",
+    **dict.fromkeys(SHELL_TOOLS, "执行命令"),
 }
 _MERGE_READS = READ_TOOLS | {"web_search", "web_fetch"}
 
 
 def tool_action(name: str) -> str:
     return _ACTIONS.get(name, name)
+
+
+def approval_target(name: str, args) -> str:
+    """提取审批卡片展示用的目标摘要（完整安全处理后内容仍在详情抽屉可见）。"""
+    if not isinstance(args, dict) or not args:
+        return ""
+    if name in SHELL_TOOLS:
+        command = _first_str(args, "command", "script", "cmd")
+        if not command and isinstance(args.get("args"), (list, tuple)):
+            command = " ".join(str(item) for item in args["args"])
+        lines = command.splitlines()
+        first = lines[0] if lines else ""
+        extra = f"（+{len(lines) - 1} 行）" if len(lines) > 1 else ""
+        return f"{ellipsize(first, 120)}{extra}".rstrip()
+    if name in _FILE_TOOLS:
+        dst = _first_str(args, "dst")
+        path = _first_str(args, "path", "src", "file_path", "file", "directory")
+        return f"{path}{f' → {dst}' if dst else ''}".rstrip()
+    return _first_str(args, "path", "name", "entry", "query", "url")
+
+
+def _plain_approval_reason(name: str, description: str) -> str:
+    text = sanitize(description).strip()
+    prefixes = (f"{name}（提权 · 本次将在沙箱外执行）：", f"{name}（无沙箱降级 · 本次将直接运行）：", f"{name}：")
+    for prefix in prefixes:
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    replacements = (
+        ("请求在沙箱外提权执行（理由：", "需要在系统隔离外运行（仅本次有效；原因："),
+        ("请求在沙箱外提权执行", "需要在系统隔离外运行（仅本次有效）"),
+        ("当前环境无 OS 沙箱（降级模式），命令需逐条确认后直接运行",
+         "当前环境缺少系统级写隔离，本次命令将直接运行，可能修改当前文件夹外的文件"),
+        ("无沙箱降级", "无系统隔离"),
+        ("HITL 模式下写操作需确认", "当前设置为写入前确认（仅本次有效）"),
+        ("HITL 模式下命令执行需确认", "当前设置为执行命令前确认（仅本次有效）"),
+        ("HITL 模式下委派需确认", "当前设置为委派前确认（仅本次有效）"),
+        ("HITL 模式下Workflow 运行需确认", "当前设置为运行工作流前确认（仅本次有效）"),
+        ("read-only 模式下禁止写入：", "当前为仅查看模式，目标路径需要确认后才能写入："),
+        ("写入可写范围之外：", "目标位于当前文件夹之外，需要确认（仅本次有效）："),
+        ("沙箱外工具未声明只读，受限模式下需确认", "外部工具未声明只读，受限模式下需要确认（仅本次有效）"),
+        ("修改用户配置或安装可执行扩展", "将修改配置或安装可执行扩展，确认后才会生效（仅本次有效）"),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+    return text
+
+
+def format_approval_card(
+    name: str,
+    args,
+    description: Optional[str] = None,
+    *,
+    allow_session_unsandboxed: bool = False,
+) -> tuple[str, str, List[str]]:
+    """生成通俗中文审批卡片三要素：`(动作标题, 目标摘要, 风险说明行)`。"""
+    title = tool_action(name)
+    if title == name and name.startswith("mcp_"):
+        title = "调用外部工具"
+    target = sanitize(approval_target(name, args))
+    risk_lines: List[str] = []
+    if description:
+        plain = _plain_approval_reason(name, str(description))
+        if plain:
+            risk_lines.extend(line for line in plain.splitlines() if line.strip())
+    if allow_session_unsandboxed:
+        risk_lines.append(
+            "选择「本会话信任常规命令执行（无系统隔离）」后，本会话常规命令不再逐条确认；"
+            "但缺少系统级写隔离，关键路径删除与越界写入仍会拦截，重启后恢复逐条确认。"
+        )
+    return title, target, risk_lines
 
 
 def tool_summary(name: str, args) -> str:
@@ -783,21 +863,26 @@ class HumanEmitter:
                 f"  {GLYPH['fail']} 已拒绝：{data.get('message') or ''}", token_ansi("warning", theme),
             )
 
-    def preview_approval(self, name: str, args, description: Optional[str] = None) -> None:
-        """审批预览：委派批次展示概览文本，其余工具展示语义摘要。"""
+    def preview_approval(self, name: str, args, description: Optional[str] = None,
+                         *, allow_session_unsandboxed: bool = False) -> None:
+        """审批预览：以通俗中文展示动作、目标与风险摘要，原始详情留给 Ctrl-O 抽屉。"""
         self._flush_reads()
-        if description:
-            for line in description.splitlines():
-                self._line(f"  {GLYPH['dot']} {sanitize(line)}")
-            return
-        self._styled_line(
-            f"  ? {ellipsize(tool_summary(name, args), 160)}",
-            token_ansi("warning", str(self._theme_name())),
+        title, target, risk_lines = format_approval_card(
+            name, args, description, allow_session_unsandboxed=allow_session_unsandboxed,
         )
+        theme = str(self._theme_name())
+        self._styled_line(f"  ? {title}", token_ansi("warning", theme))
+        if target:
+            self._line(f"  {GLYPH['dot']} 目标：{ellipsize(target, 160)}")
+        for line in risk_lines:
+            self._line(f"  {GLYPH['dot']} {line}")
 
     def ask_approval(self, name: str, args, description: Optional[str] = None,
-                     allow_always: bool = True, mandatory: bool = False) -> bool:
-        self.preview_approval(name, args, description)
+                     allow_always: bool = True, mandatory: bool = False,
+                     allow_session_unsandboxed: bool = False) -> bool:
+        self.preview_approval(
+            name, args, description, allow_session_unsandboxed=allow_session_unsandboxed,
+        )
         try:
             return picker.confirm("允许执行？", default=False, theme=str(self._theme_name())) is True
         except (EOFError, KeyboardInterrupt):
@@ -909,6 +994,36 @@ def _emit_partial_warning(emitter, message: str) -> None:
 
 
 ALWAYS_ALLOW = "always"  # 审批第三档：本会话不再询问此工具（按工具名，不落盘）
+TRUST_UNSANDBOXED_SESSION = "trust_unsandboxed_session"  # 无系统隔离下本会话常规前台命令放行（仅内存）
+_DEGRADED_SHELL_REASON = "当前环境无 OS 沙箱（降级模式），命令需逐条确认后直接运行"
+
+
+def _call_ask_approval(
+    emitter,
+    name: str,
+    args,
+    *,
+    description: Optional[str] = None,
+    allow_always: bool = True,
+    mandatory: bool = False,
+    allow_session_unsandboxed: bool = False,
+):
+    """兼容旧自定义 emitter 签名：仅在支持时透传 `allow_session_unsandboxed`。"""
+    kwargs: Dict[str, Any] = {
+        "description": description,
+        "allow_always": allow_always,
+        "mandatory": mandatory,
+    }
+    if allow_session_unsandboxed:
+        try:
+            params = inspect.signature(emitter.ask_approval).parameters
+            if "allow_session_unsandboxed" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                kwargs["allow_session_unsandboxed"] = True
+        except (TypeError, ValueError):
+            pass
+    return emitter.ask_approval(name, args, **kwargs)
 
 
 def _describer_for(agent: Agent, name: str):
@@ -953,6 +1068,11 @@ def approve_requirements(
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     tool_meta_lookup=None,
     run_workflow_describer=None,
+    work_mode: str = "default",
+    run_kind: str = "non_interactive",
+    override_scope: Optional[OverrideScope] = None,
+    unsandboxed_session_trusted: Optional[Callable[[str, Path], bool]] = None,
+    grant_unsandboxed_session: Optional[Callable[[str, Path], bool]] = None,
 ) -> None:
     """逐个处理暂停的要求；拒绝只废掉该次调用，本轮继续。
 
@@ -964,17 +1084,33 @@ def approve_requirements(
 
     supports_approval_prompt = _emitter_supports_approval_prompt(emitter)
 
-    def ask(name, args, description=None, allow_always=True, mandatory=False) -> bool:
+    def ask(
+        name,
+        args,
+        description=None,
+        allow_always=True,
+        mandatory=False,
+        *,
+        allow_session_unsandboxed=False,
+    ):
         if not supports_approval_prompt:
-            emitter.ask_approval(
-                name, args, description=description, allow_always=False, mandatory=True,
+            _call_ask_approval(
+                emitter, name, args, description=description, allow_always=False, mandatory=True,
             )
             return False
-        choice = emitter.ask_approval(
-            name, args, description=description, allow_always=allow_always, mandatory=mandatory,
+        choice = _call_ask_approval(
+            emitter,
+            name,
+            args,
+            description=description,
+            allow_always=allow_always,
+            mandatory=mandatory,
+            allow_session_unsandboxed=allow_session_unsandboxed,
         )
         if not choice:
             return False
+        if choice == TRUST_UNSANDBOXED_SESSION:
+            return TRUST_UNSANDBOXED_SESSION if allow_session_unsandboxed else False
         if choice == ALWAYS_ALLOW and allow_always and tool_allows is not None:
             tool_allows.add(name)
         return True
@@ -1113,11 +1249,55 @@ def approve_requirements(
                     settle(True)
                     continue
                 desc = f"{name}：{reason}"
-                if name in SHELL_TOOLS and isinstance(args, dict) and args.get("escalate"):
+                is_bg = bool(args.get("background")) if isinstance(args, dict) else False
+                is_esc = bool(args.get("escalate")) if isinstance(args, dict) else False
+                if name in SHELL_TOOLS and is_esc:
                     desc = f"{name}（提权 · 本次将在沙箱外执行）：{reason}"
                 elif name in SHELL_TOOLS and judge_mode != MODE_FULL and not sandbox_available:
                     desc = f"{name}（无沙箱降级 · 本次将直接运行）：{reason}"
-                if ask(name, args, description=desc, allow_always=False, mandatory=True):
+                is_degraded_shell = (
+                    name in SHELL_TOOLS
+                    and not is_bg
+                    and not is_esc
+                    and judge_mode == MODE_WRITE
+                    and approval == APPROVAL_ON_REQUEST
+                    and not sandbox_available
+                    and reason == _DEGRADED_SHELL_REASON
+                )
+                eligible_unsandboxed = (
+                    is_degraded_shell
+                    and supports_approval_prompt
+                    and run_kind == "main_interactive"
+                    and work_mode == "default"
+                    and override_scope is not None
+                    and callable(grant_unsandboxed_session)
+                )
+                if (
+                    eligible_unsandboxed
+                    and callable(unsandboxed_session_trusted)
+                    and unsandboxed_session_trusted(override_scope.session_id, effective_base)
+                    and grant_degraded_override(name, args, effective_base, override_scope)
+                ):
+                    settle(True)
+                    continue
+                choice = ask(
+                    name,
+                    args,
+                    description=desc,
+                    allow_always=False,
+                    mandatory=True,
+                    allow_session_unsandboxed=eligible_unsandboxed,
+                )
+                if choice == TRUST_UNSANDBOXED_SESSION:
+                    if (
+                        eligible_unsandboxed
+                        and grant_unsandboxed_session(override_scope.session_id, effective_base)
+                        and grant_degraded_override(name, args, effective_base, override_scope)
+                    ):
+                        settle(True)
+                    else:
+                        reject("无隔离会话放行条件不满足，已拒绝执行")
+                elif choice:
                     if name in JUDGED_TOOLS:
                         grant_override(override_key(name, args, effective_base))
                     settle(True)
@@ -1191,6 +1371,11 @@ def stream_run(
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
     continue_run_id: Optional[str] = None,
+    work_mode: str = "default",
+    run_kind: str = "non_interactive",
+    override_scope: Optional[OverrideScope] = None,
+    unsandboxed_session_trusted: Optional[Callable[[str, Path], bool]] = None,
+    grant_unsandboxed_session: Optional[Callable[[str, Path], bool]] = None,
 ) -> Dict:
     """流式执行一轮；处理 Agno HITL 暂停并在批准后继续。
 
@@ -1232,6 +1417,11 @@ def stream_run(
         sandbox_available=sandbox_available,
         sandbox_policy_obj=sandbox_policy_obj,
         on_usage=on_usage,
+        work_mode=work_mode,
+        run_kind=run_kind,
+        override_scope=override_scope,
+        unsandboxed_session_trusted=unsandboxed_session_trusted,
+        grant_unsandboxed_session=grant_unsandboxed_session,
     )
 
 
@@ -1276,6 +1466,11 @@ def stream_continue(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    work_mode: str = "default",
+    run_kind: str = "non_interactive",
+    override_scope: Optional[OverrideScope] = None,
+    unsandboxed_session_trusted: Optional[Callable[[str, Path], bool]] = None,
+    grant_unsandboxed_session: Optional[Callable[[str, Path], bool]] = None,
 ) -> Dict:
     """从某个既有 run 分叉/重生成：`/edit`（fork+新文本）与 `/redo`（regenerate）共用。
 
@@ -1310,6 +1505,11 @@ def stream_continue(
         sandbox_available=sandbox_available,
         sandbox_policy_obj=sandbox_policy_obj,
         on_usage=on_usage,
+        work_mode=work_mode,
+        run_kind=run_kind,
+        override_scope=override_scope,
+        unsandboxed_session_trusted=unsandboxed_session_trusted,
+        grant_unsandboxed_session=grant_unsandboxed_session,
     )
 
 
@@ -1323,14 +1523,18 @@ class _RunContextScopes:
         user_id: Optional[str],
         memory: Optional[MemoryHost] = None,
         cancel_scope=None,
+        override_scope: Optional[OverrideScope] = None,
     ) -> None:
         self._session_id = session_id
         self._user_id = user_id
         self._memory = memory
         self._cancel_scope = cancel_scope
+        self._override_scope = override_scope
         self._save_token = None
         self._workflow_save_token = None
         self._override_token = None
+        self._degraded_token = None
+        self._override_scope_token = None
         self._parent_token = None
         self._owner_token = None
         self._scope_token = None
@@ -1341,6 +1545,8 @@ class _RunContextScopes:
             self._save_token = save_approvals.set({})
             self._workflow_save_token = workflow_save_approvals.set({})
             self._override_token = approved_overrides.set({})
+            self._degraded_token = degraded_overrides.set({})
+            self._override_scope_token = active_override_scope.set(self._override_scope)
             self._parent_token = parent_run_id.set(None)
             self._owner_token = batch_owner.set((self._user_id or "", self._session_id))
             if self._cancel_scope is not None:
@@ -1370,6 +1576,12 @@ class _RunContextScopes:
         if self._parent_token is not None:
             parent_run_id.reset(self._parent_token)
             self._parent_token = None
+        if self._override_scope_token is not None:
+            active_override_scope.reset(self._override_scope_token)
+            self._override_scope_token = None
+        if self._degraded_token is not None:
+            degraded_overrides.reset(self._degraded_token)
+            self._degraded_token = None
         if self._override_token is not None:
             approved_overrides.reset(self._override_token)
             self._override_token = None
@@ -1812,6 +2024,11 @@ def _drain(
     sandbox_available: bool = True,
     sandbox_policy_obj: Optional[SandboxPolicy] = None,
     on_usage: Optional[Callable[[tuple, Optional[str]], None]] = None,
+    work_mode: str = "default",
+    run_kind: str = "non_interactive",
+    override_scope: Optional[OverrideScope] = None,
+    unsandboxed_session_trusted: Optional[Callable[[str, Path], bool]] = None,
+    grant_unsandboxed_session: Optional[Callable[[str, Path], bool]] = None,
 ) -> Dict:
     """消费 Agno 事件；取消仅在收到原生取消事件后确认。"""
     reducer = _EventStreamReducer(
@@ -1847,6 +2064,7 @@ def _drain(
             user_id=user_id,
             memory=memory,
             cancel_scope=cancel_scope,
+            override_scope=override_scope,
         ) as scopes:
             try:
                 events = start_events()
@@ -1908,6 +2126,11 @@ def _drain(
                         sandbox_available=sandbox_available,
                         sandbox_policy_obj=sandbox_policy_obj,
                         tool_meta_lookup=lambda tool_name: _tool_meta_for(agent, tool_name),
+                        work_mode=work_mode,
+                        run_kind=run_kind,
+                        override_scope=override_scope,
+                        unsandboxed_session_trusted=unsandboxed_session_trusted,
+                        grant_unsandboxed_session=grant_unsandboxed_session,
                     )
                     if handle is not None and handle.get("cancel_requested"):
                         summary["error"] = True

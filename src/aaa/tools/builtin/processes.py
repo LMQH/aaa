@@ -226,7 +226,9 @@ class ProcessTools(ShellTools):
             _ACTIVE_SHELLS.add(self)
         atexit.register(self._shutdown)
 
-    def _resolve_execution_mode(self, args: List[str], escalate: bool) -> tuple[bool, Optional[str]]:
+    def _resolve_execution_mode(
+        self, args: List[str], escalate: bool, *, background: bool = False,
+    ) -> tuple[bool, Optional[str]]:
         return resolve_command_execution(
             "run_shell_command",
             {"args": args},
@@ -234,6 +236,7 @@ class ProcessTools(ShellTools):
             policy=self.policy,
             sandbox=self.sandbox,
             escalate=escalate,
+            background=background,
         )
 
     # ------------------------------------------------------------ 前台
@@ -262,7 +265,7 @@ class ProcessTools(ShellTools):
         """
         lines = int(tail) if tail else self.default_tail
         if background:
-            bypass, err = self._resolve_execution_mode(args, escalate)
+            bypass, err = self._resolve_execution_mode(args, escalate, background=True)
             if err:
                 return err
             return self._start_job(args, bypass_sandbox=bypass)

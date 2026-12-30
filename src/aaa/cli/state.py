@@ -15,7 +15,13 @@ from agno.skills import Skills
 
 from .. import plugins, trust
 from .. import roles as role_lib
-from ..boundary.policy import APPROVAL_ON_REQUEST, APPROVAL_POLICIES, MODES, narrow_mode
+from ..boundary.policy import (
+    APPROVAL_ON_REQUEST,
+    APPROVAL_POLICIES,
+    MODE_WRITE,
+    MODES,
+    narrow_mode,
+)
 from ..config import instances
 from ..config.loader import save_config
 from ..config.paths import (
@@ -377,6 +383,8 @@ class AppState:
     trust_repo: bool = False
     # 上一次迁移前的目录；透传用它解析 `> cd -`（每条命令都是新起的 shell，没有自己的上一目录）。
     previous_cwd: Optional[str] = None
+    # 无系统沙箱平台下本会话常规前台命令的临时放行（仅内存，绑定 (session_id, resolved_cwd)）。
+    unsandboxed_session_grant: Optional[Tuple[str, str]] = None
 
     session_writer: Any = field(default=None, repr=False)
     _session_guard: Any = field(default_factory=RLock, repr=False)
@@ -677,6 +685,7 @@ class AppState:
                     goal_roles.copy(previous_session, session_id, DB_FILE)
         self.session_id = session_id
         self.approved.clear()
+        self.revoke_unsandboxed_session()
         self.context_tokens = None
         if role_changed:
             self.role_id = role_id
@@ -776,6 +785,7 @@ class AppState:
         previous = self.work_mode
         previous_goal = self.goal
         self.work_mode = mode_id
+        self.revoke_unsandboxed_session()
         try:
             goal = self.goal
             if goal is not None:
@@ -1062,8 +1072,57 @@ class AppState:
         if changed_approval:
             self.approved.clear()
             self.tool_allows.clear()
+        if changed_mode or changed_approval:
+            self.revoke_unsandboxed_session()
         if changed_mode and self.background_delegation is not None:
             self.background_delegation.cancel_owner(self.delegation_owner)
+
+    def can_trust_unsandboxed_session(self) -> bool:
+        """当前状态是否允许无系统隔离的本会话常规前台命令放行。"""
+        probe = self.sandbox_probe() if hasattr(self, "sandbox_probe") else None
+        return (
+            probe is not None
+            and not probe.available
+            and getattr(self, "work_mode", "default") == "default"
+            and self.mode == MODE_WRITE
+            and getattr(self, "approval", APPROVAL_ON_REQUEST) == APPROVAL_ON_REQUEST
+        )
+
+    def grant_unsandboxed_session(
+        self,
+        session_id: Optional[str] = None,
+        cwd: Optional[Path] = None,
+    ) -> bool:
+        """仅在内存登记绑定 (session_id, resolved_cwd) 的无隔离放行。"""
+        if not self.can_trust_unsandboxed_session():
+            self.unsandboxed_session_grant = None
+            return False
+        sid = self.session_id if session_id is None else session_id
+        resolved_cwd = str(Path(cwd or Path.cwd()).resolve())
+        self.unsandboxed_session_grant = (sid, resolved_cwd)
+        return True
+
+    def revoke_unsandboxed_session(self) -> None:
+        self.unsandboxed_session_grant = None
+
+    def has_unsandboxed_session_grant(
+        self,
+        session_id: Optional[str] = None,
+        cwd: Optional[Path] = None,
+    ) -> bool:
+        """校验无隔离放行是否仍有效；任一条件失效即刻撤销。"""
+        grant = getattr(self, "unsandboxed_session_grant", None)
+        if grant is None:
+            return False
+        if not self.can_trust_unsandboxed_session():
+            self.unsandboxed_session_grant = None
+            return False
+        sid = self.session_id if session_id is None else session_id
+        resolved_cwd = str(Path(cwd or Path.cwd()).resolve())
+        if grant != (sid, resolved_cwd):
+            self.unsandboxed_session_grant = None
+            return False
+        return True
 
     def set_approval(self, approval: str, *, persist: bool = False) -> None:
         """切换交互偏好轴（hitl / on-request / never），清审批缓存并重建执行体同步提示词。"""
@@ -1330,6 +1389,7 @@ class AppState:
              self.work_mode) = before
             raise
         self.previous_cwd = previous_cwd
+        self.revoke_unsandboxed_session()
 
     def scope(self) -> Tuple[ModelRef, ...]:
         """可切换范围：enabled_models 模式匹配后的 LLM 模型。"""

@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set
 
 from ..boundary.policy import (
     APPROVAL_ON_REQUEST,
     MODE_READ,
+    OverrideScope,
     SandboxPolicy,
     sandbox_policy,
 )
@@ -47,17 +48,50 @@ class TurnContext:
     attribution: Optional[Dict[str, Any]]
     memory: Optional[MemoryHost]
     tool_allows: Optional[Set[str]]
+    work_mode: str = "default"
+    run_kind: str = "non_interactive"
+    override_scope: Optional[OverrideScope] = None
+    unsandboxed_session_trusted: Optional[Callable[[str, Path], bool]] = None
+    grant_unsandboxed_session: Optional[Callable[[str, Path], bool]] = None
 
     @classmethod
-    def from_state(cls, state, *, approval: Optional[str] = None) -> "TurnContext":
+    def from_state(
+        cls,
+        state,
+        *,
+        approval: Optional[str] = None,
+        interactive: bool = False,
+    ) -> "TurnContext":
         judge_base, judge_mode, state_approval, sandbox_available, policy_obj = judge_scope(state)
+        effective_approval = state_approval if approval is None else approval
+        work_mode = str(getattr(state, "work_mode", "default") or "default")
+        run_kind = "main_interactive" if interactive else "non_interactive"
+        scope = OverrideScope(
+            session_id=state.session_id,
+            cwd=str(judge_base.resolve()),
+            run_kind=run_kind,
+            work_mode=work_mode,
+            mode=judge_mode,
+            approval=effective_approval,
+            sandbox_available=sandbox_available,
+        )
+        trusted_cb = (
+            getattr(state, "has_unsandboxed_session_grant", None)
+            if interactive and callable(getattr(state, "has_unsandboxed_session_grant", None))
+            else None
+        )
+        grant_cb = (
+            getattr(state, "grant_unsandboxed_session", None)
+            if interactive and callable(getattr(state, "grant_unsandboxed_session", None))
+            else None
+        )
         return cls(
             agent=state.runnable,
             session_id=state.session_id,
             user_id=user_id(state),
             judge_base=judge_base,
             judge_mode=judge_mode,
-            approval=state_approval if approval is None else approval,
+            approval=effective_approval,
             sandbox_available=sandbox_available,
             sandbox_policy_obj=policy_obj,
             confirm_detail=bool(state.settings.get("cli.confirm_detail")),
@@ -65,6 +99,11 @@ class TurnContext:
             attribution=state.run_attribution() if hasattr(state, "run_attribution") else None,
             memory=state.memory if isinstance(state.memory, MemoryHost) else None,
             tool_allows=getattr(state, "tool_allows", None),
+            work_mode=work_mode,
+            run_kind=run_kind,
+            override_scope=scope,
+            unsandboxed_session_trusted=trusted_cb,
+            grant_unsandboxed_session=grant_cb,
         )
 
     def kwargs(self) -> Dict[str, Any]:
@@ -81,4 +120,9 @@ class TurnContext:
             "approval": self.approval,
             "sandbox_available": self.sandbox_available,
             "sandbox_policy_obj": self.sandbox_policy_obj,
+            "work_mode": self.work_mode,
+            "run_kind": self.run_kind,
+            "override_scope": self.override_scope,
+            "unsandboxed_session_trusted": self.unsandboxed_session_trusted,
+            "grant_unsandboxed_session": self.grant_unsandboxed_session,
         }

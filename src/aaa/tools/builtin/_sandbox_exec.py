@@ -5,7 +5,9 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from ...boundary.policy import (
     MODE_FULL,
+    MODE_WRITE,
     SandboxPolicy,
+    consume_degraded_override,
     consume_override,
     override_key,
 )
@@ -42,6 +44,7 @@ def resolve_command_execution(
     policy: Optional[SandboxPolicy],
     sandbox: Optional[Sandbox],
     escalate: bool,
+    background: bool = False,
 ) -> tuple[bool, Optional[str]]:
     """决定本次命令是否跳过 OS 沙箱；返回 `(bypass_sandbox, error_text)`。"""
     if policy is None or policy.mode == MODE_FULL:
@@ -56,6 +59,20 @@ def resolve_command_execution(
         return True, None
     probe = sandbox.probe()
     if not probe.available:
+        degraded_ok = consume_degraded_override(
+            tool_name,
+            args,
+            base,
+            background=background,
+            escalate=escalate,
+            sandbox_available=probe.available,
+        )
+        if degraded_ok is True:
+            if policy.mode == MODE_WRITE:
+                return True, None
+            return False, "Error: 当前权限模式已变化，本会话无隔离放行已失效，请重新确认"
+        if degraded_ok is False:
+            return False, "Error: 无隔离放行校验未通过（工具、参数、会话、目录或沙箱状态不匹配），已拒绝执行"
         if consume_override(key):
             return True, None
         reason = probe.reason or "当前环境无 OS 沙箱"
