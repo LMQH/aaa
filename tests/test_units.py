@@ -206,29 +206,27 @@ FORCED = "r" + "m"
 
 
 class DangerousCommandTest(unittest.TestCase):
-    """危险清单：POSIX 只有 rm 带 force 一条实质规则，其余是穿透检查。"""
+    """危险清单：按删除目标检查关键路径及包装穿透。"""
 
     def _hits(self, argv) -> bool:
         return dangerous_command(argv) is not None
 
-    def test_rm_needs_force_option(self) -> None:
-        self.assertFalse(self._hits([FORCED, "file"]))
-        self.assertFalse(self._hits([FORCED, "-r", "dir"]))
-        for flag in ("-f", "-rf", "-fr", "--force"):
-            self.assertTrue(self._hits([FORCED, flag, "x"]), flag)
-        self.assertFalse(self._hits([FORCED, "--", "-f"]))  # -- 之后是操作数
-        self.assertTrue(self._hits(["/bin/" + FORCED, "-f", "x"]))  # 按路径末段识别
-        self.assertFalse(self._hits(["rmdir", "-f", "x"]))
+    def test_rm_checks_targets_with_or_without_force(self) -> None:
+        for flag in ("-f", "-rf", "-fr", "--force", "--"):
+            self.assertFalse(self._hits([FORCED, flag, "x"]), flag)
+            self.assertTrue(self._hits(["/bin/" + FORCED, flag, "."]), flag)
+        self.assertTrue(self._hits(["rmdir", "."]))
+        self.assertFalse(self._hits([FORCED, "--", "-f"]))
 
     def test_wrappers_cannot_hide_a_forced_rm(self) -> None:
         for argv in (
-            ["sudo", FORCED, "-f", "x"],
-            ["sudo", "sudo", FORCED, "-f", "x"],
-            ["env", "FOO=1", FORCED, "-f", "x"],
-            ["env", "-i", FORCED, "-f", "x"],
-            ["env", "--", FORCED, "-f", "x"],
-            ["trap", FORCED + " -f x", "INT"],
-            ["trap", "--", FORCED + " -f x", "INT"],
+            ["sudo", FORCED, "-f", "."],
+            ["sudo", "sudo", FORCED, "-f", "."],
+            ["env", "FOO=1", FORCED, "-f", "."],
+            ["env", "-i", FORCED, "-f", "."],
+            ["env", "--", FORCED, "-f", "."],
+            ["trap", FORCED + " -f .", "INT"],
+            ["trap", "--", FORCED + " -f .", "INT"],
         ):
             self.assertTrue(self._hits(argv), argv)
         self.assertFalse(self._hits(["sudo", "ls"]))
@@ -237,22 +235,21 @@ class DangerousCommandTest(unittest.TestCase):
 
     def test_shell_scripts_are_parsed_for_literal_commands(self) -> None:
         for argv in (
-            ["sh", "-c", "cd /tmp && " + FORCED + " -rf build"],
-            ["bash", "-lc", "for f in a b; do " + FORCED + " -f $f; done"],
-            ["zsh", "-c", FORCED + " -f x"],
-            ["sh", "-c", "ls | " + FORCED + " -fr x"],
-            ["sh", "-c", FORCED + " -f 'a b'"],
-            ["sh", "-c", FORCED + ' -f "a b"'],
-            ["sh", "-c", FORCED + " -f $HOME/x"],  # 动态参数被跳过，命令名与 -f 仍在
+            ["sh", "-c", "echo hi && " + FORCED + " -rf ."],
+            ["bash", "-lc", "for f in a b; do " + FORCED + " -f .; done"],
+            ["zsh", "-c", FORCED + " -f ."],
+            ["sh", "-c", "ls | " + FORCED + " -fr ."],
+            ["sh", "-c", FORCED + " -f '.'"],
+            ["sh", "-c", FORCED + ' -f "."'],
             ["sh", "-c", "sudo " + FORCED + " -f /"],
-            ["sh", "-c", "trap '" + FORCED + " -f x' INT"],
+            ["sh", "-c", "trap '" + FORCED + " -f .' INT"],
         ):
             self.assertTrue(self._hits(argv), argv)
 
     def test_shell_script_is_found_whatever_surrounds_the_c_option(self) -> None:
         """`-c` 的意思是第一个非选项参数是命令串：解释器可以按路径调用，前后可以有别的选项，
         脚本之后可以带 `$0`、`$1`…——这些都是同一个动作，不能因为写法不同就放行。"""
-        script = FORCED + " -f x"
+        script = FORCED + " -f ."
         for argv in (
             ["/bin/sh", "-c", script],
             ["/bin/bash", "-lc", script],
@@ -282,7 +279,7 @@ class DangerousCommandTest(unittest.TestCase):
             ["sh", "-c", "echo hi"],
             ["sh", "-x", "-c", "echo hi"],
             ["sh", "-c", FORCED + " x"],
-            ["sh", "-c", "echo '" + FORCED + " -f x'"],  # 危险文本只是 echo 的参数
+            ["sh", "-c", "echo '" + FORCED + " -f .'"],  # 危险文本只是 echo 的参数
             ["sh", "-c", FORCED + " -f; &&"],  # 语法错误不触发
             ["sh", "-c", "$CMD " + FORCED + " -f"],  # 命令名是变量，整条放弃
         ):
@@ -303,10 +300,10 @@ class DangerousCommandTest(unittest.TestCase):
         def hits(commands):
             return dangerous_powershell_script("x", parse=lambda _: commands) is not None
 
-        self.assertTrue(hits([["Remove-Item", "-Force", "x"]]))
-        self.assertTrue(hits([["ri", "x", "-Force:$true"]]))
-        self.assertTrue(hits([["Remove-Item", "-Recurse", "-Force", "dir"]]))
-        self.assertTrue(hits([["Get-ChildItem", "x"], ["del", "-Force", "y"]]))
+        self.assertFalse(hits([["Remove-Item", "-Force", "x"]]))
+        self.assertFalse(hits([["ri", "x", "-Force:$true"]]))
+        self.assertFalse(hits([["Remove-Item", "-Recurse", "-Force", "dir"]]))
+        self.assertFalse(hits([["Get-ChildItem", "x"], ["del", "-Force", "y"]]))
         self.assertTrue(hits([["Start-Process", "https://example.com"]]))
         self.assertFalse(hits([["rm", "-r", "x"]]))
         self.assertFalse(hits([["Get-ChildItem", "x"], ["Remove-Item", "y"]]))
@@ -333,14 +330,14 @@ class DangerousCommandTest(unittest.TestCase):
             executable.write_text(
                 '#!/bin/sh\n'
                 'IFS= read -r line\n'
-                '[ "$line" = "Remove-Item -Force fixture.txt" ] || exit 1\n'
-                'printf \'[["Remove-Item","-Force","fixture.txt"]]\\n\'\n',
+                '[ "$line" = "Remove-Item -Force ." ] || exit 1\n'
+                'printf \'[["Remove-Item","-Force","."]]\\n\'\n',
                 encoding="utf-8",
             )
             executable.chmod(0o700)
             with mock.patch.object(rules, "_powershell", str(executable)), mock.patch.dict(os.environ, PATH=directory):
-                reason = dangerous_powershell_script("Remove-Item -Force fixture.txt\n")
-        self.assertEqual(reason, rules.WINDOWS_DANGEROUS)
+                reason = dangerous_powershell_script("Remove-Item -Force .\n")
+        self.assertEqual(reason.category, "workspace")
 
 
 class ApprovalTest(unittest.TestCase):
@@ -413,13 +410,13 @@ class ApprovalTest(unittest.TestCase):
         for argv in (["git", "commit", "-m", "fix bug"], ["cat", "/etc/passwd"], ["./script.sh"],
                      ["python3", "-c", "print(1)"], [FORCED, "plain.txt"]):
             self.assertEqual(judge("run_shell_command", {"args": argv}, self.root)[0], JUDGE_ALLOW, argv)
-        for argv in ([FORCED, "-f", "x"], ["sudo", FORCED, "-rf", "/"], ["sh", "-c", FORCED + " -f x"],
-                     ["sh", "-xc", FORCED + " -f x"], ["/bin/sh", "-c", FORCED + " -f x", "sh"]):
+        for argv in ([FORCED, "-f", "."], ["sudo", FORCED, "-rf", "/"], ["sh", "-c", FORCED + " -f ."],
+                     ["sh", "-xc", FORCED + " -f ."], ["/bin/sh", "-c", FORCED + " -f .", "sh"]):
             verdict, reason = judge("run_shell_command", {"args": argv}, self.root)
             self.assertEqual(verdict, JUDGE_CONFIRM, argv)
-            self.assertIn("强制删除", reason)
+            self.assertIn("删除关键路径", reason)
         # 同一条危险命令在完全访问档照样要拦。
-        self.assertEqual(judge("run_shell_command", {"args": [FORCED, "-f", "x"]}, self.root, MODE_FULL)[0], JUDGE_CONFIRM)
+        self.assertEqual(judge("run_shell_command", {"args": [FORCED, "-f", "."]}, self.root, MODE_FULL)[0], JUDGE_CONFIRM)
 
     def test_judge_powershell_and_unknown_tools(self) -> None:
         # PowerShell 命令只在能解析出危险命令时才拦；解析不了（如本机没有 PowerShell）不触发。
@@ -448,7 +445,7 @@ class ApprovalTest(unittest.TestCase):
     def test_intercepted_actions_ask_every_time_and_are_mandatory(self) -> None:
         emitter = self.FakeEmitter("always")  # 用户每次都选「本会话总是允许」
         approved, allows = set(), set()
-        argv = {"args": [FORCED, "-f", "x"]}
+        argv = {"args": [FORCED, "-f", "."]}
         first, second = self.FakeRequirement("run_shell_command", argv), self.FakeRequirement("run_shell_command", argv)
         self.assertIsNone(self._approve([first, second], emitter, approved=approved, tool_allows=allows))
         self.assertEqual([first.outcome, second.outcome], ["confirmed", "confirmed"])
@@ -470,7 +467,7 @@ class ApprovalTest(unittest.TestCase):
 
     def test_rejection_keeps_asking_the_rest_of_the_batch(self) -> None:
         emitter = self.FakeEmitter(False)
-        dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "."]})
         outside_write = self.FakeRequirement("write_file", {"path": str(self.outside), "content": "x"})
         self._approve([dangerous, outside_write], emitter)
         self.assertEqual(dangerous.outcome, "rejected:用户拒绝")
@@ -480,14 +477,14 @@ class ApprovalTest(unittest.TestCase):
 
     def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         emitter = self.FakeEmitter(False)
-        dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        dangerous = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "."]})
         # 永不询问档（never）：全权限下危险命令同样直接拒绝并回填模型，不询问、不中止。
         self.assertIsNone(self._approve([dangerous], emitter, mode=MODE_FULL, approval=APPROVAL_NEVER))
         self.assertEqual(emitter.asked, [])
-        self.assertIn("强制删除", dangerous.outcome)
+        self.assertIn("删除关键路径", dangerous.outcome)
 
         # 越界才问档（on-request）：询问一次，拒绝只废这次调用。
-        dangerous_ask = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "x"]})
+        dangerous_ask = self.FakeRequirement("run_shell_command", {"args": [FORCED, "-f", "."]})
         self._approve([dangerous_ask], emitter, mode=MODE_FULL, approval=APPROVAL_ON_REQUEST)
         self.assertEqual(dangerous_ask.outcome, "rejected:用户拒绝")
         self.assertEqual(len(emitter.asked), 1)
@@ -977,13 +974,13 @@ class AgentLoopTest(unittest.TestCase):
 
     def test_dangerous_commands_ask_and_refusal_continues(self) -> None:
         self.enter_workspace()
-        plain_forced = {"args": [FORCED, "-f", "aaa-loop-not-there"]}
-        _, emitter, _ = self.intercept([tool_call("run_shell_command", plain_forced)], True)
+        plain_forced = {"args": [FORCED, "-f", "."]}
+        _, emitter, _ = self.intercept([tool_call("run_shell_command", plain_forced)], False)
         self.assertEqual([name for name, _ in emitter.asked], ["run_shell_command"])
-        self.assertIn("强制删除", emitter.asked[0][1])
+        self.assertIn("删除关键路径", emitter.asked[0][1])
         # 经 sudo 或脚本解释器包装的同样要问；拒绝后动作不执行，本轮继续。
-        for argv in (plain_forced, {"args": ["sudo", FORCED, "-f", "x"]},
-                     {"args": ["sh", "-x", "-c", FORCED + " -f aaa-loop-not-there"]}):
+        for argv in (plain_forced, {"args": ["sudo", FORCED, "-f", "."]},
+                     {"args": ["sh", "-x", "-c", FORCED + " -f ."]}):
             summary, emitter, model = self.intercept([tool_call("run_shell_command", argv)], False)
             self.assertEqual([name for name, _ in emitter.asked], ["run_shell_command"])
             self.assertEqual(len(model.invocations), 2)
@@ -992,11 +989,11 @@ class AgentLoopTest(unittest.TestCase):
 
     def test_full_access_dangerous_commands_follow_approval_axis(self) -> None:
         self.enter_workspace()
-        dangerous = tool_call("run_shell_command", {"args": [FORCED, "-f", "aaa-full-access-nope"]})
+        dangerous = tool_call("run_shell_command", {"args": [FORCED, "-f", "."]})
         # 永不询问档（never）：全权限下危险命令不弹窗，直接拒绝并把理由回填模型，本轮继续。
         summary, emitter, model = self.intercept([dangerous], True, MODE_FULL, approval=APPROVAL_NEVER)
         self.assertEqual(emitter.asked, [])
-        self.assertTrue(any("强制删除" in result for result in self.tool_results(model)), self.tool_results(model))
+        self.assertTrue(any("删除关键路径" in result for result in self.tool_results(model)), self.tool_results(model))
         self.assertEqual(len(model.invocations), 2)
         self.assertFalse(summary.get("aborted"))
         # 越界才问档（on-request）：弹窗询问一次；拒绝只废这次调用。

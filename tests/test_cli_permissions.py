@@ -187,7 +187,7 @@ class DangerousCommandFullAccessBoundaryTest(unittest.TestCase):
 
     def test_judge_dangerous_command_follows_approval_axis_in_full_access(self) -> None:
         ws = Path.cwd().resolve()
-        rm_args = {"args": ["rm", "-rf", "tmp_dir"]}
+        rm_args = {"args": ["rm", "-rf", "."]}
 
         # 全权限：on-request / hitl 弹确认，never 直接拒绝（静默绝不扩权）。
         self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_ON_REQUEST)[0], JUDGE_CONFIRM)

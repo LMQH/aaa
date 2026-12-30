@@ -806,7 +806,7 @@ class EmitterCapabilitySeamTest(unittest.TestCase):
         from aaa.boundary.policy import APPROVAL_NEVER, APPROVAL_ON_REQUEST, MODE_FULL
 
         req_never = SimpleNamespace(
-            tool_execution=ToolExecution(tool_name="run_shell_command", tool_args={"args": ["rm", "-rf", "x"]}),
+            tool_execution=ToolExecution(tool_name="run_shell_command", tool_args={"args": ["rm", "-rf", "."]}),
             confirm=mock.Mock(),
             reject=mock.Mock(),
         )

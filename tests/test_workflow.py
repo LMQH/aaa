@@ -582,8 +582,29 @@ class WorkflowTest(unittest.TestCase):
             runtime.prepare(owner, "scripted_wf")
         self.assertIn("校验失败", str(caught.exception))
 
+    def test_command_approval_runs_only_once_in_the_judged_workspace(self):
+        from aaa.sandbox import SandboxProbe, SandboxResult
+
+        sandbox = mock.Mock()
+        sandbox.probe.return_value = SandboxProbe(available=True)
+        sandbox.run.return_value = SandboxResult(status="ok", exit_code=0)
+        ask = mock.Mock(side_effect=[False, True])
+        runtime = self.runtime({}, sandbox=sandbox, approval="on-request", ask_approval=ask)
+        owner = ("u", "s")
+        cmd = "rd /s /q ." if os.name == "nt" else "rm -rf ."
+        runtime.register(owner, {"name": "purge", "steps": [
+            {"kind": "command", "name": "check", "command": cmd}]})
+        denied = self.run_foreground(runtime, owner, "purge", "go")
+        sandbox.run.assert_not_called()
+        self.assertIn("用户拒绝", denied["reasons"][0])
+        self.run_foreground(runtime, owner, "purge", "go")
+        self.assertEqual(ask.call_count, 2)
+        sandbox.run.assert_called_once()
+        self.assertEqual(sandbox.run.call_args.kwargs["cwd"], self.root.resolve())
+        self.assertEqual(sandbox.run.call_args.kwargs["policy"], sandbox_policy("workspace-write", self.root))
+
     def test_dangerous_command_and_no_sandbox_degradation_are_hard_denied(self):
-        danger_cmd = "rd /s /q nonexistent_aaa_test" if os.name == "nt" else "rm -rf /tmp/nonexistent_aaa_test"
+        danger_cmd = "rd /s /q ." if os.name == "nt" else "rm -rf ."
         definition = {"name": "danger_wf", "steps": [
             {"kind": "command", "name": "bad", "command": danger_cmd}]}
         runtime = self.runtime({})
@@ -591,7 +612,7 @@ class WorkflowTest(unittest.TestCase):
         runtime.register(owner, definition)
         result = self.run_foreground(runtime, owner, "danger_wf", "go")
         self.assertTrue(result["reasons"], result)
-        self.assertIn("强制删除", result["reasons"][0])
+        self.assertIn("删除关键路径", result["reasons"][0])
         script_def = {"name": "nosb_wf", "scripts": {"ok.py": "print('hi')\n"},
                       "steps": [{"kind": "command", "name": "s1", "script": "ok.py"}]}
         runtime2 = self.runtime({}, sandbox_available=False)

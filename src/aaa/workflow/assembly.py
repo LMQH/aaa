@@ -298,11 +298,12 @@ class WorkflowAssembler:
                     approved = await asyncio.to_thread(
                         ask_approval, f"command:{label}", {"command": cmd}, reason,
                     )
-                    if not approved:
-                        verdict, reason = "deny", reason or "用户拒绝"
-                elif verdict != JUDGE_ALLOW:
-                    pass
+                    if approved:
+                        verdict = JUDGE_ALLOW
+                    else:
+                        verdict, reason = "deny", "用户拒绝"
                 if verdict != JUDGE_ALLOW:
+                    reason = reason or "未获批准"
                     text = denied_text(reason)
                     reasons.append(text)
                     event("command_denied", f"{label} · {reason[:160]}")

@@ -1106,7 +1106,7 @@ def approve_requirements(
                     read_only_tool=read_only_tool,
                     always_ask=always_ask,
                 )
-                if verdict == JUDGE_DENY:
+                if verdict == JUDGE_DENY or (verdict != JUDGE_ALLOW and not supports_approval_prompt):
                     deny_req(reason or "策略拒绝")
                     continue
                 if verdict == JUDGE_ALLOW:

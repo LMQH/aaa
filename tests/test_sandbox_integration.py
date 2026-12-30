@@ -191,7 +191,7 @@ class UnifiedToolSurfaceAndPolicyTest(unittest.TestCase):
             self.assertEqual(judge("write_file", {"path": "a.txt"}, ws, MODE_READ, approval=APPROVAL_NEVER)[0], JUDGE_DENY)
 
             # 危险命令在全模式（含 danger-full-access）统一按交互偏好轴处理
-            rm_args = {"args": ["rm", "-rf", "src"]}
+            rm_args = {"args": ["rm", "-rf", "."]}
             self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_ON_REQUEST)[0], JUDGE_CONFIRM)
             self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_HITL)[0], JUDGE_CONFIRM)
             self.assertEqual(judge("run_shell_command", rm_args, ws, MODE_FULL, approval=APPROVAL_NEVER)[0], JUDGE_DENY)

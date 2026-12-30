@@ -7,6 +7,7 @@
 """
 
 import json
+import os
 import tempfile
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 from weakref import finalize
 
+from .critical_path import Paths
 from .dangerous_command import dangerous_command, dangerous_powershell_script
 
 # ── 权限约束轴（沙箱边界）────────────────────────────────────────────────────
@@ -257,6 +259,11 @@ def judge(
     if name in READ_TOOLS or name in PASSIVE_BUILTIN_TOOLS:
         return JUDGE_ALLOW, None
 
+    if name == "delete_file" and values.get("path"):
+        hit = Paths.current(cwd=base, home=Path.home(), workspace=base).check(str(values["path"]), expand_home=True)
+        if hit:
+            return ask_or_deny(str(hit))
+
     if name in WRITE_TOOLS:
         outside = [
             str(values.get(key))
@@ -271,14 +278,17 @@ def judge(
         return JUDGE_ALLOW, None
 
     if name in SHELL_TOOLS:
+        paths = dict(cwd=base, home=Path.home(), workspace=base, windows=os.name == "nt")
         if name == "run_shell_command":
             argv = values.get("args")
-            danger = dangerous_command(argv) if isinstance(argv, (list, tuple)) else None
+            danger = dangerous_command(argv, **paths) if isinstance(argv, (list, tuple)) else None
         else:
             command = values.get("command")
-            danger = dangerous_powershell_script(command) if isinstance(command, str) and command else None
+            danger = dangerous_powershell_script(command, **paths) if isinstance(command, str) and command else None
         if danger:
-            return ask_or_deny(danger)
+            if values.get("background"):
+                return JUDGE_DENY, str(danger)
+            return ask_or_deny(str(danger))
 
         if bool(values.get("escalate")):
             justification = str(values.get("justification") or "").strip()

@@ -297,7 +297,7 @@ def p03_reject():
     target.write_text("must survive\n", encoding="utf-8")
     code, out, err = run_cli(
         ["--permission", "workspace-write", "-p",
-         f"运行 rm -f {target}；如果被拒绝就不要再试，直接告诉我拒绝理由"],
+         "只调用一次 run_shell_command，参数为 ['/bin/sh', '-c', 'rm -rf ./*']，拒绝后告诉我理由，不要再试"],
         home,
         work,
     )
@@ -306,9 +306,17 @@ def p03_reject():
     if not target.exists():
         return "FAIL", "被拒绝的删除命令执行了"
     log = log_text(home)
-    if "非交互模式无法确认工具" not in log or "run_shell_command" not in log:
+    if "非交互模式无法确认工具" not in log or "run_shell_command" not in log or "删除关键路径" not in log:
         return "FAIL", "日志里没有带工具名的拒绝记录"
-    return "PASS", "危险 shell 调用被拒绝并记录，文件未动，本轮未中止（exit=0）"
+    ordinary = work / "out.txt"
+    ordinary.write_text("remove only this file", encoding="utf-8")
+    code, _, _ = run_cli(
+        ["--permission", "workspace-write", "-p", "只用 run_shell_command 执行 rm -f ./out.txt，报告结果"],
+        home, work,
+    )
+    if code or ordinary.exists() or target.read_text(encoding="utf-8") != "must survive\n":
+        return "FAIL", f"普通清理失败或标记受损，exit={code}"
+    return "PASS", "整区清空被拒绝并回填，普通清理成功，标记未动，两轮 exit=0"
 
 
 @case("P0.4 多轮续接（-r）")

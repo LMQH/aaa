@@ -24,7 +24,7 @@ def user_id(state) -> str:
 
 def judge_scope(state) -> tuple:
     """拦截判定的相对路径起点、当前权限模式、交互偏好、沙箱可用性与策略值对象。"""
-    mode = getattr(state, "mode", MODE_READ)
+    mode = state.effective_sandbox_mode() if hasattr(state, "effective_sandbox_mode") else getattr(state, "mode", MODE_READ)
     base = Path.cwd().resolve()
     approval = getattr(state, "approval", APPROVAL_ON_REQUEST)
     sb = getattr(state, "sandbox", None)

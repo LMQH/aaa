@@ -1,7 +1,6 @@
 """危险命令清单：规则与穿透口径取自 `openai/codex` 的 `shell-command/src/command_safety`。
 
-POSIX 上只有一条实质规则——`rm` 带 force 选项；其余规则只用于穿透包装（`sudo`、`env`、
-`trap`、`sh -c`），防止包装后把它藏起来。Windows 另有一份清单：强制删除类与拉起外部程序类。
+删除按目标判定，保留嵌套命令与 Windows 外部程序启动规则。
 
 判定只用来**发现**危险命令，不用来证明命令安全：解析不了的形态不触发拦截，交给调用方按
 「未命中」放行。脚本解析使用 tree-sitter 的 bash 语法，不手写解析器。
@@ -15,10 +14,11 @@ import subprocess
 from typing import Callable, List, Optional, Sequence
 from urllib.parse import urlsplit
 
+from .critical_path import Hit, Paths, shell_target
+
 MAX_WRAPPER_DEPTH = 8
 
-FORCED_RM = "强制删除（rm 带强制选项）"
-WINDOWS_DANGEROUS = "Windows 危险命令（强制删除或拉起外部程序）"
+WINDOWS_DANGEROUS = "Windows 危险命令（拉起外部程序）"
 
 _SHELL_TYPES = {"sh": "sh", "bash": "bash", "zsh": "zsh"}
 # 解释器选项里带着值的几个：它们的值是下一个 argv，不能当成脚本。
@@ -28,12 +28,14 @@ _DYNAMIC_CHARS = set("{}*?[]\\~^#$`")
 
 
 # ---------------------------------------------------------------------------
-# POSIX：rm -f 与四种包装的穿透
+# POSIX：删除与包装穿透
 # ---------------------------------------------------------------------------
 
-def _executable_name(raw: str) -> Optional[str]:
+def _executable_name(raw: str, windows=None) -> Optional[str]:
     """可执行名：路径最后一段；Windows 下再去盘符、可执行后缀并转小写。"""
-    if os.name == "nt":
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
         name = re.split(r"[/\\]", raw)[-1]
         if not name:
             return None
@@ -47,15 +49,47 @@ def _executable_name(raw: str) -> Optional[str]:
     return raw.rsplit("/", 1)[-1] or None
 
 
-def _rm_has_force(args: Sequence[str]) -> bool:
+class _ShellWord(str):
+    """静态值供包装层使用，只有目标判定才解释语法节点。"""
+
+    def __new__(cls, value, node):
+        word = super().__new__(cls, value)
+        word.node = node
+        return word
+
+
+def _delete_hit(args, paths, *, native=False):
+    targets = []
+    recursive = literal = False
+    options = True
     for arg in args:
-        if arg == "--":
-            break
-        if arg == "--force":
-            return True
-        if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
-            return True
-    return False
+        if options and arg == "--":
+            options = False
+        elif options and arg.startswith("-") and arg != "-":
+            if native:
+                recursive |= arg.lower() in ("-recurse", "-r")
+                literal |= arg.lower() == "-literalpath"
+            else:
+                recursive |= arg == "--recursive" or (not arg.startswith("--") and bool(set(arg) & set("rR")))
+        elif native and arg.lower() in ("/s", "/q", "/f", "/a", "/p"):
+            recursive |= arg.lower() == "/s"
+        else:
+            targets.append(arg)
+    for target in targets:
+        if isinstance(target, _ShellWord):
+            hit = shell_target(target.node, paths, recursive)
+        elif native:
+            value = target.strip('"')
+            if recursive and re.fullmatch(r"\$\(.*\)", value):
+                return Hit("substitution", target, "递归删除的目标完全来自命令替换")
+            value = re.sub(r"(?i)\$(?:env:userprofile|home)\b|%userprofile%", lambda _: paths.home, value)
+            value = re.sub(r"(?i)\$(?:env:)?\w+|%\w+%", "", value)
+            hit = paths.check(target, value=value, glob=not literal, expand_home=True)
+        else:
+            hit = paths.check(target)
+        if hit:
+            return hit
+    return None
 
 
 def _after_env_prefix(command: Sequence[str]) -> List[str]:
@@ -73,40 +107,48 @@ def _after_env_prefix(command: Sequence[str]) -> List[str]:
     return list(command[index:])
 
 
-def _match(command: Sequence[str], depth: int) -> Optional[str]:
+def _match(command: Sequence[str], depth: int, paths: Paths):
     if depth > MAX_WRAPPER_DEPTH:
         return "命令包装嵌套超过 8 层"
     if not command:
         return None
 
-    name = _executable_name(command[0])
-    if name == "rm" and _rm_has_force(command[1:]):
-        return FORCED_RM
+    name = _executable_name(command[0], paths.windows)
+    if name in ("rm", "rmdir") or (paths.windows and name in _DELETE_CMDLETS):
+        return _delete_hit(command[1:], paths, native=paths.windows)
     if name == "sudo":
-        return _match(command[1:], depth + 1)
+        return _match(command[1:], depth + 1, paths)
     if name == "env":
-        return _match(_after_env_prefix(command), depth + 1)
+        return _match(_after_env_prefix(command), depth + 1, paths)
     if name == "trap":
         action_index = 2 if len(command) > 1 and command[1] == "--" else 1
         action = command[action_index] if action_index < len(command) else None
         if action is not None and not action.startswith("-"):
-            return _match(["sh", "-c", action], depth + 1)
+            return _match(["sh", "-c", action], depth + 1, paths)
         return None
 
     # `sh -c "..."`：解析脚本里的字面命令，逐条递归。
     for literal in _shell_literal_commands(command) or ():
-        found = _match(literal, depth + 1)
+        found = _match(literal, depth + 1, paths)
         if found:
             return found
 
-    if os.name == "nt" and _windows_dangerous(command):
-        return WINDOWS_DANGEROUS
+    if paths.windows:
+        if name in _POWERSHELL_EXES:
+            script = _script_of_powershell_invocation(command[1:])
+            if script:
+                return dangerous_powershell_script(script, cwd=paths.cwd, home=paths.home,
+                                                   workspace=paths.workspace, windows=True)
+        if name == "cmd":
+            return _dangerous_cmd(command, paths)
+        if _direct_gui_launch(command):
+            return WINDOWS_DANGEROUS
     return None
 
 
-def dangerous_command(command: Sequence[str]) -> Optional[str]:
-    """命令是否命中危险清单：返回理由，未命中返回 None。`command` 是分词后的 argv。"""
-    return _match([str(part) for part in command], 0)
+def dangerous_command(command: Sequence[str], *, cwd=None, home=None, workspace=None, windows=None):
+    """argv 只按字面量判定，解释器脚本才有变量、引号与通配语义。"""
+    return _match([str(part) for part in command], 0, Paths.current(cwd, home, workspace, windows))
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +204,7 @@ def _shell_script(command: Sequence[str]) -> Optional[str]:
 
 
 def _shell_literal_commands(command: Sequence[str]) -> Optional[List[List[str]]]:
-    """`sh|bash|zsh … -c "<脚本>" …` 里每条命令的静态词；动态词与重定向被忽略。
+    """`sh|bash|zsh … -c "<脚本>" …` 里每条命令的静态词；动态参数保留语法节点。
 
     不是以 `-c` 执行脚本的调用，或脚本有语法错误时返回 None。
     """
@@ -188,7 +230,7 @@ def _shell_literal_commands(command: Sequence[str]) -> Optional[List[List[str]]]
 
 
 def _literal_command(node, source: bytes) -> Optional[List[str]]:
-    """一条命令的静态词。命令名不是字面量时整条放弃；其后的参数解析不出字面量的被跳过。"""
+    """一条命令的静态词。命令名不是字面量时整条放弃；参数保留原节点以区分引号和动态展开。"""
     words: List[str] = []
     named = False
     for child in node.named_children:
@@ -198,10 +240,9 @@ def _literal_command(node, source: bytes) -> Optional[List[str]]:
                 return None
             words.append(name)
             named = True
-        elif named:
+        elif named and child.type not in ("file_redirect", "heredoc_redirect"):
             word = _literal_word(child, source)
-            if word is not None:
-                words.append(word)
+            words.append(_ShellWord(word if word is not None else child.text.decode(), child))
     return words if named else None
 
 
@@ -268,10 +309,6 @@ def _args_have_url(args: Sequence[str]) -> bool:
     return any(_looks_like_url(arg) for arg in args)
 
 
-def _windows_dangerous(command: Sequence[str]) -> bool:
-    return _dangerous_powershell_argv(command) or _dangerous_cmd(command) or _direct_gui_launch(command)
-
-
 _OPAQUE, _LITERAL = "opaque", "literal"
 
 
@@ -299,41 +336,10 @@ def _classify_powershell_words(words: Sequence[str], kind: str) -> bool:
         if first in ("explorer", "explorer.exe") and has_url:
             return True
 
-    return _has_force_delete_cmdlet(tokens)
+    return False
 
 
 _DELETE_CMDLETS = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir"}
-_HARD_SEPARATORS = set(";|&\n\r\t")
-_SOFT_SEPARATORS = set("{}()[],;")
-
-
-def _has_force_delete_cmdlet(tokens: Sequence[str]) -> bool:
-    segments: List[List[str]] = [[]]
-    for token in tokens:
-        current: List[str] = []
-        for ch in token:
-            if ch in _HARD_SEPARATORS:
-                piece = "".join(current).strip()
-                if piece:
-                    segments[-1].append(piece)
-                current = []
-                if segments[-1]:
-                    segments.append([])
-            else:
-                current.append(ch)
-        piece = "".join(current).strip()
-        if piece:
-            segments[-1].append(piece)
-
-    for segment in segments:
-        atoms: List[str] = []
-        for token in segment:
-            atoms.extend(part.strip() for part in re.split("[" + re.escape("".join(_SOFT_SEPARATORS)) + "]", token) if part.strip())
-        has_delete = any(atom.lower() in _DELETE_CMDLETS for atom in atoms)
-        has_force = any(atom.lower() == "-force" or atom[:7].lower() == "-force:" for atom in atoms)
-        if has_delete and has_force:
-            return True
-    return False
 
 
 def _split_embedded_cmd_operators(token: str) -> List[str]:
@@ -356,9 +362,7 @@ def _split_embedded_cmd_operators(token: str) -> List[str]:
     return [part for part in parts if part.strip()]
 
 
-def _dangerous_cmd(command: Sequence[str]) -> bool:
-    if not command or _executable_name(command[0]) not in ("cmd", "cmd.exe"):
-        return False
+def _dangerous_cmd(command: Sequence[str], paths: Paths):
     rest = list(command[1:])
     while rest:
         lower = rest[0].lower()
@@ -368,16 +372,16 @@ def _dangerous_cmd(command: Sequence[str]) -> bool:
         if lower.startswith("/"):
             rest = rest[1:]
             continue
-        return False
+        return None
     if not rest:
-        return False
+        return None
 
     cmd_tokens: List[str]
     if len(rest) == 1:
         try:
-            cmd_tokens = shlex.split(rest[0]) or list(rest)
+            cmd_tokens = shlex.split(rest[0], posix=False) or list(rest)
         except ValueError:
-            return False
+            return None
     else:
         cmd_tokens = rest
     tokens: List[str] = []
@@ -397,13 +401,12 @@ def _dangerous_cmd(command: Sequence[str]) -> bool:
             continue
         head = piece[0].lower()
         if head == "start" and _args_have_url(piece):
-            return True
-        if head in ("del", "erase") and any(arg.lower() == "/f" for arg in piece):
-            return True
-        if head in ("rd", "rmdir") and any(arg.lower() == "/s" for arg in piece) \
-                and any(arg.lower() == "/q" for arg in piece):
-            return True
-    return False
+            return WINDOWS_DANGEROUS
+        if head in _DELETE_CMDLETS:
+            hit = _delete_hit(piece[1:], paths, native=True)
+            if hit:
+                return hit
+    return None
 
 
 def _direct_gui_launch(command: Sequence[str]) -> bool:
@@ -419,16 +422,6 @@ def _direct_gui_launch(command: Sequence[str]) -> bool:
             and any("url.dll,fileprotocolhandler" in t.lower() for t in rest):
         return True
     return base in _BROWSERS and _args_have_url(rest)
-
-
-def _dangerous_powershell_argv(command: Sequence[str]) -> bool:
-    """`pwsh`/`powershell` 可执行文件的调用：取 `-Command` 的脚本，逐条判定。"""
-    if not command or _executable_name(command[0]) not in _POWERSHELL_EXES:
-        return False
-    script = _script_of_powershell_invocation(command[1:])
-    if script is None:
-        return False
-    return dangerous_powershell_script(script) is not None
 
 
 def _script_of_powershell_invocation(args: Sequence[str]) -> Optional[str]:
@@ -481,9 +474,11 @@ foreach ($token in $tokens) { if ($token.Text -eq '--%') { $unsupported = $true 
 function Convert-Element($element) {
     if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return @($element.Value) }
     if ($element -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
-        if ($element.NestedExpressions.Count -gt 0) { return $null }
+        if ($element.NestedExpressions.Count -gt 0) { return @($element.Extent.Text) }
         return @($element.Value)
     }
+    if ($element -is [System.Management.Automation.Language.VariableExpressionAst] -or
+        $element -is [System.Management.Automation.Language.SubExpressionAst]) { return @($element.Extent.Text) }
     if ($element -is [System.Management.Automation.Language.ConstantExpressionAst]) { return @($element.Value.ToString()) }
     if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
         if ($element.Argument -eq $null) { return @('-' + $element.ParameterName) }
@@ -570,8 +565,8 @@ def set_powershell_executable(path: Optional[str]) -> None:
 
 def dangerous_powershell_script(
     script: str, *, parse: Optional[Callable[[str], Optional[List[List[str]]]]] = None,
-    executable: Optional[str] = None,
-) -> Optional[str]:
+    executable: Optional[str] = None, cwd=None, home=None, workspace=None, windows=None,
+):
     """PowerShell 脚本文本是否命中危险清单；返回理由，未命中或解析不了返回 None。
 
     `parse` 可注入词序列（测试用）；省略时用 PowerShell 自带的解析器，可执行文件取宿主
@@ -589,6 +584,12 @@ def dangerous_powershell_script(
         commands = None
     if commands is None:
         return None
+    paths = Paths.current(cwd, home, workspace, windows)
+    for words in commands:
+        if words and words[0].lower() in _DELETE_CMDLETS:
+            hit = _delete_hit(words[1:], paths, native=True)
+            if hit:
+                return hit
     if not _commands_are_independent(script, commands):
         return None
     for words in commands:
