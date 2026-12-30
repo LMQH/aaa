@@ -121,6 +121,7 @@ from .run import (
     code_theme_for,
     markdown_theme,
     stream_run,
+    tool_action,
 )
 from .session_coordinator import (
     _BACKGROUND_PROMPT,
@@ -1280,7 +1281,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         _emit_startup_error(options, str(exc), error_type, error_id)
         print(f"{GLYPH['fail']} {display_message(str(exc), error_type, error_id, fallback='启动失败')}",
               file=sys.stderr)
-        print("修好配置文件后再启动；程序不会覆盖它。", file=sys.stderr)
+        print("请用备份恢复该文件后重新启动。原文件未被覆盖。", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
     first_setup = config is None
     if first_setup:
@@ -1853,14 +1854,10 @@ def _run_application(
                 # stage 由事件显式迁移（controller._track_tools），这里只做状态名到文案的映射。
                 label = STAGE_LABELS.get(controller.stage)
                 if controller.stage == "tooling":
-                    label = controller.current_tool or TOOL_FALLBACK_LABEL
+                    label = tool_action(controller.current_tool) if controller.current_tool else TOOL_FALLBACK_LABEL
                 elif controller.stage == "activity":
                     # 轮末活动标签（压缩上下文 / 整理记忆 / 压缩工具结果 / 钩子名）
                     label = controller.current_activity or "正在收尾…"
-                elif label == "思考中…" and str(settings.get("ui.thinking_detail")) == "summary":
-                    tokens = int(getattr(controller, "thinking_tokens", 0) or 0)
-                    if tokens > 0:
-                        label = f"思考中… · 已思考 {tokens} 词元"
                 parts.append(f"{_motion_glyph(motion)} {label} · {controller.elapsed_seconds()}s")
             if controller.queue:
                 parts.append(f"排队 {len(controller.queue)}")

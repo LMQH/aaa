@@ -102,7 +102,7 @@ class PermissionsCommandTest(unittest.TestCase):
             sandbox_probe=lambda: SandboxProbe(available=False, backend=None, reason="缺少 bwrap", hint="安装 bubblewrap"),
         )
         line_bad = perm_cmd.sandbox_status_line(bad_state)
-        self.assertIn("无沙箱降级", line_bad)
+        self.assertIn("无系统隔离", line_bad)
         self.assertIn("缺少 bwrap", line_bad)
         self.assertIn("安装 bubblewrap", line_bad)
 

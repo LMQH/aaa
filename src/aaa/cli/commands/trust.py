@@ -1,4 +1,4 @@
-"""`/trust`：查看或撤销项目级代码扩展的仓库信任。"""
+"""`/trust`：查看或撤销项目级代码扩展的文件夹信任。"""
 
 from pathlib import Path
 
@@ -19,7 +19,7 @@ def _trust_value(value: str) -> str:
 
 
 def _trust_command(state: AppState, argument: str) -> None:
-    """查看或撤销项目级代码扩展的仓库信任；撤销下次启动生效。"""
+    """查看或撤销项目级代码扩展的文件夹信任；撤销下次启动生效。"""
     settings = state.settings
     project = project_dirs() if bool(settings.get("project.enabled")) else None
     entries = trust_mod.entries()
@@ -29,10 +29,10 @@ def _trust_command(state: AppState, argument: str) -> None:
 
     if sub:
         if sub != "revoke":
-            emit(state, "用法：/trust 或 /trust revoke <序号|仓库路径>")
+            emit(state, "用法：/trust 或 /trust revoke <序号|文件夹路径>")
             return
         if not rest:
-            emit(state, "用法：/trust revoke <序号|仓库路径>")
+            emit(state, "用法：/trust revoke <序号|文件夹路径>")
             return
         roots = sorted(entries)
         target = None
@@ -75,11 +75,11 @@ def _trust_command(state: AppState, argument: str) -> None:
             for kind in trust_mod.KINDS
         ])
     emit(state)
-    emit(state, f"已信任仓库（{len(entries)}）", "bold")
+    emit(state, f"已信任文件夹（{len(entries)}）", "bold")
     if not entries:
         emit(state, "  无")
         return
-    _table(state, ["#", "仓库", "授权"], [
+    _table(state, ["#", "文件夹", "授权"], [
         [
             str(number),
             sanitize(root),

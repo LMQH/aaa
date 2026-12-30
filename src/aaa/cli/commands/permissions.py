@@ -1,4 +1,4 @@
-"""`/permissions`：统一权限与沙箱控制面。
+"""`/permissions`：统一安全设置控制面。
 
 单入口同时呈现 OS 沙箱实况、3 档高频场景预设与「沙箱写边界 / 审批偏好」双轴微调；
 切换后立即生效并写盘成为后续启动默认。切入 `danger-full-access` 前提供一次二次确认。
@@ -38,13 +38,13 @@ MODE_DESCRIPTIONS = {
 APPROVAL_DESCRIPTIONS = {
     APPROVAL_HITL: "人主导：关键写与命令前均确认",
     APPROVAL_ON_REQUEST: "边界内静默（推荐）：越界、提权与危险命令才问",
-    APPROVAL_NEVER: "彻底静默：不弹窗（受限模式越界硬拒；全权限交互主会话直放）",
+    APPROVAL_NEVER: "不弹窗，需要确认的操作直接拒绝",
 }
 
 PRESETS = (
-    ("只读浏览", MODE_READ, APPROVAL_ON_REQUEST, "read-only · on-request · 禁写文件，适合安全审阅"),
-    ("工作区协作（推荐）", MODE_WRITE, APPROVAL_ON_REQUEST, "workspace-write · on-request · 区内放行，越界/危险才问"),
-    ("全权限放行", MODE_FULL, APPROVAL_ON_REQUEST, "danger-full-access · on-request · 关闭写隔离，仅危险命令确认"),
+    ("仅查看", MODE_READ, APPROVAL_ON_REQUEST, "不修改文件，适合阅读和检查"),
+    ("当前文件夹可写（默认）", MODE_WRITE, APPROVAL_ON_REQUEST, "允许日常修改，越界或危险操作需确认"),
+    ("完全开放", MODE_FULL, APPROVAL_ON_REQUEST, "可修改文件夹外的文件，允许运行任意命令"),
 )
 
 
@@ -62,10 +62,10 @@ def sandbox_status_line(state: AppState) -> str:
     if probe.available:
         backend = _BACKEND_LABELS.get(str(probe.backend or ""), str(probe.backend or "OS 沙箱"))
         protected = " ".join(READONLY_SUBDIRS)
-        return f"沙箱：{backend} 可用 · 只读保护 {protected} · {current}"
+        return f"只读保护 {protected} · {current} · {backend} 可用"
     detail = probe.reason or "平台不支持"
     hint = f"（{probe.hint}）" if probe.hint else ""
-    return f"沙箱：无沙箱降级（{detail}）{hint} · {current}"
+    return f"无系统隔离（{detail}）{hint} · {current}"
 
 
 def _theme(state: AppState) -> str:
@@ -121,7 +121,7 @@ def _permissions_menu(state: AppState) -> None:
                 default_val = token
             icon = SANDBOX_MODE_GLYPHS.get(mode_val, GLYPH["mode"])
             items.append(picker.Item(token, f"{icon} {label}", desc))
-        items.append(picker.Item(None, "自定义双轴（单项微调并设为启动默认）", header=True))
+        items.append(picker.Item(None, "高级设置（单项微调并设为启动默认）", header=True))
         mode_icon = SANDBOX_MODE_GLYPHS.get(state.mode, GLYPH["mode"])
         items.append(picker.Item(
             ("axis", "mode"),
@@ -136,7 +136,7 @@ def _permissions_menu(state: AppState) -> None:
 
         picked = _menu(
             state,
-            "权限与沙箱",
+            "安全设置",
             items,
             default=default_val,
             subtitle=sandbox_status_line(state),

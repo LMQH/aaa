@@ -227,14 +227,14 @@ def _own_interrupt():
 
 
 def _trust_ask(state: AppState) -> Callable:
-    """进入未信任仓库时的合并信任询问：文件清单先打印出来再选，Esc 与 Ctrl-C 都按「不加载」。"""
-    choices = (("不加载", "deny"), ("仅信任当前内容", "once"), ("始终信任此仓库", "always"))
+    """进入未信任文件夹时的合并信任询问：文件清单先打印出来再选，Esc 与 Ctrl-C 都按「不加载」。"""
+    choices = (("不加载", "deny"), ("仅信任当前内容", "once"), ("始终信任此文件夹", "always"))
     theme = str(state.settings.get("ui.theme"))
 
     def ask(kinds, text: str) -> str:
         print(text)
         picked = picker.choose(
-            "是否加载这个仓库的项目级扩展？",
+            "是否加载这个文件夹的项目级扩展？",
             [picker.Item(policy, label) for label, policy in choices],
             default="deny", subtitle="Enter 选择 · Esc 不加载", theme=theme,
         )

@@ -49,8 +49,10 @@ def load_config(settings: Settings) -> Optional[Dict]:
     except FileNotFoundError:
         settings.remember_file(SECRET_FILE, None)
         return None
-    except Exception as exc:
-        raise ConfigError(f"无法解析 {SECRET_FILE}：{exc}")
+    except (yaml.YAMLError, UnicodeError):
+        raise ConfigError(f"{SECRET_FILE} 格式损坏，无法读取") from None
+    except OSError:
+        raise ConfigError(f"无法读取 {SECRET_FILE}，请检查文件权限") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{SECRET_FILE} 顶层必须是映射")
     config = normalize_config(data, settings)

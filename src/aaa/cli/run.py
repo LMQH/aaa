@@ -56,7 +56,7 @@ from ..runtime.workflow_tools import (
 )
 from . import picker
 from .compaction import ACTIVITY_LABELS, format_compacted_detail
-from .errors import display_message, identify_event, identify_exc
+from .errors import display_message, identify_event, identify_exc, safe_text
 from .render import MarkdownStream, render_diff, sanitize
 from .ui import (
     GLYPH,
@@ -81,6 +81,18 @@ def _first_str(args: dict, *keys: str) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
+
+
+_ACTIONS = {
+    "read_file": "读取文件", "list_files": "查看目录", "grep": "搜索内容", "find": "搜索文件",
+    "write_file": "写入文件", "edit_file": "编辑文件", "move_file": "移动文件", "delete_file": "删除文件",
+    "web_search": "检索网页", "web_fetch": "读取网页", **dict.fromkeys(SHELL_TOOLS, "执行命令"),
+}
+_MERGE_READS = READ_TOOLS | {"web_search", "web_fetch"}
+
+
+def tool_action(name: str) -> str:
+    return _ACTIONS.get(name, name)
 
 
 def tool_summary(name: str, args) -> str:
@@ -348,6 +360,8 @@ class HumanEmitter:
         self._theme_name = theme or (lambda: "default")
         self._settings_get = settings_get
         self._tool_summaries: Dict[str, str] = {}
+        self._reads: list[str] = []
+        self._read_kind = ""
         self._thinking_open = False
         self._thinking_col = 0
         self._thinking_started_output = False
@@ -413,7 +427,7 @@ class HumanEmitter:
         self.status.clear()
         self._close_thinking_stream()
         self._flush_markdown()
-        body = sanitize(text)
+        body = safe_text(text)
         if ansi and self.colors:
             body = f"{ansi}{body}\x1b[0m"
         self._write(("\n" if self.line_open else "") + body + "\n")
@@ -433,7 +447,7 @@ class HumanEmitter:
         self.status.clear()
         self._close_thinking_stream()
         self._flush_markdown()
-        body = sanitize(text)
+        body = safe_text(text)
         theme = str(self._theme_name())
         if self.colors:
             g_ansi = token_ansi(guide_token, theme)
@@ -510,11 +524,22 @@ class HumanEmitter:
                 text_token="dim",
             )
 
+    def _flush_reads(self) -> None:
+        if self._reads:
+            label = self._reads[0] if len(self._reads) == 1 else f"{tool_action(self._read_kind)} {len(self._reads)} 次"
+            self._guide_line("  ", GLYPH["ok"], f"{label} · Ctrl-O 查看详情")
+            self._reads.clear()
+
     def event(self, kind: str, **data) -> None:
         self._sync_theme()
+        if kind in ("tool_start", "tool_done"):
+            if data["tool"] != self._read_kind or data.get("error"):
+                self._flush_reads()
+        elif kind not in ("model_start", "model_done", "usage"):
+            self._flush_reads()
         theme = str(self._theme_name())
         if kind == "model_start":
-            self.status.update(f"  \x1b[2m{GLYPH['working']} Working…\x1b[0m")
+            self.status.update(f"  \x1b[2m{GLYPH['working']} 正在理解…\x1b[0m")
         elif kind == "model_fallback":
             primary = str(data.get("primary") or "主模型")
             target = str(data.get("model") or "备用模型")
@@ -562,10 +587,14 @@ class HumanEmitter:
                 self.line_open = True
         elif kind == "tool_start":
             key = str(data.get("call_id") or data["tool"])
-            summary = ellipsize(tool_summary(data["tool"], data.get("args")), 160)
+            name = data["tool"]
+            summary = tool_summary(name, data.get("args"))
+            if self._detail() != "verbose":
+                summary = tool_action(name) + summary.removeprefix(name)
+            summary = ellipsize(safe_text(summary), 160)
             self._tool_summaries[key] = summary
             detail = self._detail()
-            if detail == "minimal":
+            if detail == "minimal" or (detail == "compact" and name in _MERGE_READS):
                 return
             self._guide_line("  ", GLYPH["title"], summary, text_token="muted", guide_token="guide")
             if detail == "verbose":
@@ -592,7 +621,7 @@ class HumanEmitter:
                         text_token="dim", guide_token="guide",
                     )
                     rendered = render_diff(
-                        diff_text, width=self._terminal_width(), color=self.colors, max_lines=INLINE_DIFF_LINES,
+                        safe_text(diff_text), width=self._terminal_width(), color=self.colors, max_lines=INLINE_DIFF_LINES,
                     )
                     self._write(("" if self.line_open else "\n") + rendered)
                     self.line_open = False
@@ -606,7 +635,11 @@ class HumanEmitter:
             mark = GLYPH["fail"] if failed else GLYPH["ok"]
             status_token = "error" if failed else "success"
             detail = self._detail()
-            if detail == "minimal":
+            if detail != "verbose" and data["tool"] in _MERGE_READS and not failed:
+                self._read_kind = data["tool"]
+                self._reads.append(start_summary)
+                return
+            if detail == "minimal" or (failed and detail == "compact" and data["tool"] in _MERGE_READS):
                 self._styled_line(
                     f"  {mark} {start_summary} · {data['duration']:.1f}s{suffix}",
                     token_ansi(status_token, theme),
@@ -643,7 +676,7 @@ class HumanEmitter:
             err_text = str(data.get("error") or "error")
             first_err = ellipsize(err_text.splitlines()[0] if err_text.splitlines() else err_text, 120)
             detail = self._detail()
-            if detail == "minimal":
+            if detail == "minimal" or (detail == "compact" and data["tool"] in _MERGE_READS):
                 self._styled_line(
                     f"  {GLYPH['fail']} {start_summary} · {data['duration']:.1f}s · {first_err}",
                     token_ansi("error", theme),
@@ -752,6 +785,7 @@ class HumanEmitter:
 
     def preview_approval(self, name: str, args, description: Optional[str] = None) -> None:
         """审批预览：委派批次展示概览文本，其余工具展示语义摘要。"""
+        self._flush_reads()
         if description:
             for line in description.splitlines():
                 self._line(f"  {GLYPH['dot']} {sanitize(line)}")
@@ -773,6 +807,7 @@ class HumanEmitter:
         self.event("warning", message=message)
 
     def close(self) -> None:
+        self._flush_reads()
         self.status.clear()
         self._close_thinking_stream()
         self._flush_markdown()

@@ -12,6 +12,7 @@ import json
 
 from prompt_toolkit.utils import get_cwidth
 
+from .errors import safe_text
 from .render import render_diff, sanitize
 from .run import _args_diff
 from .ui import GLYPH, ellipsize
@@ -306,28 +307,28 @@ class ToolDetails:
         else:
             if record.get("description"):
                 lines.append("审批理由")
-                lines.extend(_wrap(sanitize(str(record["description"])), width))
+                lines.extend(_wrap(safe_text(str(record["description"])), width))
                 lines.append("")
             diff_text = _args_diff(record["tool"], record["args"] if isinstance(record["args"], dict) else None)
             args_text = _as_text(record["args"])
             if args_text:
                 lines.append("参数")
-                lines.extend(_wrap(sanitize(args_text), width))
+                lines.extend(_wrap(safe_text(args_text), width))
                 lines.append("")
             if record["error"]:
                 lines.append("错误")
-                lines.extend(_wrap(sanitize(_as_text(record["error"])), width))
+                lines.extend(_wrap(safe_text(_as_text(record["error"])), width))
                 lines.append("")
             if diff_text is not None:
                 lines.extend(_wrap("拟议修改片段（行号非文件行号，实际结果以工具返回为准）", width))
-                for line in render_diff(diff_text, width=width, color=False).splitlines():
+                for line in render_diff(safe_text(diff_text), width=width, color=False).splitlines():
                     style = _diff_row_style(line)
                     lines.extend((style, part) for part in _wrap(line, width))
                 lines.append("")
             result_text = _as_text(record["result"])
             if result_text:
                 lines.append("结果")
-                lines.extend(_wrap(sanitize(result_text), width))
+                lines.extend(_wrap(safe_text(result_text), width))
         while lines and lines[-1] == "":
             lines.pop()
         self._cache_key, self._cache_lines = key, lines

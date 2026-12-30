@@ -9,21 +9,32 @@ import html
 import re
 from typing import Optional, Tuple
 
+from .render import sanitize
+
+
+def safe_text(text: str) -> str:
+    """展示前移除终端指令与常见凭据，保留多行结构。"""
+    text = re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", sanitize(text))
+    text = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1***@", text)
+    text = re.sub(r"(?i)\b(?:sk-[\w-]{6,}|AIza[\w-]{12,}|gh[pousr]_[\w-]+)", "***", text)
+    return re.sub(
+        r"""(?ix)((?:bearer|basic)\s+|(?:[\w-]*(?:api[_-]?key|password|token|secret)|authorization)["']?\s*
+            (?:[:=]\s*|\s+)(?:(?:bearer|basic)\s+)?["']?)[^\s"',;&}]+""", r"\1***", text,
+    )
+
+
 # 已知标识的中文结论；未登记的标识走调用方给的回退文案。
 # Agno 3.1.12 的流式事件只带 error_type，限流与上下文超限会退化为
 # model_provider_error（细分只写在异常的 error_id，不进事件），因此这里不给
 # 它们单独的结论，避免按不可达的标识呈现。
 _LABELS = {
-    "model_authentication_error": "渠道鉴权失败（检查 API Key 与权限）",
+    "model_authentication_error": "密钥无效或无权访问，请用 /provide 检查密钥。",
     "model_provider_error": "上游渠道错误",
     "ConfigError": "配置错误",
     "MemoryEngineError": "记忆引擎错误",
     "KnowledgeEngineError": "知识库引擎错误",
     "AnimationError": "启动动画错误",
 }
-
-# 结论已说明下一步，界面省略上游原话（原话仍进日志）。
-_QUIET = {"model_authentication_error"}
 
 _HTML_SUMMARY_LIMIT = 240
 _MAX_TEXT_LEN = 400
@@ -155,6 +166,16 @@ def display_message(
     key = error_id or error_type
     label = _LABELS.get(key) or _LABELS.get(error_type) or fallback
     text = (message or "").strip()
-    if not text or key in _QUIET:
+    if error_type != "ConfigError":
+        cause = f"{error_type} {key} {text}".lower()
+        if "model_authentication_error" in cause or re.search(r"\b401\b|invalid[_ ]api[_ ]key", cause):
+            return _LABELS["model_authentication_error"]
+        if re.search(r"\b402\b|quota|insufficient[_ ](?:balance|credit)|余额不足|配额", cause):
+            return "余额或配额不足，请到模型平台查看可用额度。"
+        if re.search(r"\b429\b|rate[_ ]limit|too many requests", cause):
+            return "请求太频繁，请稍后重试。"
+        if re.search(r"connection|connecterror|timeout|timed out|network|unreachable|dns error|网络不可达", cause):
+            return "无法连接模型平台，请检查网络连接。"
+    if not text:
         return label
-    return f"{label}：{_clean_error_text(text)}"
+    return f"{label}：{safe_text(_clean_error_text(safe_text(text)))}"

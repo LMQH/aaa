@@ -66,8 +66,8 @@ class CompactionFormattingTest(unittest.TestCase):
     def test_stage_and_activity_copy_mapping(self) -> None:
         self.assertEqual(STAGE_LABELS, {
             "starting": "正在准备…",
-            "prefill": "模型预填充…",
-            "thinking": "思考中…",
+            "prefill": "正在理解…",
+            "thinking": "正在思考…",
             "streaming": "正在输出…",
             "wrapping": "正在收尾…",
         })

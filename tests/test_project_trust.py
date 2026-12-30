@@ -246,7 +246,7 @@ class TrustCommandTest(TrustBase):
             with contextlib.redirect_stdout(buf):
                 self.assertTrue(handle_command(state, "/trust"))
             output = buf.getvalue()
-            self.assertIn("已信任仓库", output)
+            self.assertIn("已信任文件夹", output)
             self.assertIn(str(self.project["root"]), output)
             revoke = io.StringIO()
             with contextlib.redirect_stdout(revoke):

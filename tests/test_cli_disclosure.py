@@ -266,6 +266,23 @@ class HumanEmitterDisclosureTest(unittest.TestCase):
         )
         self.assertIn("提供方已隐藏推理细节", redacted)
 
+    def test_read_groups_stop_at_content_failure_and_write(self):
+        def events(e):
+            for path in ("a", "b", "c", "d", "e"):
+                e.event("tool_start", tool="read_file", args={"path": path})
+                e.event("tool_done", tool="read_file", duration=0.1, error=path == "d", result="ok")
+                if path == "b":
+                    e.event("content", text="小结")
+            e.event("tool_start", tool="edit_file", args={"path": "a"})
+
+        compact = self._capture({}, events)
+        self.assertIn("读取文件 2 次", compact)
+        self.assertLess(compact.index("小结"), compact.index("读取文件 c"))
+        self.assertIn("读取文件 d", compact)
+        self.assertLess(compact.index("读取文件 e"), compact.index("编辑文件 a"))
+        self.assertNotIn("read_file", compact)
+        self.assertIn("read_file", self._capture({"ui.tool_detail": "verbose"}, events))
+
     def test_tool_three_modes_and_preview_cap(self) -> None:
         long_result = "\n".join(f"line-{i}" for i in range(1, 13))
 
@@ -276,10 +293,10 @@ class HumanEmitterDisclosureTest(unittest.TestCase):
         minimal = self._capture({"ui.tool_detail": "minimal"}, emit_tool)
         self.assertNotIn(GLYPH["title"], minimal)
         self.assertNotIn(GLYPH["branch"], minimal)
-        self.assertIn(f"{GLYPH['ok']} run_shell_command pytest · 1.4s", minimal)
+        self.assertIn(f"{GLYPH['ok']} 执行命令 pytest · 1.4s", minimal)
 
         compact = self._capture({"ui.tool_detail": "compact"}, emit_tool)
-        self.assertIn(f"{GLYPH['title']} run_shell_command pytest", compact)
+        self.assertIn(f"{GLYPH['title']} 执行命令 pytest", compact)
         self.assertIn(f"{GLYPH['branch']} {GLYPH['ok']} 1.4s", compact)
         self.assertNotIn("line-2", compact)
 

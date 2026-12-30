@@ -152,7 +152,7 @@ class CliErrorsTests(unittest.TestCase):
     def test_short_plain_and_quiet_errors_unchanged(self) -> None:
         self.assertEqual(
             display_message("429 Too Many Requests", "model_provider_error"),
-            "上游渠道错误：429 Too Many Requests",
+            "请求太频繁，请稍后重试。",
         )
 
         exact_400 = "x" * 400
@@ -163,18 +163,26 @@ class CliErrorsTests(unittest.TestCase):
 
         self.assertEqual(
             display_message("invalid api key", "model_authentication_error"),
-            "渠道鉴权失败（检查 API Key 与权限）",
+            "密钥无效或无权访问，请用 /provide 检查密钥。",
         )
         self.assertEqual(
             display_message(
                 "<!DOCTYPE html><html><body><h1>401 Unauthorized</h1></body></html>",
                 "model_authentication_error",
             ),
-            "渠道鉴权失败（检查 API Key 与权限）",
+            "密钥无效或无权访问，请用 /provide 检查密钥。",
         )
 
         self.assertEqual(display_message("   ", "model_provider_error"), "上游渠道错误")
         self.assertEqual(display_message("boom", None, fallback="启动失败"), "启动失败：boom")
+
+    def test_high_frequency_and_secret_redaction(self):
+        for reason, action in (("401", "/provide"), ("429 insufficient_quota", "额度"),
+                               ("Connection refused", "检查网络"), ("429", "稍后重试")):
+            self.assertIn(action, display_message(reason, "model_provider_error"))
+        text = display_message("API_KEY=fixture Authorization: Bearer hidden\x1b[2J", None)
+        for value in ("fixture", "hidden", "\x1b"):
+            self.assertNotIn(value, text)
 
     def test_identify_helpers_preserve_semantics(self) -> None:
         event = SimpleNamespace(error_type="model_provider_error", error_id="rate_limit")

@@ -139,9 +139,9 @@ class ToolStatusTest(unittest.TestCase):
 
         cases = (
             ("invalid api key", "model_authentication_error", None,
-             "渠道鉴权失败", "invalid api key"),
+             "密钥无效或无权访问，请用 /provide 检查密钥。", "invalid api key"),
             ("429 Too Many Requests", "model_provider_error", None,
-             "上游渠道错误：429 Too Many Requests", None),
+             "请求太频繁，请稍后重试。", None),
             ("boom", "model_provider_error", None, "上游渠道错误：boom", None),
             ("start failed", "RuntimeError", None, "运行失败：start failed", None),
         )

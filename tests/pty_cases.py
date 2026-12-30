@@ -527,7 +527,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
         # 运行中 Esc：草稿原样保留、绝不自动发送；打断完成后草稿可按 Enter 正常发送。
         repl.buffer = ""
         repl.send("slow\r")
-        if not repl.wait_for("模型预填充", 10):
+        if not repl.wait_for("正在理解", 10):
             record(name, "FAIL", f"运行态未显示当前阶段；尾部：{repl.buffer[-300:]!r}")
             return
         repl.send("draft-pending")

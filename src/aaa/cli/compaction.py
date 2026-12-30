@@ -20,8 +20,8 @@ COMPACTION_LABEL = "正在压缩上下文…"
 # 活动行阶段文案（cli/app.py）：见 docs/compaction-design.md 3.2。
 STAGE_LABELS: Dict[str, str] = {
     "starting": "正在准备…",
-    "prefill": "模型预填充…",
-    "thinking": "思考中…",
+    "prefill": "正在理解…",
+    "thinking": "正在思考…",
     "streaming": "正在输出…",
     "wrapping": "正在收尾…",
 }

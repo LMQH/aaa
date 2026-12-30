@@ -1,16 +1,16 @@
-"""项目级代码扩展的仓库信任：记录、指纹与交互确认。
+"""项目级代码扩展的文件夹信任：记录、指纹与交互确认。
 
 只对「会执行代码、拉起外部进程或向模型注入指令」的项目级内容生效：
 - animations、memory_engines：进程内代码；
-- extensions：MCP 声明，会 spawn 外部命令（工具调用的确认跟随权限模式，加载仍需仓库信任）；
+- extensions：MCP 声明，会 spawn 外部命令（工具调用的确认跟随权限模式，加载仍需文件夹信任）；
 - modes：工作模式提示词正文，直接注入系统提示词决定模型行为。
 纯文本（commands、AGENTS.md）与用户目录技能不经过本模块；项目级技能纳入 `skills`
 类别——其正文与 `scripts/` 执行面（owner 已接受该信任面，见 `docs/extending/skills.md`）
-都随仓库信任一起确认，未信任时整个项目技能目录不加载。
+都随文件夹信任一起确认，未信任时整个项目技能目录不加载。
 
 记录值是以下三种之一：`<指纹>` 只信任该内容（内容变化后重新询问）、`*` 始终信任、
 `!<指纹>` 该内容已拒绝（内容变化后重新询问）。交互启动时把全部待决类别合并成一次询问，
-可选「不加载 / 仅信任当前内容 / 始终信任此仓库」；`--trust-repo` 直接按「始终」批准。
+可选「不加载 / 仅信任当前内容 / 始终信任此文件夹」；`--trust-repo` 直接按「始终」批准。
 """
 
 from __future__ import annotations
@@ -208,15 +208,17 @@ def entries() -> Dict[str, Dict[str, str]]:
     return _load()
 
 
-_CHOICES = {"不加载": "deny", "仅信任当前内容": "once", "始终信任此仓库": "always"}
+_CHOICES = {"不加载": "deny", "仅信任当前内容": "once", "始终信任此文件夹": "always"}
 
 
 def summary(project: Dict[str, Path], kinds: Sequence[str]) -> str:
-    lines = ["该仓库包含可执行扩展："]
+    from .cli.render import sanitize
+
+    lines = [f"当前文件夹包含可执行扩展，信任范围为 {sanitize(str(project['root']))}"]
     for kind in kinds:
         files = describe(project, kind)
         shown = "、".join(files[:4]) + ("…" if len(files) > 4 else "")
-        lines.append(f"  {KIND_LABELS[kind]}（{len(files)} 个文件）：{shown}")
+        lines.append(f"  {KIND_LABELS[kind]}（{len(files)} 个文件）：{sanitize(shown)} · 指纹 {fingerprint(project, kind)[:12]}")
     return "\n".join(lines)
 
 
@@ -242,7 +244,7 @@ def ensure(
     ask: Optional[Ask] = None,
     kinds: Optional[Sequence[str]] = None,
 ) -> Set[str]:
-    """解析本仓库可信的代码类；交互时对待决类别合并询问一次。
+    """解析本文件夹可信的代码类；交互时对待决类别合并询问一次。
 
     `kinds` 限定本次处理的类别（默认全部）：只有这些类别的待决项会被询问，返回值也只含它们。
     """
