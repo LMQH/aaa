@@ -9,6 +9,7 @@ VERSION=""
 WHEEL=""
 MIRROR=""
 INDEX_URL=""
+ENTRY_PATH="$PATH"
 
 usage() {
     cat <<'EOF'
@@ -99,8 +100,48 @@ verify_checksum() {
     fi
 }
 
+download_release() {
+    echo "下载 $1"
+    curl -fsSL --retry 3 -A "aaa-install/0.1" -o "$2" "$1" || {
+        code=$?
+        echo "下载 GitHub 发布文件失败。请检查与 GitHub 的连接后重试。" >&2
+        exit "$code"
+    }
+}
+
+shell_quote() {
+    printf "'"
+    printf '%s' "$1" | sed "s/'/'\\\\''/g"
+    printf "'"
+}
+
+dependency_retry() {
+    echo "安装依赖失败（下载、超时或依赖解析有误）。" >&2
+    if [ -n "$INDEX_URL" ]; then
+        echo "请检查指定的依赖源后，用原命令重试。" >&2
+        return
+    fi
+    if [ -n "$MIRROR" ]; then
+        echo "请检查镜像连接后，用原命令重试。" >&2
+        return
+    fi
+    {
+        printf '可复制重试：curl -fsSL https://github.com/%s/releases/latest/download/install.sh | sh -s -- --mirror cn' "$REPO"
+        if [ -n "$VERSION" ]; then
+            printf ' --version '
+            shell_quote "$VERSION"
+        fi
+        if [ -n "$LOCAL_WHEEL" ]; then
+            printf ' --wheel '
+            shell_quote "$LOCAL_WHEEL"
+        fi
+        printf '\n'
+    } >&2
+}
+
 # 指定旧版本或本地 wheel 时，允许安装尚未提供迁移入口的版本。
 PINNED="${VERSION:-$WHEEL}"
+LOCAL_WHEEL="$WHEEL"
 if [ -z "$WHEEL" ]; then
     TAG="$VERSION"
     if [ -z "$TAG" ]; then
@@ -110,19 +151,16 @@ if [ -z "$WHEEL" ]; then
             | sed -n 's#.*/releases/tag/\([^/]*\).*#\1#p')
     fi
     if [ -z "$TAG" ]; then
-        echo "无法确定最新版本（网络或代理异常）；请用 --version vX.Y.Z" >&2
+        echo "无法从 GitHub 确认最新版本。请检查连接，或用 --version vX.Y.Z 指定版本。" >&2
         exit 1
     fi
     case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
     VER=${TAG#v}
     WHEEL="$TMP/amaterasu_agno_agent-$VER-py3-none-any.whl"
     URL="https://github.com/$REPO/releases/download/$TAG/amaterasu_agno_agent-$VER-py3-none-any.whl"
-    echo "下载 $URL"
-    curl -fsSL --retry 3 -A "aaa-install/0.1" -o "$WHEEL" "$URL"
+    download_release "$URL" "$WHEEL"
     SUMS="$TMP/SHA256SUMS"
-    SUMS_URL="https://github.com/$REPO/releases/download/$TAG/SHA256SUMS"
-    echo "下载 $SUMS_URL"
-    curl -fsSL --retry 3 -A "aaa-install/0.1" -o "$SUMS" "$SUMS_URL"
+    download_release "https://github.com/$REPO/releases/download/$TAG/SHA256SUMS" "$SUMS"
 else
     if [ -f "$(dirname "$WHEEL")/SHA256SUMS" ]; then
         SUMS="$(dirname "$WHEEL")/SHA256SUMS"
@@ -146,34 +184,36 @@ export UV_HTTP_TIMEOUT
 try_install() {
     index="$1"
     if [ -n "$index" ]; then
-        echo "安装 ${PACKAGE}（依赖源：${index}）..."
+        if [ -n "$INDEX_URL" ]; then
+            echo "安装 ${PACKAGE}（指定依赖源）..."
+        else
+            echo "安装 ${PACKAGE}（依赖源：${index}）..."
+        fi
         UV_DEFAULT_INDEX="$index" UV_INDEX_URL="$index" uv tool install --force "$WHEEL" >/dev/null
     else
         echo "安装 ${PACKAGE}（PyPI 官方源）..."
-        echo "正在下载依赖；国内网络可用 --mirror cn 换源。"
         uv tool install --force "$WHEEL" >/dev/null
     fi
 }
 
-ok=0
-if [ -n "$INDEXES" ]; then
+install_status=0
+if [ -n "$INDEX_URL" ]; then
+    try_install "$INDEX_URL" || install_status=$?
+elif [ -n "$INDEXES" ]; then
     for index in $INDEXES; do
-        if try_install "$index"; then
-            ok=1
+        install_status=0
+        try_install "$index" || install_status=$?
+        if [ "$install_status" -eq 0 ]; then
             break
         fi
-        echo "该源安装失败：${index}，尝试下一个 ..." >&2
+        echo "该镜像安装失败：${index}" >&2
     done
 else
-    if try_install ""; then
-        ok=1
-    fi
+    try_install "" || install_status=$?
 fi
-if [ "$ok" -ne 1 ]; then
-    echo "安装失败。可尝试：" >&2
-    echo "  sh install.sh --mirror cn          # 国内镜像" >&2
-    echo "  UV_HTTP_TIMEOUT=180 sh install.sh   # 代理较慢时延长超时" >&2
-    exit 1
+if [ "$install_status" -ne 0 ]; then
+    dependency_retry
+    exit "$install_status"
 fi
 
 BIN=$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")
@@ -214,25 +254,21 @@ setup_sandbox() {
         Linux) ;;
         *) return 0 ;;
     esac
-    if [ "${AAA_SKIP_SANDBOX_SETUP:-}" = "1" ]; then
-        return 0
-    fi
     if bwrap_ready; then
         echo "沙箱：已就绪（bubblewrap）"
         return 0
     fi
-    if ! have_tty; then
-        echo "沙箱：未安装 bubblewrap，受限模式下的命令将逐条向你确认。" >&2
-        echo "      需要系统级隔离时，可在终端里重跑本安装脚本补装。" >&2
+    if [ "${AAA_SKIP_SANDBOX_SETUP:-}" = "1" ] || ! have_tty; then
+        echo "未启用系统写入隔离；受限模式下的命令将逐条向你确认。可在终端重跑此脚本补装。" >&2
         return 0
     fi
-    printf '这台机器还缺一个系统组件（bubblewrap），装上后命令会被系统级隔离保护。\n不装也能正常使用，只是有风险的命令会逐条向你确认。\n现在安装吗？[Y/n] ' > /dev/tty
+    printf '安装 bubblewrap 后，系统会限制命令能写入哪些文件夹。\n如果跳过，受限模式下的命令会逐条向你确认。\n现在安装吗？[Y/n] ' > /dev/tty
     answer=""
     read -r answer < /dev/tty || answer=""
     case "$answer" in
         ""|y|Y|yes|YES) ;;
         *)
-            echo "已跳过沙箱组件安装；有风险的命令将逐条向你确认。"
+            echo "已跳过系统写入隔离；受限模式下的命令将逐条向你确认。"
             return 0
             ;;
     esac
@@ -253,8 +289,7 @@ setup_sandbox() {
     if bwrap_ready; then
         echo "沙箱：已就绪（bubblewrap）"
     else
-        echo "沙箱：bubblewrap 已装上，但当前系统限制了用户命名空间（如 Ubuntu 24.04 的 AppArmor 策略）。" >&2
-        echo "      受限命令将逐条确认；机制见 docs/sandbox-design.md。" >&2
+        echo "系统写入隔离已安装，但在当前环境无法启用；受限模式下的命令将逐条向你确认。" >&2
     fi
     return 0
 }
@@ -279,9 +314,13 @@ if [ -x "$BIN/aaa" ]; then
     fi
     installed=$("$BIN/aaa" --version)
     echo "完成：$installed"
-    case ":$PATH:" in
-        *":$BIN:"*) ;;
-        *) echo "提示：把 $BIN 加入 PATH 后即可直接运行 aaa" ;;
+    case ":$ENTRY_PATH:" in
+        *":$BIN:"*|*":$BIN/:"*) ;;
+        *)
+            printf '在当前终端运行：export PATH='
+            shell_quote "$BIN"
+            printf ':"$PATH"\n'
+            ;;
     esac
 else
     echo "安装未完成：找不到 $BIN/aaa" >&2

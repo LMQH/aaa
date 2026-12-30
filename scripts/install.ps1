@@ -66,19 +66,12 @@ if (-not $env:UV_HTTP_TIMEOUT) {
     $env:UV_HTTP_TIMEOUT = "60"
 }
 
+$entryPath = $env:PATH
 $pathSep = [System.IO.Path]::PathSeparator
 $homeDir = $env:USERPROFILE
 if (-not $homeDir) { $homeDir = $HOME }
 $localAppData = $env:LOCALAPPDATA
 $binHint = [System.IO.Path]::Combine($homeDir, ".local", "bin")
-$alreadyInPath = $false
-foreach ($entry in ($env:Path -split [regex]::Escape($pathSep))) {
-    if ($entry.Trim().TrimEnd("\") -ieq $binHint.TrimEnd("\")) {
-        $alreadyInPath = $true
-        break
-    }
-}
-
 function Get-RemoteFile {
     param([string]$Uri, [string]$OutFile)
     $headers = @{ "User-Agent" = "aaa-install/0.1" }
@@ -88,7 +81,7 @@ function Get-RemoteFile {
             return
         } catch {
             if ($attempt -eq 3) {
-                throw "下载失败：$Uri（$($_.Exception.Message)）"
+                throw "下载 GitHub 发布文件失败：$Uri。请检查与 GitHub 的连接后重试。"
             }
             Start-Sleep -Seconds $attempt
         }
@@ -136,7 +129,7 @@ function Ensure-Uv {
     }
     foreach ($candidate in $candidates) {
         if (Test-Path $candidate) {
-            $env:Path = "$candidate$pathSep$env:Path"
+            $env:PATH = "$candidate$pathSep$env:PATH"
         }
     }
     $found = Get-Command uv -ErrorAction SilentlyContinue
@@ -189,28 +182,39 @@ function Verify-Checksum {
     }
 }
 
+function Quote-PowerShell {
+    param([string]$Value)
+    return ("'" + $Value.Replace("'", "''") + "'")
+}
+
 function Install-Wheel {
     param([string]$UvPath, [string]$WheelPath, [string[]]$Sources)
     $oldDefault = $env:UV_DEFAULT_INDEX
     $oldIndex = $env:UV_INDEX_URL
+    $PSNativeCommandUseErrorActionPreference = $false
     try {
         if ($Sources.Count -gt 0) {
             foreach ($source in $Sources) {
-                Write-Host "安装 $Package（依赖源：$source）..."
+                $label = if ($IndexUrl) { "指定依赖源" } else { "依赖源：$source" }
+                Write-Host "安装 $Package（$label）..."
                 $env:UV_DEFAULT_INDEX = $source
                 $env:UV_INDEX_URL = $source
                 & $UvPath tool install --force $WheelPath
                 if ($LASTEXITCODE -eq 0) { return }
-                Write-Host "该源安装失败：$source，尝试下一个 ..."
             }
-            throw "安装失败。可尝试：`n  install.cmd -Mirror cn`n  `$env:UV_HTTP_TIMEOUT=180; .\install.ps1"
+        } else {
+            Write-Host "安装 $Package（PyPI 官方源）..."
+            & $UvPath tool install --force $WheelPath
+            if ($LASTEXITCODE -eq 0) { return }
         }
-        Write-Host "安装 $Package（PyPI 官方源）..."
-        Write-Host "正在下载依赖；国内网络可用 -Mirror cn 换源。"
-        & $UvPath tool install --force $WheelPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "安装失败。可尝试：`n  install.cmd -Mirror cn`n  `$env:UV_HTTP_TIMEOUT=180; .\install.ps1"
+        $details = "安装依赖失败（下载、超时或依赖解析有误）。"
+        if ($IndexUrl -or $Mirror) {
+            throw "$details 请检查指定的依赖源后，用原命令重试。"
         }
+        $retry = "& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/$Repo/releases/latest/download/install.ps1'))) -Mirror cn"
+        if ($Version) { $retry += " -Version " + (Quote-PowerShell $Version) }
+        if ($Wheel) { $retry += " -Wheel " + (Quote-PowerShell $Wheel) }
+        throw "$details`n可复制重试：$retry"
     } finally {
         if ($null -eq $oldDefault) {
             Remove-Item Env:UV_DEFAULT_INDEX -ErrorAction SilentlyContinue
@@ -251,7 +255,7 @@ try {
         } else {
             $tag = Get-LatestTag
             if (-not $tag) {
-                throw "无法确定最新版本（网络或代理异常）；请用 -Version vX.Y.Z"
+                throw "无法从 GitHub 确认最新版本。请检查连接，或用 -Version vX.Y.Z 指定版本。"
             }
         }
         $ver = $tag.Substring(1)
@@ -283,7 +287,7 @@ try {
     if ($null -ne $binOutput -and ([string]$binOutput).Trim()) {
         $bin = ([string]$binOutput).Trim()
     }
-    $env:Path = "$bin$pathSep$env:Path"
+    $env:PATH = "$bin$pathSep$env:PATH"
 
     $runPath = $null
     foreach ($name in @("aaa.exe", "aaa")) {
@@ -325,8 +329,11 @@ try {
     }
     Write-Host "沙箱：Windows 原生当前没有 OS 沙箱，受限模式下的命令将逐条向你确认。"
     Write-Host "完成：$versionOutput"
+    $alreadyInPath = ($entryPath -split [regex]::Escape($pathSep) |
+        Where-Object { $_.Trim().TrimEnd("\", "/") -ieq $bin.TrimEnd("\", "/") })
     if (-not $alreadyInPath) {
-        Write-Host "提示：把 $bin 加入 PATH 后，新终端即可直接运行 aaa"
+        $prefix = Quote-PowerShell "$bin$pathSep"
+        Write-Host ('在当前 PowerShell 运行：$env:PATH = ' + $prefix + ' + $env:PATH')
     }
 } finally {
     if (Test-Path -LiteralPath $tmp) {
