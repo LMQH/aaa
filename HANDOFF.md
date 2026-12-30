@@ -44,6 +44,25 @@
 
 ## 当前验证证据
 
+### 终端默认面收口（P0 全 16 项 + P1 全 4 项，2026-12-30）
+
+- 日期与环境：2026-12-30，北京时间，macOS arm64，独立 worktree `/Users/lmqhx/orca/workspaces/aaa/terminal-surface-impl`（分支 `LMQH/terminal-surface-impl`，基线 `42f5cba`），`.venv`（Python 3.13），隔离临时 `AAA_BASE_HOME`、`AGNO_TELEMETRY=false`、`UV_OFFLINE=1`。
+- 命令或人工步骤：
+  1. 定向单测与 ruff：H1（`tests.test_cli_memory tests.test_mcp_command tests.test_knowledge tests.test_interactive_coordinator`）、H2（`tests.test_miniviking tests.test_memory_service tests.test_cli_memory`）、H3（`tests.test_cli_key_input tests.test_cli_keys` 及真实 PTY `pty_cases.newline_hint_case`）。
+  2. 全量离线回归：`TMP_HOME="$(mktemp -d)" && trap 'rm -rf "$TMP_HOME"' EXIT && AAA_BASE_HOME="$TMP_HOME" AGNO_TELEMETRY=false UV_OFFLINE=1 ./tests/run.sh`。
+  3. 静态与门禁：`uvx --offline ruff==0.17.6 check`、`git diff 42f5cba..HEAD --stat -- AGENTS.md pyproject.toml uv.lock`、7 份变更文档的 41 条站内相对链接校验与 `git diff --check`。
+- 预期依据：[`docs/plans/terminal-surface-prd.md`](docs/plans/terminal-surface-prd.md)（16 项 P0 + 4 项 P1）与技术 Spec——批次 1/2 落地 P0 全部 16 项（`d34ae2b`–`c4dc803`）；批次 3（切片 H）落地 P1-1（`52dbcab`：仅需重启且成功的变更提示 `/restart`）、P1-2（`e061a78`：`miniviking` `status` RPC 暴露实际蒸馏状态与脱敏原因、启动与 `/memory` 展示「已启用 / 机械摘要 / 未知」、旧服务缺字段未知、独立模型有效不按主渠道误报、嵌入安装按实际管理器与 `pyproject.toml` 发行名 `amaterasu-agno-agent` 复用 `embedding` extra 并区分依赖与权重失败及超时归位可重试）、P1-4（`1b25a70`：SSH/tmux/能力未知终端提示 `Ctrl+J 换行` 且保留 `Shift+Enter`）与 P1-3（对齐 `docs/commands.md`、`README.md`、`docs/quickstart.md` 及 `src/aaa/{cli,memory}/DESIGN.md`、`src/miniviking/DESIGN.md`）。
+- 结果：
+  - H1 定向：96 项 OK，ruff 0 错误。
+  - H2 定向：84 项 OK（复核 `DistillStatusTest` 3 项 OK），ruff 0 错误。
+  - H3 定向：34 项 OK，真实 PTY `PTY-newline-hint` PASS（`SSH 环境显示 Ctrl+J 换行提示并成功提交多行输入`），ruff 0 错误。
+  - 全量 `./tests/run.sh`：**Ran 1361 tests in 64.284s — OK (skipped=2)**（0 失败，退出码 0）。
+  - `uvx --offline ruff==0.17.6 check`：`All checks passed!`。
+  - `git diff 42f5cba..HEAD --stat -- AGENTS.md pyproject.toml uv.lock`：空（未改动任何受保护文件）。
+  - 站内相对链接校验：`checked=41 broken=0`。
+- 证据位置：`src/aaa/cli/commands/{memory,extensions,knowledge}.py`、`src/miniviking/{llm,engine,service,embed_install}.py`、`src/aaa/memory/service_client.py`、`src/aaa/cli/{key_input,app}.py`、`tests/test_{cli_memory,mcp_command,knowledge,interactive_coordinator,miniviking,memory_service,cli_key_input,cli_keys}.py`、`tests/pty_cases.py`、`README.md`、`docs/{quickstart,commands}.md`、`src/aaa/{cli,memory}/DESIGN.md`、`src/miniviking/DESIGN.md` 与本次终端验证记录。
+- 未覆盖风险：本机仅在 macOS arm64 离线环境下实测，未覆盖 Linux `bwrap` 实机写隔离、Windows 原生与 named pipe、pipx 实机安装环境、真实网络模型调用（含 Anthropic/Gemini 线上探查与真实 Hugging Face 模型权重下载）及全量测试日志中偶发的既有 `ResourceWarning`（测试退出码仍为 0）。
+
 ### CHANGELOG 与草稿 Release
 
 - 日期与环境：2026-12-29，北京时间，macOS arm64，项目独立 worktree 的 `.venv`（Conda Python 3.13.12，`uv sync --frozen --extra embedding` 退出 0）。

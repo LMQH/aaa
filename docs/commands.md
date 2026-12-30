@@ -5,13 +5,15 @@
 ## 启动
 
 ```bash
-PYTHONPATH=src python -m aaa            # 交互 REPL
-PYTHONPATH=src python -m aaa -p "..."   # 单轮，只输出正文
-echo "..." | PYTHONPATH=src python -m aaa --mode json
+aaa                 # 交互 REPL（已安装）
+scripts/aaa-dev.sh  # 源码直跑（macOS / Linux / WSL；Windows 用 scripts\aaa-dev.cmd）
+aaa -p "..."        # 单轮，只输出正文
+echo "..." | aaa --mode json
 ```
 
-- 首次启动（没有任何渠道）进入渠道配置向导；非交互模式下改为报错退出。
-- 已有配置则进入 REPL。状态行紧贴输入框上方，依次显示标识、模型、目录、Git、花费与上下文；输入框右侧在有空间时提示当前可用按键。TODO 树有内容时出现在输入区上方。
+- 首次启动（尚无本地渠道配置）会先检测常见平台密钥环境变量（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` / `GOOGLE_API_KEY`、`DEEPSEEK_API_KEY`），有则优先提供一键接入选项，否则进入极简配置向导；非交互模式下改为报错退出。
+- 已有配置则直接进入 REPL（不清空终端滚动历史，默认零阻塞动画）。默认状态行紧贴输入框上方，仅显示当前模型、目录名与需要关注的告警（如非默认模式、无系统隔离状态、高水位提醒、Git 仓库中才显示的分支名）；可在 `/config` 开启 `ui.status_detail` / `ui.token_counters` 展开完整指标。输入框右侧空闲时提示 `输入 / 查看常用操作`，在 SSH、tmux 或键盘增强协议能力未知的终端附加 `· Ctrl+J 换行`。TODO 树有内容时出现在输入区上方。
+- 支持多终端同时运行 `aaa`（按会话持有独占写者锁，避免同一历史会话并发写冲突；不同窗口指向不同目录或新会话互不阻断）。
 
 ### 交互键位
 
@@ -20,8 +22,8 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `Enter` | 空闲提交；运行中提交 = 温和插话（当前工具结束后打断并发送，带打断前现场，见 `cli/DESIGN.md`「插话与打断」），`>` 透传除外——运行中一律拒绝；补全菜单中先用 ↑↓ 选中才接受并执行命令名，参数与 `@` 文件只插入 |
 | `↑` / `↓` | 补全菜单打开时移动选择，不碰历史；否则浏览历史 |
 | `Tab` | 接受补全但不提交 |
-| `Shift+Enter` | 插入换行，不发送；iTerm2/WezTerm/ghostty/VS Code 由 CLI 自动开启修饰键上报，无需配置。tmux 内默认会把 Shift+Enter 压成回车，需在 `~/.tmux.conf` 加 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"`（未配置时启动会提示）；kitty 与 macOS Terminal 不支持，需自行映射或改用 `Ctrl-J`。经 ssh 直连远端时终端类型不会传过去，Shift+Enter 不可用：改用 `Ctrl-J` 换行，或在远端套一层 tmux |
-| `Ctrl-J` | 兼容换行 |
+| `Shift+Enter` | 插入换行，不发送；iTerm2/WezTerm/ghostty/VS Code 等已知本地终端由 CLI 自动开启修饰键上报，无需配置。在 SSH、tmux 或键盘增强协议能力未知的终端，输入区会自动提示 `Ctrl+J 换行`（仍完整保留 `Shift+Enter`，终端若透传则照常生效）。开发者如需在 tmux 中启用 `Shift+Enter`，可自行配置 `set -s extended-keys on` 与 `set -as terminal-features "xterm*:extkeys"` |
+| `Ctrl-J` | 通用兼容换行（SSH、tmux 与基础终端推荐） |
 | `Alt+Enter` | 运行中把草稿排队，等当前轮结束后自动执行（与 Up 取回历史、Alt+Up 取回队列并列的业内惯例键位） |
 | `Esc` | 补全菜单打开时关闭；审批待决时若详情抽屉已展开先收起抽屉，否则拒绝；普通态收起详情抽屉或立即打断运行（温和插话挂起时升级为立即打断） |
 | `Ctrl-C` | 清空草稿（Up 取回）；窗口期内再次按下退出；审批时草稿为空则拒绝 |
@@ -33,7 +35,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | 报告面板 | `/help`、`/todos`、`/skills`、`/insight`、`/trust`、`/usage` 以带边框和标题的全屏面板显示；`Esc` 关闭返回输入区，内容不写入滚动历史 |
 | `Shift+Tab` | 空闲时循环协作模式（`default → plan → 自定义`，按注册表 `order`）；运行、审批或停止期间拒绝。权限与审批改用 `/permissions` |
 
-审批无需额外聚焦键：出现后 `↑`/`↓` 在「批准 / 拒绝」间移动，`Enter` 确认，`Esc` 拒绝；挂载后 500ms 内不接受确认，避免误放行。
+审批无需额外聚焦键：出现后 `↑`/`↓` 在选项间移动，`Enter` 确认，`Esc` 拒绝；挂载后 500ms 防误触保护期内按 `Enter` 无副作用并显示可见等待提示（`防误触保护中`）。
 打断并发出：运行中草稿非空时按 `Esc`，或先按 `Esc` 取消再提交消息，这条消息都会在运行确认取消后立即发出，不需要 `Alt+Up` 取回。发出时会附上打断前的请求与打断前已发生的工具调用，模型据此知道之前要做什么。运行没被取消（正常跑完）时按普通消息发出；取消未确认时消息留在队首，用 `Alt+Up` 取回。审批待决时 `Enter` 仍是「拒绝并发送」（`>` 透传草稿只提示，见「`>` 透传」）。
 
 ### 启动参数
@@ -51,7 +53,7 @@ echo "..." | PYTHONPATH=src python -m aaa --mode json
 | `--approval <档位>` | 本次运行的审批偏好（`hitl` / `on-request` / `never`，单次覆盖不写盘）；非交互模式固定按 `never` 处理 |
 | `-c`、`--continue` | 续接当前目录最近可续聊的 Agent 会话 |
 | `-r`、`--resume <ID>` | 按 id 或前缀续接 Agent 会话 |
-| `--trust-repo` | 始终信任当前仓库的项目级扩展（启动动画、记忆引擎、MCP、技能、协作模式），跳过交互确认；之后经 `> cd` 进入的其他仓库，其待决的项目技能与协作模式同样按始终信任批准并落盘 |
+| `--trust-repo` | 始终信任当前文件夹的项目级扩展（启动动画、记忆引擎、MCP、技能、协作模式），跳过交互确认（保留 `--trust-repo` 参数名以兼容既有脚本）；界面文案统一称「当前文件夹」；之后经 `> cd` 进入的其他未信任目录，其待决项目扩展同样按始终信任批准并落盘 |
 
 - `--model` 只影响本次运行，不改写默认模型。
 - `-c` 与 `-r` 互斥。
@@ -75,7 +77,7 @@ Workflow 是单独定义、保存与运行的编排资产：可组合私有/已�
 
 | 命令 | 作用 |
 |---|---|
-| `/help` | 打印命令表 |
+| `/help` | 默认展示常用 8 项命令（`/new`、`/session`、`/model`、`/provide`、`/permissions`、`/config`、`/export`、`/exit`）；`/help all` 展开全部命令表（任意专业命令前缀仍可直接补全执行） |
 | `/provide` | 渠道编辑器：选渠道、新增或删除，改协议、地址、Key、模型、种类（`llm`/`embedding`）与维度；先试构再写盘 |
 | `/config` | 配置：无参打开设置面板（6 页签；`←→` 切页、`Enter` 修改、`Space` 开关、直接输入即搜索、`Esc` 逐级返回）；`/config <键>` 查看；`/config <键> <值>` 修改；`/config start [动画名]` 切换启动动画（补全 start 与动画名，含中文名） |
 | `/model` | 切换主对话模型；`/model fast\|default\|deep` 直切档位表；`/model list [show]` 管清单表；`/model types [show]` 管六类模型类型绑定（含 `judge`）；`/model info` / `refresh` 查刷能力字典 |
@@ -90,10 +92,13 @@ Workflow 是单独定义、保存与运行的编排资产：可组合私有/已�
 | `/compact` | 立即压缩当前 Agent 会话 |
 | `/usage` | 用量与花费面板：模型类型页签（全部 / 对话 / 记忆 / 基础功能 / 目标判定 / 知识向量 / 记忆向量）用 `Tab`/`Shift+Tab` 切换，周期页签（今天 / 近3天 / 近一周 / 近30天 / 累计）用 `←→` 切换；`/usage <粒度>` 直达 |
 | `/insight` | 上下文分段占用（只读估算；运行中可查看） |
-| `/memory` | 查看当前记忆引擎并切换（空闲时弹菜单，重启生效） |
+| `/memory` | 查看当前记忆引擎（miniviking 同步显示蒸馏状态：已启用 / 机械摘要 / 未知）并切换（空闲时弹菜单，重启生效并提示 `/restart`） |
 | `/memory engine [引擎]` | 直达切换：关闭、内置或一个外置引擎，重启生效 |
 | `/memory config [键] [值]` | 当前外置引擎的配置面：无参进菜单，键＋值直达修改（重启生效） |
-| `/memory embedding [install]` | 嵌入增强安装与状态：install 后台安装增强包，权重下次启动自动下载 |
+| `/memory embedding [install\|status]` | 嵌入增强依赖安装与状态：后台安装 `embedding` extra（按实际包管理器与发行名 `amaterasu-agno-agent` 定位目标），超时自动归位可重试，区分依赖安装与模型权重下载失败 |
+| `/memory cognition [list\|delete\|edit\|resolve\|export\|import\|promote]` | 管理共享引擎用户认知条目（即时生效） |
+| `/memory access [<agent>] read\|contribute on\|off` | 管理按 Agent 的用户认知读取/贡献权限（即时生效） |
+| `/memory block [list\|add\|remove]` | 管理禁记词表（即时生效） |
 | `/memory service [list\|add\|edit\|remove\|test]` | 管理第三方服务化记忆引擎记录；`test` 只测试连接，启用仍走 `/memory engine` |
 | `/knowledge` | 查看知识库引擎并切换（空闲时弹菜单，重启生效） |
 | `/knowledge engine [引擎]` | 直达切换：关闭、内置或一个外置知识引擎，重启生效 |
@@ -156,12 +161,15 @@ Workflow 是单独定义、保存与运行的编排资产：可组合私有/已�
 
 ## `/memory`：记忆引擎查看、切换与配置
 
-- `/memory`：空闲时显示当前引擎与条目数并弹出引擎菜单；关闭时显示「记忆已关闭」＋菜单。Esc/Ctrl-C 取消不改动；运行中只显示状态。
-- `/memory engine [引擎]`：直达切换，跳过菜单。可用 `off`、`builtin` 或 `external:<id>`；未知引擎拒绝且不改动。
-- `/memory config [键] [值]`：当前外置引擎的配置面（分组 → 键 → 新值，密钥遮蔽显示）；键＋值直达修改。保存写进引擎自己的配置文件，重启生效。
-- `/memory embedding [install]`：嵌入增强的安装与状态；install 后台执行（约 50MB，需要网络），模型权重在下次启动自动经镜像下载。
+- `/memory`：空闲时显示当前引擎与条目数并弹出操作菜单；关闭时显示「记忆已关闭」＋菜单。启用 `miniviking` 时，启动与 `/memory` 均会显示实际蒸馏状态（`已启用` / `机械摘要` 附脱敏原因 / `未知`）；旧服务缺字段显示 `未知`；若已配置有效独立蒸馏模型，不会按主渠道协议误报退化。Esc/Ctrl-C 取消不改动；运行中只显示状态。
+- `/memory engine [引擎]`：直达切换，跳过菜单。可用 `off`、`builtin` 或 `external:<id>`；未知引擎拒绝且不改动。保存成功后提示输入 `/restart` 原地重启。
+- `/memory config [键] [值]`：当前外置引擎的配置面（分组 → 键 → 新值，密钥遮蔽显示）；键＋值直达修改。保存写进引擎自己的配置文件，成功后提示输入 `/restart` 原地重启。
+- `/memory embedding [install|status]`：嵌入增强（`embedding` extra）依赖安装与状态；install 后台执行（约 50MB，需要网络），按实际安装管理器与 `pyproject.toml` 发行名 `amaterasu-agno-agent` 定位目标；超时或异常会归位可重试；状态清晰区分「依赖安装失败」与「依赖已安装但模型权重下载失败」。
+- `/memory cognition [list|delete|edit|resolve|export|import|promote]`：管理共享引擎用户认知条目（即时生效，冲突认知需 `resolve` 确认，`promote` 需二次确认）。
+- `/memory access [<agent>] read|contribute on|off`：查看或设置按 Agent 的用户认知读取/贡献权限（即时生效）。
+- `/memory block [list|add|remove]`：管理禁记词表（即时生效）。
 - `/memory service list|add|edit|remove|test`：管理第三方服务记录（存于 `~/.aaa/engine-client.toml`，0600，token 脱敏显示）。`add <id> <endpoint> [--auth bearer --token <token>] [--account <id>] [--insecure-http]`；`edit` 省略 token 时保留原 token；`test` 握手/健康检查但不写入记录；`remove` 只删 aaa 侧记录，不停止或删除外部服务。`external:<id>` 的选择、`aaa.memory_services` 插件与 in-process 冲突规则见 [`docs/memory-service-protocol-design.md`](memory-service-protocol-design.md)。
-- 选择与配置只保存，重启后生效。运行中可以查看，修改需空闲；不迁移数据。
+- 引擎选择、引擎配置与嵌入依赖安装只保存/写入，成功后提示输入 `/restart` 原地重启并保留当前对话；`cognition` / `access` / `block` 即时生效。运行中可以查看，修改需空闲；不迁移数据。
 
 ## `/knowledge`：知识库查看与切换
 
@@ -175,19 +183,18 @@ Workflow 是单独定义、保存与运行的编排资产：可组合私有/已�
 
 ## `/provide`：渠道编辑
 
-交互顺序固定：
+- **首次接入极简路径**：无本地配置时，自动探测常见环境变量（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` / `GOOGLE_API_KEY`、`DEEPSEEK_API_KEY`）提供一键接入；选择内置云端平台预设时仅需 3 步（选平台 → 填 Key → 选模型），自动生成渠道标识、自动探测模型列表与真实上下文窗口（不写入写死的 `1000000` 覆盖能力字典），单选 1 个模型时自动设为默认。模型多选直接按回车会选中当前高亮项，不会丢 Key 退出。
+- **支持协议（共 11 种）**：`openai`、`anthropic`、`gemini`、`deepseek`、`moonshot`、`dashscope`、`minimax`、`openrouter`、`siliconflow`、`glm`、`openai-completions`（覆盖 Anthropic 原生、Gemini 原生与各类 OpenAI 兼容端点）。
+- **完整编辑流程**（`/provide` 新增自定义渠道或编辑已有渠道）：
+  1. 选择渠道（已有渠道列表 +「＋ 新增渠道」）。
+  2. 自定义渠道输入渠道 id（小写字母、数字、连字符，同时作 `/model` 前缀）；内置预设自动带出默认 id。
+  3. 选协议与 Base URL（内置预设已预填）。
+  4. API Key：留空沿用已保存的 Key。
+  5. 按协议自动探查可用模型与窗口（Anthropic/Gemini 原生分页及 OpenAI 兼容 `/models`）；失败或空列表支持重试、返回或手输。
+  6. 勾选启用模型；若需覆盖探测/能力字典窗口，可在编辑菜单显式调整或清除覆盖。
+  7. 选择默认模型（仅 1 个时自动选中）。
 
-1. 选择渠道（已有渠道列表 +「＋ 新增渠道」）。
-2. 新增时输入渠道 id，只允许小写字母、数字、连字符；它同时是 `/model` 的前缀。
-3. 选协议：`deepseek`（DeepSeek 原生）或 `openai-completions`（通用 OpenAI 兼容端点）。
-4. Base URL。
-5. API Key：留空沿用已保存的 Key。
-6. 用 `GET /models` 探查模型；探查失败或返回空时改手输，逗号分隔。
-7. 勾选启用的模型。
-8. 逐个确认上下文窗口（tokens）。
-9. 默认模型：现有默认仍有效则保留，否则从全部渠道的模型里选。
-
-中途取消（Ctrl-C / 空输入）不写文件；保存后立即生效并切到默认模型。
+中途取消（Ctrl-C / Esc）不写文件；先试构再原子保存，保存后立即生效。
 
 ## `/model`：四层模型切换与治理
 
@@ -211,9 +218,9 @@ Workflow 是单独定义、保存与运行的编排资产：可组合私有/已�
 
 | 模式 | 文件写边界 | 命令与子进程（OS 沙箱） |
 |---|---|---|
-| `read-only`（默认） | 禁止一切写入（进程内校验） | 允许执行，OS 沙箱内全局禁写（仅保留 `/dev/null` 等无副作用设备） |
-| `workspace-write` | 仅工作区 + `/tmp` + `$TMPDIR`，顶层 `.git`/`.agents`/`.aws`/`.aaa` 只读 | 允许执行，OS 沙箱限制写范围并保护顶层只读目录 |
-| `danger-full-access` | 不限 | 不套 OS 沙箱直接执行；危险命令清单仍按交互偏好生效 |
+| `read-only` | 禁止一切写入（进程内校验） | 允许执行，OS 沙箱内全局禁写（仅保留 `/dev/null` 等无副作用设备） |
+| `workspace-write`（默认） | 仅工作区 + `/tmp` + `$TMPDIR`，顶层 `.git`/`.agents`/`.aws`/`.aaa` 只读 | 允许执行，OS 沙箱限制写范围并保护顶层只读目录 |
+| `danger-full-access` | 不限 | 不套 OS 沙箱直接执行；关键路径删除与危险命令清单仍按交互偏好生效 |
 
 | 交互偏好 | 行为 |
 |---|---|
@@ -221,14 +228,14 @@ Workflow 是单独定义、保存与运行的编排资产：可组合私有/已�
 | `on-request`（交互默认） | 边界内静默直跑；仅在越界写、危险命令、显式提权、未声明只读外部工具或无沙箱降级时询问一次 |
 | `never` | 彻底静默：边界内直跑，任何需审批的动作不弹窗直接拒绝并回填理由（非交互模式与后台委派子代理强制落此档） |
 
-`/permissions` 不带参数时打开一体化面板（顶部展示当前平台沙箱实况、3 档快捷预设与双轴微调），带参数时支持直接传写边界或审批偏好（如 `/permissions workspace-write`、`/permissions hitl`）；切入 `danger-full-access` 前需经一次二次确认。若当前平台无可用 OS 沙箱（如 Linux 未装 `bwrap`、嵌套沙箱或 Windows），面板顶部与启动提示显式标示「无沙箱降级」及修复指引：内置文件工具照常受进程内策略保护，受限模式下的命令退回逐条确认（`never`/非交互/子代理直接拒绝）。
+`/permissions` 不带参数时打开一体化面板（顶部展示当前平台沙箱实况、通俗中文 3 档快捷预设与双轴微调；非 Git 目录隐藏 `.git` 保护词条），带参数时支持直接传写边界或审批偏好（如 `/permissions workspace-write`、`/permissions hitl`）；切入 `danger-full-access` 前需经一次二次确认。若当前平台无可用 OS 沙箱（如 Linux 未装 `bwrap`、嵌套沙箱或 Windows），面板顶部与启动提示显式标示「无系统隔离」及修复指引：内置文件工具照常受进程内策略保护，受限模式下的常规前台命令退回逐条确认，并提供「本会话信任常规命令执行（无系统隔离）」快捷选项（开启后仅限当前会话/目录普通前台命令免逐条确认，顶线与状态条持续警示 `无系统隔离 · 已放行`，关键路径删除与内置越界写仍强拦截，退出即失效；`never`/非交互/子代理始终直接拒绝）。
 
-### 执行确认与显式提权
+### 执行确认、关键路径删除防呆与显式提权
 
 - 命令在受限模式下默认先在 OS 沙箱内运行；被沙箱拒绝写入时返回结构化原因与可写范围提示。模型确需沙箱外写入（如改 `.git`）时，可在下一次调用显式携带 `escalate=true` 与 `justification` 理由，在**调用前**触发 HITL 审批；批准后仅本次沙箱外执行，`never` 档直接拒绝。
-- 危险命令（如带强制选项的 `rm -f` 及包装形式）在**所有模式（含 `danger-full-access`）**下均按交互偏好轴生效。
-- 审批出现后 `↑`/`↓`/`Enter`/`Esc` 直接作用于审批，挂载 500ms 后确认键才生效，防止误放行；草稿非空时按 `Enter` 表示「拒绝并发送这条消息」。
-- 越界写、危险命令、显式提权、降级命令与 `create_plugin`/`create_skill` 每次都问，不提供「本会话总是允许」；用户拒绝即中止本轮。
+- **关键路径删除防呆（所有权限档均生效）**：工作区内常规文件与目录清理（如 `rm -f out.txt`、`rm -rf build/`、`rm -f /tmp/x`）在默认可写模式下直接放行；仅当删除目标命中关键路径（文件系统根、顶层系统目录、家目录、工作区本身及祖先、整区清空 `<workspace>/*`、未保护空变量退化、纯命令替换递归删）时强拦截，交互模式下仅允许本次确认且不提供会话级放行，`never`/非交互/后台直接拒绝该工具并回填。
+- 审批出现后 `↑`/`↓`/`Enter`/`Esc` 直接作用于审批，挂载后 500ms 防误触保护期内按 `Enter` 无副作用并显示可见等待反馈；草稿非空时按 `Enter` 表示「拒绝并发送这条消息」。
+- 越界写、关键路径删除、显式提权、非本会话放行的降级命令与 `create_plugin`/`create_skill` 每次都问，不提供「本会话总是允许」；用户拒绝即中止本轮。
 - 委派批确认并入交互偏好轴：沙箱可用时 `on-request` / `never` 直接派发不弹窗，`hitl` 或无沙箱降级（受限模式 `on-request`）时保留批确认，确认内容分概览/详情两档（`/config cli.confirm_detail`）。
 
 ## `/todos`：任务清单

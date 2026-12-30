@@ -30,7 +30,7 @@ MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：`
 
 ### 观察（自动蒸馏）
 
-每轮完成后 `observe` 把 `query/answer/identity` 原子写入 `journal/<session>/<run>.json`（已存在即跳过）并入队 `distill` 任务，5 秒超时内返回。后台 worker（单线程，`tasks.py`）调用 LLM：按系统提示抽取最多 `max_memories_per_turn` 条持久信息（标题/摘要/概述/正文/标签/关键词/重要度），并滚动更新会话摘要节点 `sessions/<session>.md`。同标题（slug 相等）的记忆执行合并：标签与关键词取并集、正文与摘要取新值、created 保留。模型不可用（未配置、初始化失败、调用失败重试耗尽）时，worker 退化为机械摘要，保证原始轮次仍可被检索。
+每轮完成后 `observe` 把 `query/answer/identity` 原子写入 `journal/<session>/<run>.json`（已存在即跳过）并入队 `distill` 任务，5 秒超时内返回。后台 worker（单线程，`tasks.py`）调用 LLM：按系统提示抽取最多 `max_memories_per_turn` 条持久信息（标题/摘要/概述/正文/标签/关键词/重要度），并滚动更新会话摘要节点 `sessions/<session>.md`。同标题（slug 相等）的记忆执行合并：标签与关键词取并集、正文与摘要取新值、created 保留。模型不可用（未配置、协议不兼容、初始化失败、调用失败重试耗尽）时，worker 退化为机械摘要，保证原始轮次仍可被检索。`llm.resolve_with_status` 按「显式独立配置 → `inherit=false` → 宿主 `memory` 角色 → aaa 默认渠道」顺序解析并返回脱敏原因（有效独立模型不按主渠道协议误报退化）；`Engine.status()` 与 `status` RPC 向宿主如实暴露蒸馏状态及嵌入失败阶段（`dependency` / `weights` / `vector_db` / `init`）。
 
 ### 模型
 
@@ -56,7 +56,7 @@ MiniViking 是与 `src/aaa` 并列、同一 wheel 分发的独立 Python 包：`
 
 ### 嵌入增强的安装器（embed_install）
 
-`aaa[embedding]` 的三个依赖由 `embed_install.install` 装进 aaa 当前解释器环境：策略按环境探测（uv → pip → pipx），默认源失败自动改用国内镜像（清华源，仅本次命令参数，不改用户全局配置），全程失败给出可复制的手动命令。CLI 侧 `/memory embedding install` 在后台线程调用它（进度存内存缓冲，`/memory embedding` 查看；不打印进对话流，避免污染内联 UI），`/memory embedding` 显示状态；选中 miniviking 引擎且增强缺失时主动询问。安装写入 site-packages，重启 aaa 后生效——与引擎配置的生效约定一致。本模块不 import llama_cpp 之外的任何增强包，供 aaa CLI 懒加载调用。
+`embedding` extra 的依赖直接复用 `pyproject.toml`（或已安装发行元数据）的 `[project.optional-dependencies].embedding` 声明；目标发行名读自 `pyproject.toml` `[project].name`（`amaterasu-agno-agent`），不再硬编码旧名 `aaa`。`embed_install.install` 按实际安装环境探测管理器（仅在当前解释器位于 pipx venv 时才使用 `pipx inject <实际 venv 名>`，否则依次尝试 `uv pip install --python <当前解释器>` 与 `python -m pip install`）；默认源失败自动改用国内镜像（清华源，仅本次命令参数，不改用户全局配置）；超时与启动异常会被捕获并归位，CLI 后台线程通过 `try...finally` 保证可重试。输出与状态明确区分「依赖安装失败（未进入模型权重下载阶段）」与「依赖已安装但模型权重下载失败」。安装写入 site-packages，重启 aaa 后生效。本模块不 import 任何增强包，供 aaa CLI 懒加载调用。
 
 ## 不变量与边界
 
