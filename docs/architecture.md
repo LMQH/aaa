@@ -1,6 +1,6 @@
 # 总架构 — aaa Harness
 
-定位：运行在终端里的 agent harness，底层是 Agno 3.1.12。本文维护系统结构、模块关系与运行期契约；项目要求、核心红线与固定流程见 `AGENTS.md`，用法见 `README.md` 与 `docs/commands.md`，单个模块的机制见各模块 `DESIGN.md`。
+定位：底层基于 Agno 3.1.12 的本地 agent harness（现阶段默认终端入口，架构支持多装配面）。本文维护系统结构、模块关系与运行期契约；产品总战略与边界见 [`product-design.md`](product-design.md)，项目要求、核心红线与固定流程见 `AGENTS.md`，用法见 `README.md` 与 `docs/commands.md`，单个模块的机制见各模块 `DESIGN.md`。
 
 **主 Agent 是 aaa 的执行基座。** CLI 启动时装配主 Agent；新建或续聊只选择会话，不切换执行体类型。交互和非交互请求都由 Agno 原生 `Agent.run()` 执行，审批暂停后用原生 `Agent.continue_run()` 续跑。主模型在自己的循环里决定何时调用工具、何时答复用户，CLI 不接管模型决策。
 
@@ -93,11 +93,9 @@ todo_contract → 本包内无依赖（TODO 条目契约；tools 与 cli 共用�
 
 工具失败一律变成 `Error: …` 文本回填给模型，不抛穿进程；非交互模式与后台委派子代理固定落入 `ApprovalPolicy=never`（彻底静默·越界硬拒）。调用前统一经 `boundary.judge` 按 `SandboxPolicy` × `ApprovalPolicy` 双轴判定。外置记忆与知识库引擎为受信任进程内插件，自行声明工具确认规则。
 
-> 工作模式（2026-12-16 已实施）：协作模式更名为工作模式并采用完整生命周期协议，宿主掌握调度且阶段约束只收窄不放宽，用户控制立即使旧授权与在途结果失效；`goal` 回到内置模式并进入 `Shift+Tab`，`/work` 统一管理当前实例任务、独立斜杠命令保留；`judge` 为通用判定模型类型；运行状态按当前实例进程的会话与模式隔离；一个 Agent 实例对应一个独立进程，不搞进程内多实例或前台/后台实例切换，跨实例并行由独立进程承载；共享写入冲突检测由实例/工具线配合，不设全局用量硬上限。见 [`work-mode-design.md`](work-mode-design.md) 与 [`plans/work-mode-spec.md`](plans/work-mode-spec.md)。本节现行描述实施前不变。
+**工作模式（第三正交维度）**
 
-**协作模式（第三正交维度）**
-
-执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与协作模式（`CollaborationMode`，对话的工作姿态）。协作模式只把一段提示词注入系统提示词：进入、切换或退出不改变权限与审批，不增删、不隐藏任何工具，工具装配与权限判定对它零感知；仅限交互主会话（REPL），非交互与委派子代理固定 `default`。内置 `default` 与 `plan`，自定义经 `~/.aaa/modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_collaboration_mode` 开放。目标模式不是协作模式：它是会话级完成条件契约（`/goal` 设定），每轮结束后由独立判定器判定并自动续跑，直到达成、预算/轮次耗尽或失败停止；条件以 `<active_goal>` 块注入系统提示词，同样不改权限与工具面；机制见 [`collaboration-mode-design.md`](collaboration-mode-design.md)。
+执行控制拆成三条彼此独立的正交轴：权限约束轴（`SandboxPolicy`，物理文件写底线）、交互偏好轴（`ApprovalPolicy`，何时打断确认）与工作模式（`WorkMode`，含提示词姿态、阶段只读收窄与回合间生命周期协议）。内置 `default`、`plan` 与 `goal`，自定义经 Agent 家目录 `modes/<id>.md`、项目级 `.aaa/modes/`（随仓库信任）与 `ExtensionContext.register_work_mode` 开放；宿主负责调度、状态持久化、权限交集、审批面板与控制器续跑，模式阶段约束只收窄、不修改权限配置。`judge` 为通用判定模型类型，与主执行隔离且无工具；工作模式仅限交互主会话（REPL），非交互与委派子代理固定 `default`。一个 Agent 实例对应一个独立进程，运行状态按实例与会话隔离，不设全局用量硬上限。完整机制见 [`work-mode-design.md`](work-mode-design.md) 与 [`plans/work-mode-spec.md`](plans/work-mode-spec.md)。
 
 **隔离能力**
 
