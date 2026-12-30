@@ -34,8 +34,12 @@ def handle_command(state: AppState, text: str) -> bool:
     if text == "/trust" or text.startswith("/trust "):
         _trust_command(state, text[len("/trust"):].strip())
         return True
-    if text == "/help":
-        print_help(state)
+    if text.split(maxsplit=1)[:1] == ["/help"]:
+        parts = text.split()
+        if parts[1:] and parts[1:] != ["all"]:
+            print("用法：/help 或 /help all")
+        else:
+            print_help(state, expanded=len(parts) == 2)
         return True
 
     if text == "/session":

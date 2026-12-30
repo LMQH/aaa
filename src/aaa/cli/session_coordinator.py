@@ -112,7 +112,7 @@ def last_completed_run_id(runnable, session_id):
 
 def is_report(text: str) -> bool:
     """只读报告命令：输出进面板，不写滚动历史。"""
-    if text in ("/help", "/todos", "/skills", "/insight", "/trust"):
+    if text in ("/help", "/help all", "/todos", "/skills", "/insight", "/trust"):
         return True
     name = text[1:].split(None, 1)[0] if text.startswith("/") else ""
     return name == "usage"

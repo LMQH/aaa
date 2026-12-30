@@ -180,12 +180,12 @@ Catalog.title_model = lambda *args: FakeModel([text("async-delegation")])
             repl.send("start-background\r")
             assert repl.wait_for("dispatch-returned", 5), repl.buffer[-1600:]
             repl.buffer = repl.buffer.partition("dispatch-returned")[2]
-            assert repl.wait_for("Shift+Tab 切换工作模式", 5), repl.buffer[-1600:]
+            assert repl.wait_for("输入 / 查看常用操作", 5), repl.buffer[-1600:]
             repl.buffer = ""
             repl.send("foreground-input\r")
             assert repl.wait_for("foreground-complete", 5), repl.buffer[-1600:]
             repl.buffer = repl.buffer.partition("foreground-complete")[2]
-            assert repl.wait_for("Shift+Tab 切换工作模式", 5), repl.buffer[-1600:]
+            assert repl.wait_for("输入 / 查看常用操作", 5), repl.buffer[-1600:]
             (work / "release").touch()
             assert repl.wait_for("automatic-delivery-complete", 5), repl.buffer[-1600:]
             match = re.search(r"后台任务 ([a-f0-9]+)/1 已完成", repl.buffer)
@@ -297,7 +297,7 @@ main()
             return
         # 第二轮：同类写入被拒绝，本轮中止，文件不落盘。
         repl.buffer = ""
-        if not repl.wait_for("Shift+Tab 切换工作模式", timeout=10):
+        if not repl.wait_for("输入 / 查看常用操作", timeout=10):
             record(name, "FAIL", f"第一轮结束后未回到空闲；尾部：{repl.buffer[-300:]!r}")
             return
         repl.buffer = ""
@@ -521,7 +521,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
                 return
         repl.buffer = ""
         repl.send("/config ui.motion none\r")
-        if not repl.wait_for("Shift+Tab 切换工作模式", 10):
+        if not repl.wait_for("输入 / 查看常用操作", 10):
             record(name, "FAIL", f"动效切换后未回到空闲；尾部：{repl.buffer[-300:]!r}")
             return
         # 运行中 Esc：草稿原样保留、绝不自动发送；打断完成后草稿可按 Enter 正常发送。
@@ -542,7 +542,7 @@ Catalog.title_model = lambda *args: FakeModel([text("visual")])
             record(name, "FAIL", f"打断后未以取消收尾；尾部：{repl.buffer[-400:]!r}")
             return
         # 等运行彻底收尾（handle 清空后的空闲提示），再按 Enter 提交草稿。
-        if not repl.wait_for("Shift+Tab 切换工作模式", 15):
+        if not repl.wait_for("输入 / 查看常用操作", 15):
             record(name, "FAIL", f"打断后未回到空闲；尾部：{repl.buffer[-400:]!r}")
             return
         time.sleep(0.5)
@@ -623,7 +623,7 @@ _session_query.generate_title = lambda *args, **kwargs: "COLLAB"
 
     def wait_idle(timeout: float = 20.0) -> bool:
         """等控制器空闲（运行与标题生成结束后），再继续下一步输入。"""
-        return repl.wait_for("Shift+Tab 切换工作模式", timeout)
+        return repl.wait_for("输入 / 查看常用操作", timeout)
 
     try:
         if not wait_idle(10):
@@ -831,7 +831,7 @@ _session_query.generate_title = lambda *args, **kwargs: "GOAL"
 
     def wait_idle(timeout: float = 20.0) -> bool:
         """等控制器空闲后再继续下一步输入。"""
-        return repl.wait_for("Shift+Tab 切换工作模式", timeout)
+        return repl.wait_for("输入 / 查看常用操作", timeout)
 
     def wait_buffer(*patterns: str, timeout: float = 10.0) -> bool:
         """先看已累积的缓冲区，再等新输出：用于同一屏里同时出现多个文案的判断。"""
@@ -1039,7 +1039,7 @@ _session_query.generate_title = lambda *args, **kwargs: "TRIAGE"
         return all(pattern in repl.buffer for pattern in patterns)
 
     try:
-        if not repl.wait_for("Shift+Tab 切换工作模式", 20):
+        if not repl.wait_for("输入 / 查看常用操作", 20):
             record(name, "FAIL", f"REPL 未就绪；尾部：{repl.buffer[-400:]!r}")
             return
         repl.buffer = ""
@@ -1083,7 +1083,7 @@ _session_query.generate_title = lambda *args, **kwargs: "TRIAGE"
             return
         repl.buffer = ""
         repl.send("\x1b")
-        if not wait_buffer("Shift+Tab 切换工作模式"):
+        if not wait_buffer("输入 / 查看常用操作"):
             record(name, "FAIL", f"面板未返回输入框；{repl.buffer[-500:]!r}")
             return
         record(name, "PASS", "未批准不发模型、面板批准、自动续跑、额度暂停、跨模式显式恢复、完成记录")
@@ -1241,7 +1241,7 @@ def memory_governance_case(record, make_home) -> None:
             record(name, "FAIL", f"真实渠道未完成记忆写入；尾部：{repl.buffer[-600:]!r}")
             return
         repl.buffer = ""
-        if not repl.wait_for("Shift+Tab 切换工作模式", timeout=60):
+        if not repl.wait_for("输入 / 查看常用操作", timeout=60):
             record(name, "FAIL", f"真实渠道回答后未回到空闲；尾部：{repl.buffer[-600:]!r}")
             return
         new_files = []
@@ -1582,7 +1582,7 @@ Catalog.title_model = lambda *args, **kwargs: FakeModel([text("title")])
     def settle() -> None:
         """等输入框回到空闲态：右下角的空闲提示在下一次重绘时出现。"""
         repl.buffer = ""
-        assert repl.wait_for("Shift+Tab 切换工作模式", 8), repl.buffer[-1600:]
+        assert repl.wait_for("输入 / 查看常用操作", 8), repl.buffer[-1600:]
 
     def refuse_while_approving(trigger: str, draft_keys: str, target: Path, *, split: bool = False) -> None:
         """审批待决时提交 `>` 草稿：只提示、不拒绝审批；清掉草稿后仍能批准。

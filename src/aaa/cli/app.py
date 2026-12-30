@@ -106,7 +106,6 @@ from .key_input import (
     extended_keys,
     is_shift_enter,
     restore_terminal_keys,
-    tmux_extended_keys_hint,
 )
 from .prediction import (
     PredictionAutoSuggest,
@@ -138,6 +137,7 @@ from .ui import (
     COMMANDS,
     EDITOR_PROMPT,
     GLYPH,
+    HELP_HINT,
     THEME_TOKENS,
     clear_terminal,
     completion_rows,
@@ -1404,10 +1404,6 @@ def _run_application(
     apply_options(state, options)
 
     if options.interactive:
-        # 进入 REPL 前清掉当前屏幕与滚动历史，首屏不带上一段输出；非 TTY 不写控制序列。
-        if sys.stdout.isatty():
-            sys.stdout.write("\x1b[2J\x1b[3J\x1b[H")
-            sys.stdout.flush()
         # 许多终端不回 CPR 响应；内联布局不依赖它，默认关闭探测（用户可显式设 0）。
         os.environ.setdefault("PROMPT_TOOLKIT_NO_CPR", "1")
 
@@ -1416,9 +1412,6 @@ def _run_application(
     degraded = state.degraded_notice() if hasattr(state, "degraded_notice") else ""
     if options.interactive and degraded:
         print(f"{GLYPH['dot']} {degraded}")
-    tmux_hint = tmux_extended_keys_hint()
-    if options.interactive and tmux_hint:
-        print(f"{GLYPH['dot']} {tmux_hint}")
 
     if not options.interactive:
         message = read_message(options)
@@ -1458,12 +1451,16 @@ def _run_application(
             )
             else None
         )
+        detail = settings.get("ui.status_detail")
         return FormattedText(editor_status(
             width,
             logo=str(settings.get("ui.logo") or "α"),
             work_mode=getattr(state, "work_mode", "default") or "default",
             model=model_text,
-            cwd=ellipsize(display_cwd(), int(settings.get("ui.toolbar_width"))),
+            detail=detail,
+            warning_ratio=settings.get("ui.context_warning_ratio"),
+            cwd=ellipsize(display_cwd() if detail else Path.cwd().name or os.sep,
+                          int(settings.get("ui.toolbar_width"))),
             git=hud["git"],
             usage=hud["usage"] if settings.get("ui.token_counters") else None,
             tokens=state.context_tokens,
@@ -1501,15 +1498,8 @@ def _run_application(
             lines = [f"面板 {spec.name} 渲染失败（详见日志）"]
         return FormattedText([("class:status.hint", f" {spec.title}│ {ln}") for ln in lines])
 
-    if sys.stdout.isatty() and settings.get("ui.banner_enabled"):
-        try:
-            duration = float(settings.get("ui.banner_duration")) if settings.get("ui.banner_animate") else 0.0
-            animation_dirs = None
-            if project is not None and "animations" in trusted:
-                animation_dirs = (project["animations"], ANIMATIONS_DIR)
-            banner_view.animate(duration=duration, dirs=animation_dirs)
-        except Exception:
-            logger.exception("banner rendering failed")
+    if settings.get("ui.banner_enabled"):
+        print(f"欢迎使用 aaa · {sanitize(os.getcwd())}")
     # 启动信息与提示行是辅助信息，按主题 muted 置淡（NO_COLOR 时保持纯文本）。
     dim = "" if os.environ.get("NO_COLOR") else token_ansi("muted", str(settings.get("ui.theme")))
     reset = "\x1b[0m" if dim else ""
@@ -1517,7 +1507,7 @@ def _run_application(
         print()
         for line in state.startup_lines():
             print(f"{dim}{line}{reset}" if dim else line)
-    hint = "输入 /help 查看命令。"
+    hint = "试试「帮我整理这个文件夹里的资料」。"
     print(f"{dim}{hint}{reset}" if dim else hint)
     theme_state = {"current": str(settings.get("ui.theme")), "low": False}
 
@@ -1909,7 +1899,7 @@ def _run_application(
             elif controller.busy:
                 text = "Enter 插话 · Alt+Enter 排队 · Esc 打断" if session.default_buffer.text.strip() else "Esc 打断"
             else:
-                text = "Shift+Tab 切换工作模式"
+                text = "输入 / 查看常用操作"
             return FormattedText([("class:status.hint", " " + text)])
 
         def invalidate() -> None:
@@ -2255,12 +2245,16 @@ def _run_application(
             complete_state = session.default_buffer.complete_state
             if complete_state is None or not complete_state.completions:
                 return []
-            return completion_rows(
+            rows = completion_rows(
                 complete_state.completions,
                 complete_state.complete_index,
                 session.app.output.get_size().columns,
                 int(settings.get("ui.completion_rows")),
             )
+
+            if session.default_buffer.text == "/":
+                rows.append([("class:status.hint", HELP_HINT)])
+            return rows
 
         def menu_text():
             rows = menu_rows()
@@ -2456,9 +2450,38 @@ def _run_application(
             ),
             filter=~is_done & paste_filter,
         )
+        # 复用编辑器的绘制与键盘循环，首键撤掉动画并照常送入编辑器。
+        frame = [ANSI("")]
+        animation_view = Window(FormattedTextControl(lambda: frame[0]), dont_extend_height=True,
+                                height=lambda: len(frame[0].value.splitlines()), wrap_lines=False)
+
+        async def play_banner():
+            try:
+                dirs = (project["animations"], ANIMATIONS_DIR) if project and "animations" in trusted else None
+                async for current in banner_view.startup_frames(settings, cli_output, dirs):
+                    frame[0] = current
+                    invalidate()
+            except Exception:
+                logger.exception("banner rendering failed")
+            finally:
+                frame[0] = ANSI("")
+                invalidate()
+
+        def start_banner():
+            if (settings.get("ui.banner_enabled") and settings.get("ui.banner_animate")
+                    and not theme_state["low"] and not os.environ.get("NO_COLOR")):
+                task = session.app.create_background_task(play_banner())
+                keys = session.app.key_processor.before_key_press
+
+                def stop(_):
+                    task.cancel()
+
+                keys += stop
+                task.add_done_callback(lambda _: keys.remove_handler(stop))
+
         session.layout.container = HSplit(
             [
-                todo_view, detail_view, approval_view, plan_view,
+                animation_view, todo_view, detail_view, approval_view, plan_view,
                 activity_view, panel_view,
                 badge_view, rule_view, status_view,
                 session.layout.container, paste_view, menu_view,
@@ -2769,6 +2792,7 @@ def _run_application(
         if options.continue_session or options.resume:
             coordinator.maybe_start_resume_handoff()
         pending = options.message
+        banner_start = start_banner if pending is None else None
         draft = ""
         turn_ran = False
         try:
@@ -2793,8 +2817,9 @@ def _run_application(
                                 ("class:transcript.user_bar", "▎ "),
                                 ("class:prompt", EDITOR_PROMPT),
                             ]),
-                            default=draft,
+                            default=draft, pre_run=banner_start,
                         )
+                        banner_start = None
                     except KeyboardInterrupt:
                         coordinator.cancel_auxiliary()
                         continue

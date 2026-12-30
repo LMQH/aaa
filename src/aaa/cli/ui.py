@@ -58,7 +58,7 @@ UI_STYLE = questionary.Style([
 ])
 
 COMMANDS = [
-    ("/help", "显示所有命令", ""),
+    ("/help", "查看常用操作", "/help all 查看全部命令"),
     ("/config", "查看或修改配置", "/config <键> <值> 修改；/config start <动画名> 切启动动画"),
     ("/provide", "编辑渠道与模型", "协议、地址、Key、模型种类与维度；先试构再写盘"),
     ("/model", "切换主对话模型", "/model <模型> [思考档]；fast/default/deep 直切档位表；list/types 治理"),
@@ -88,6 +88,9 @@ COMMANDS = [
     ("/restart", "重启并续接会话", "使配置/插件/记忆变更生效"),
     ("/exit", "退出", "别名 /q；加 ! 强制退出"),
 ]
+
+COMMON_COMMANDS = ("/new", "/session", "/model", "/provide", "/permissions", "/config", "/export", "/exit")
+HELP_HINT = "/help all 查看全部命令 · > 直接执行本机命令"
 
 # 符号表：全平台共用同一套最简线条符号，不依赖 Nerd Font。
 # 终端字体缺字时由终端显示方框，不降级成 ASCII——多平台观感必须一致。
@@ -402,12 +405,20 @@ def emit(state, text: str = "", style: str = "") -> None:
         sink.append((text, style))
 
 
-def print_help(state=None) -> None:
-    emit(state, "命令", "bold")
-    emit(state)
-    rank = {name: i for i, name in enumerate(usage_stats.ordered([c for c, *_ in COMMANDS]))}
-    width = max(display_width(c) for c, *_ in COMMANDS) + 2
-    for command, description, *rest in sorted(COMMANDS, key=lambda e: rank[e[0]]):
+def print_help(state=None, *, expanded=False) -> None:
+    emit(state, "常用操作", "bold")
+    descriptions = {name: desc for name, desc, *_ in COMMANDS}
+    for name in COMMON_COMMANDS:
+        emit(state, f"  {name:<15}{descriptions[name]}")
+    if not expanded:
+        emit(state, HELP_HINT)
+        return
+    emit(state, "更多专业命令", "bold")
+    extra = getattr(getattr(state, "completer", None), "extra_commands", ())
+    entries = [c for c in [*COMMANDS, *extra] if c[0] not in COMMON_COMMANDS]
+    rank = {name: i for i, name in enumerate(usage_stats.ordered([c for c, *_ in entries]))}
+    width = max(display_width(c) for c, *_ in entries) + 2
+    for command, description, *rest in sorted(entries, key=lambda e: rank[e[0]]):
         icon = ICONS.get(command, "")
         prefix = f"{icon} " if icon else "  "
         head = f"  {prefix}{command:<{width}}{description}"
@@ -664,6 +675,8 @@ def editor_status(
     work_mode="",
     approval="on-request",
     sandbox_available=True,
+    detail=False,
+    warning_ratio=1,
     thinking="",
     thinking_phase: Optional[float] = None,
     theme: str = "default",
@@ -677,6 +690,18 @@ def editor_status(
         mode, approval=approval, sandbox_available=sandbox_available,
     )
     work_label = (work_mode or "").strip()
+    if not detail:
+        logo = thinking = ""
+        usage = None
+        model = model.removeprefix("default:")
+        if work_label == "default":
+            work_label = ""
+        if mode == "workspace-write" and approval == "on-request":
+            mode_glyph = ""
+    if not sandbox_available:
+        mode_glyph = "无系统隔离"
+        mode_variant = "danger"
+    warning = "上下文即将压缩" if compact_at and tokens is not None and tokens >= compact_at * warning_ratio else ""
     think_glyph, think_style = thinking_badge(
         thinking, pulse_phase=thinking_phase, theme=theme, truecolor=truecolor,
     )
@@ -684,15 +709,16 @@ def editor_status(
         "logo": logo,
         "work_mode": work_label,
         "mode": mode_glyph,
+        "warning": warning,
         "model": model,
         "path": cwd,
-        "git": git.display() if git else "",
+        "git": (git.display() if detail else git.branch) if git else "",
         **counter_parts(usage),
     }
     for key in parts:
         parts[key] = sanitize(parts[key]).replace("\n", " ").replace("\t", " ")
-    context = fmt_window(window) if window else ""
-    if window:
+    context = fmt_window(window) if detail and window else ""
+    if context and tokens is not None:
         context = f"{max(0.0, min((tokens or 0) / window, 1.0)):.0%} {context}"
 
     think_extra = (1 + display_width(think_glyph)) if think_glyph else 0
@@ -723,7 +749,11 @@ def editor_status(
         if required() > width:
             parts[key] = ""
     if required() > width:
-        parts["mode"] = ""
+        if not sandbox_available:
+            return [("class:status.mode.danger", ellipsize(mode_glyph, width) if width >= 10 else ellipsize("无隔离", width))]
+        parts["warning"] = ""
+        if required() > width:
+            parts["mode"] = ""
     if think_extra and width > think_extra + 2:
         parts["model"] = ellipsize(parts["model"], width - think_extra)
     else:
@@ -736,7 +766,9 @@ def editor_status(
         if text:
             if fragments:
                 fragments.append(("class:status.sep", sep))
-            if key == "mode":
+            if key == "warning":
+                fragments.append(("class:status.mode.danger", text))
+            elif key == "mode":
                 cls = f"class:status.mode.{mode_variant}"
                 fragments.append((cls, text))
             elif key == "work_mode":
@@ -754,7 +786,7 @@ def editor_status(
     if context:
         room = width - sum(display_width(text) for _, text in fragments)
         bar_width = min(room - 2, bar_max)
-        if bar_width >= max(bar_min, len(context)):
+        if tokens is not None and bar_width >= max(bar_min, len(context)):
             context = context_bar(tokens or 0, window, bar_width, compact_at)
         fragments.append(("", " " * (room - len(context))))
         fragments.append(("class:status.context", context))

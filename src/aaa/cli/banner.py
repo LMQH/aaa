@@ -105,6 +105,22 @@ def _color_depth(output: Output) -> Optional[ColorDepth]:
     return ColorDepth.DEPTH_24_BIT if direct or (colors or 0) >= 1 << 24 else depth
 
 
+async def startup_frames(settings, output, dirs):
+    """首屏已绘制后再加载可信动画，不另占终端。"""
+    await asyncio.sleep(0)
+    size = output.get_size()
+    animation = await asyncio.to_thread(load, settings.get("ui.banner_animation"), dirs=dirs)
+    if not _fits(animation, size.columns, size.rows):
+        return
+    ctx = FrameContext(size.columns, size.rows, settings.get("ui.banner_duration"), package_version())
+    for frame in frames_of(animation, ctx):
+        text = paint(frame.content, size.columns)
+        if not _width_ok(text, size.columns) or len(text.splitlines()) > size.rows - 4:
+            break
+        yield ANSI(text)
+        await asyncio.sleep(frame.delay)
+
+
 def animate(duration: Optional[float] = None, animation=None, dirs=None) -> None:
     """用内联渲染器重绘横幅，不清除终端滚动历史；`dirs` 为项目级动画目录。"""
     name = DEFAULT

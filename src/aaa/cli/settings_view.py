@@ -317,7 +317,7 @@ def _preview_fragments(settings, state, width: int) -> List[tuple]:
             logo=str(settings.get("ui.logo") or "α"),
             work_mode=getattr(state, "work_mode", "default") or "default",
             model=model_text,
-            cwd=cwd,
+            cwd=cwd, detail=settings.get('ui.status_detail'),
             git=None,
             usage=(12345, 678, 234567, 0) if settings.get("ui.token_counters") else None,
             tokens=None,

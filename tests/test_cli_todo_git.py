@@ -123,6 +123,16 @@ class GitParseTest(unittest.TestCase):
 
 
 class EditorStatusTest(unittest.TestCase):
+    def test_simple_status_and_warning(self):
+        def row(width, tokens, available=True):
+            return "".join(s for _, s in editor_status(
+                width, logo="α", work_mode="default", mode="workspace-write", model="default:m",
+                cwd="notes", git=None, tokens=tokens, window=100, compact_at=80, bar_min=8, bar_max=24,
+                usage=(1, 2, 3, 4), sandbox_available=available))
+        self.assertEqual(row(100, None), "m · notes")
+        self.assertIn("即将压缩", row(100, 80))
+        self.assertEqual(row(10, 81, False), "无系统隔离")
+
     def test_status_keeps_primary_fields_and_only_shows_real_measurements(self) -> None:
         common = dict(
             logo="α", model="Flash (Offline)", cwd="~/工作区/很长的目录/项目",
@@ -131,7 +141,7 @@ class EditorStatusTest(unittest.TestCase):
         )
 
         def row(width, tokens):
-            return "".join(text for _, text in editor_status(width, tokens=tokens, **common))
+            return "".join(text for _, text in editor_status(width, detail=True, tokens=tokens, **common))
 
         wide = row(130, 32000)
         self.assertEqual(display_width(wide), 130)
@@ -140,7 +150,7 @@ class EditorStatusTest(unittest.TestCase):
         self.assertTrue(wide.endswith("128k"))
         unknown = row(130, None)
         self.assertTrue(unknown.endswith("128k"))
-        self.assertIn("0%", unknown)  # 上下文条常显，未测量时按 0% 画
+        self.assertNotIn("%", unknown)
         narrow = row(38, 32000)
         self.assertLessEqual(display_width(narrow), 38)
         self.assertIn("Flash (Offline)", narrow)
@@ -155,7 +165,7 @@ class EditorStatusTest(unittest.TestCase):
 
         def row(width, usage):
             return "".join(text for _, text in editor_status(
-                width, tokens=32000, usage=usage, **common))
+                width, detail=True, tokens=32000, usage=usage, **common))
 
         wide = row(150, (94085, 1628, 93120, 0))
         # 段序：标识 → 工作模式 → 权限图标 → 模型 → … → 用量 → 上下文。
@@ -201,18 +211,18 @@ class EditorStatusTest(unittest.TestCase):
             logo="α", model="m1", cwd="~/repo", git=None,
             tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
         )
-        frags_default = editor_status(80, work_mode="default", mode="workspace-write", **common)
+        frags_default = editor_status(80, detail=True, work_mode="default", mode="workspace-write", **common)
         self.assertIn(("class:status.work_mode", "default"), frags_default)
         self.assertIn(("class:status.mode.write", "▣"), frags_default)
 
         frags_plan = editor_status(
-            80, work_mode="plan", mode="read-only", approval="hitl", **common,
+            80, detail=True, work_mode="plan", mode="read-only", approval="hitl", **common,
         )
         self.assertIn(("class:status.work_mode.active", "plan"), frags_plan)
         self.assertIn(("class:status.mode.read", "▢ · hitl"), frags_plan)
 
         frags_danger = editor_status(
-            80, work_mode="goal", mode="danger-full-access", approval="never", **common,
+            80, detail=True, work_mode="goal", mode="danger-full-access", approval="never", **common,
         )
         self.assertIn(("class:status.work_mode.active", "goal"), frags_danger)
         self.assertIn(("class:status.mode.danger", "▲ · never"), frags_danger)
@@ -221,7 +231,7 @@ class EditorStatusTest(unittest.TestCase):
         # `▲ · hitl · model-x` 占 18 列，`plan · ▲ · hitl · model-x` 占 25 列；宽度 20 时隐去 plan 但保留权限段。
         tight = "".join(
             text for _, text in editor_status(
-                20, work_mode="plan", mode="danger-full-access", approval="hitl",
+                20, detail=True, work_mode="plan", mode="danger-full-access", approval="hitl",
                 logo="α", model="model-x", cwd="~/repo", git=None,
                 tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
             )
@@ -283,7 +293,7 @@ class EditorStatusTest(unittest.TestCase):
 
         # 状态条模型段：紧跟模型名输出独立样式的水位图标，宽度不溢出。
         frags = editor_status(
-            80, logo="α", work_mode="default", mode="workspace-write",
+            80, detail=True, logo="α", work_mode="default", mode="workspace-write",
             model="gpt-5.4", thinking="ultra", thinking_phase=1.0,
             cwd="~/repo", git=None, tokens=None, window=0, compact_at=0, bar_min=16, bar_max=40,
         )

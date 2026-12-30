@@ -11,7 +11,7 @@ from ..knowledge import engine_ids as knowledge_engine_ids
 from ..memory import engine_ids
 from . import usage_stats
 from .picker import _label_segments, _score
-from .ui import COMMANDS, ICONS
+from .ui import COMMANDS, COMMON_COMMANDS, ICONS
 
 # /model 之后的固定参数（档位表与子命令优先）。
 MODEL_ARGUMENTS = [
@@ -311,7 +311,8 @@ class SlashCompleter(Completer):
                 "/memory": status.get("memory"),
                 "/knowledge": status.get("knowledge"),
             }
-            entries = [*COMMANDS, *self.extra_commands]
+            entries = ([c for c in COMMANDS if c[0] in COMMON_COMMANDS]
+                       if text == "/" else [*COMMANDS, *self.extra_commands])
             counts = usage_stats.read_counts()
             query = text.lower()
             matched = []

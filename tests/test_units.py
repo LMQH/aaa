@@ -1709,7 +1709,8 @@ class UsageStatsTest(unittest.TestCase):
 
         # 裸 `/` 下高频 `/exit` 不霸占首位，工作命令按使用次数降序在前。
         bare = [c.text for c in completer.get_completions(Document("/", len("/")), None)]
-        self.assertEqual(bare[:3], ["/help", "/provide", "/permissions"])
+        self.assertEqual(bare[:2], ["/provide", "/permissions"])
+        self.assertNotIn("/help", bare)
 
         # 输入 `/p` 时前缀命中（`/provide`、`/permissions` 等）必须排在模糊命中（`/help`）之前，
         # 且前缀命中内部按使用频次降序排列。

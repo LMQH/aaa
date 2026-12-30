@@ -24,6 +24,26 @@ from aaa.cli.ui import (
 
 
 class PickerTests(unittest.TestCase):
+    def test_help_disclosure(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+
+        from aaa.cli.commands import handle_command
+
+        state = SimpleNamespace(completer=SimpleNamespace(extra_commands=[("/plan", "规划")]))
+        for text in ("/help", "/help all", "/help unknown"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertTrue(handle_command(state, text))
+            if text == "/help":
+                self.assertIn("/help all", out.getvalue())
+                self.assertNotIn("/plan", out.getvalue())
+            elif text == "/help all":
+                self.assertIn("/plan", out.getvalue())
+                self.assertIn("/insight", out.getvalue())
+            else:
+                self.assertIn("用法", out.getvalue())
+
     def choose(self, keys: str, **kwargs):
         with create_pipe_input() as source, create_app_session(input=source, output=DummyOutput()):
             source.send_text(keys)
@@ -363,7 +383,8 @@ class SlashCommandUxTest(unittest.TestCase):
             "ui.startup_info", {i.text for i in completer.get_completions(Document("/config ui."), None)},
         )
         self.assertEqual(
-            {i.text for i in completer.get_completions(Document("/config ui.s"), None)}, {"ui.startup_info"},
+            {i.text for i in completer.get_completions(Document("/config ui.s"), None)},
+            {"ui.startup_info", "ui.status_detail"},
         )
 
         top = {
@@ -373,6 +394,9 @@ class SlashCommandUxTest(unittest.TestCase):
         self.assertNotIn("当前：", top["/permissions"])  # 权限值由状态条常驻显示，补全不再重复
         self.assertNotIn("/mode", top)
         self.assertNotIn("/approval", top)
+        self.assertEqual(set(top), set("/new /session /model /provide /permissions /config /export /exit".split()))
+        top = {item.text: item.display_meta_text for prefix in ("/me", "/kn", "/pl")
+               for item in completer.get_completions(Document(prefix), None)}
         self.assertIn("当前：miniviking", top["/memory"])
         self.assertIn("当前：内置", top["/knowledge"])
         self.assertIn("当前激活", top["/plan"])

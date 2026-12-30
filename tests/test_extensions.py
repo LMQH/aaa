@@ -579,7 +579,7 @@ class LoadFailureVisibilityTest(unittest.TestCase):
             ],
         )
 
-    def test_startup_info_shows_disabled_memory_and_defaults_on(self) -> None:
+    def test_startup_info_shows_disabled_memory_and_defaults_off(self) -> None:
         from aaa.cli.state import AppState
         from aaa.config.settings import Settings
 
@@ -594,7 +594,7 @@ class LoadFailureVisibilityTest(unittest.TestCase):
         self.assertEqual(
             AppState.startup_lines(state)[0], "记忆（memory）：未启用"
         )
-        self.assertTrue(Settings().get("ui.startup_info"))
+        self.assertFalse(Settings().get("ui.startup_info"))
 
 
 class SampleExtensionTest(unittest.TestCase):
