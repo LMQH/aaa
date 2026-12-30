@@ -30,8 +30,8 @@
 
 - `load_config(settings) -> Optional[Dict]`：`None` 表示文件不存在；不可解析或无可用渠道抛 `ConfigError`。
 - `save_config(config)`：写 `secret.yaml`（0600 原子）。
-- `normalize_config(data, settings)`：v1 渠道 id 取主机名首段（`api.deepseek.com` → `deepseek`），冲突加序号；窗口缺省取 `model.default_context_window`；默认模型失效时回落到第一个渠道的第一个模型。
-- `probe_models(base_url, api_key)`：`GET /models`，15 秒超时；对本机端点（`localhost`/`127.0.0.1`/`::1`/`0.0.0.0`）若 `/models` 未返回窗口，自动补充探测 LM Studio `/api/v0/models` 与 Ollama `/api/show`（短超时静默兜底）；仍读不到记 0 并在本地向导提醒用户手填实际加载窗口。
+- `normalize_config(data, settings)`：v1 渠道 id 取主机名首段（`api.deepseek.com` → `deepseek`），冲突加序号；保留窗口缺省，运行时优先使用正数声明、能力表，最后回落 `model.default_context_window`；默认模型失效时回落到第一个渠道的第一个模型。
+- `probe_models(base_url, api_key, *, api=DEFAULT_API)`：兼容端点使用 `/models`，Anthropic 与 Gemini 使用原生列表与分页。探测共享 15 秒请求预算；本机兼容端点在预算内补查 LM Studio 与 Ollama。只返回服务声明的正整数窗口，未知窗口省略。
 - `Settings`：`get(path)`、`set(path, raw)`（校验并抛 `ValueError`）、`groups()`、`keys_of(group)`、`describe(path)`、`to_toml()`。
 - `config.toml` 同时托管 `[model_tables.*]` 与 `[model_types]`（模型清单表与六类模型绑定，经 `Settings.governance()` / `with_governance()` / `set_governance()` 读写与原子写回），绝不进 `KEYS` 与 `/config` 键菜单，仅由 `/model` 家族独占管理（`/model list`、`/model types`）；旧 `[model_roles]` 与 `main` 模型类型在读取时迁移为 `[model_types]` 与 `chat`。旧 `model.fallbacks` 与 `knowledge.embed_{base_url,model,api_key_env,dimensions}` 已移除。
 - `load_settings()` / `save(settings)`。

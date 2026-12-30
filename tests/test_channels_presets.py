@@ -158,6 +158,7 @@ class WizardPresetTest(unittest.TestCase):
 
     def _run_edit(self, preset):
         with mock.patch.object(channel_mod, "probe_models", return_value=([], {})), \
+                mock.patch.object(channel_mod.picker, "choose", return_value="manual"), \
                 mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
                     "sk-test",           # API Key（遮蔽输入）
                     "moonshot-v1-8k",    # 探查失败，手动输入模型
@@ -213,7 +214,7 @@ class WizardPresetTest(unittest.TestCase):
 
     def test_custom_path_still_asks_protocol_and_url(self):
         with mock.patch.object(channel_mod, "probe_models", return_value=([], {})), \
-                mock.patch.object(channel_mod.picker, "choose", return_value="deepseek") as choose_mock, \
+                mock.patch.object(channel_mod.picker, "choose", side_effect=["deepseek", "manual"]) as choose_mock, \
                 mock.patch.object(channel_mod.picker, "ask_text", side_effect=[
                     "https://api.deepseek.com",  # Base URL
                     "sk-x",                      # API Key
@@ -221,7 +222,8 @@ class WizardPresetTest(unittest.TestCase):
                     "4096",                      # 上下文窗口
                 ]):
             result = channel_mod._edit_channel("dsofficial", {}, _Settings())
-        choose_mock.assert_called_once()  # 协议选择器出现
+        self.assertEqual([call.args[0] for call in choose_mock.call_args_list],
+                         ["协议", "未找到可选模型"])
         self.assertEqual(result["name"], "dsofficial")
         self.assertEqual(result["api"], "deepseek")
         self.assertEqual(result["base_url"], "https://api.deepseek.com")
@@ -242,7 +244,7 @@ class WizardPresetTest(unittest.TestCase):
         self.assertEqual(len(presets), len(PRESETS))
         selectable = [item for item in items if not item.header]
         self.assertEqual(selectable[-1].value, channel_mod.CUSTOM_PLATFORM)
-        self.assertEqual(selectable[-1].label, "Custom（OpenAILike）")
+        self.assertEqual(selectable[-1].label, "自定义平台（OpenAI 兼容）")
 
     def test_ask_channel_id_prefills_default(self):
         with mock.patch.object(channel_mod.picker, "ask_text", return_value="kimi") as ask_mock:

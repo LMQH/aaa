@@ -4,12 +4,14 @@
 """
 
 import copy
+import os
 import re
 from typing import Dict, List, Optional
 
 from ...config.loader import (
     CONFIG_VERSION,
     SECRET_FILE,
+    ModelProbeError,
     is_local_base_url,
     probe_models,
     save_config,
@@ -29,7 +31,7 @@ CHANNEL_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]*")
 NEW_CHANNEL = "＋ 新增渠道"
 
 API_LABELS = {
-    "deepseek": "DeepSeek 原生（发 thinking 参数）",
+    "deepseek": "DeepSeek 原生",
     "openai-completions": "OpenAI 兼容（通用端点）",
     "moonshot": "Moonshot 原生（Kimi）",
     "dashscope": "DashScope 原生（Qwen）",
@@ -37,6 +39,13 @@ API_LABELS = {
     "openrouter": "OpenRouter 聚合",
     "siliconflow": "SiliconFlow 聚合",
     "glm": "GLM 原生（Z.AI，aaa 适配）",
+}
+
+ENV_KEYS = {
+    "openai": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "deepseek": ("DEEPSEEK_API_KEY",),
 }
 
 CUSTOM_PLATFORM = "custom"  # 「平台」菜单的自定义哨兵；None 表示取消。
@@ -53,11 +62,12 @@ def _looks_like_embedding(model_id: str) -> bool:
 def configure(existing: Optional[Dict], settings, *, persist: bool = True) -> Optional[Dict]:
     """渠道编辑器：选择、编辑或删除一个渠道。
 
-    `persist=True`（首次启动向导）直接写回 secret.yaml；
-    `persist=False`（运行中 `/provide`）由调用方先试构再原子写盘，失败不改动现有配置。
+    启动与 /provide 均可暂存本次选择，试装配通过后由调用方保存。
     """
     base = copy.deepcopy(existing) if existing else {}
     providers: Dict[str, Dict] = base.get("providers") or {}
+    first_setup = existing is None
+    simple = False
     theme = str(settings.get("ui.theme"))
     print("\n渠道配置\n")
 
@@ -67,18 +77,25 @@ def configure(existing: Optional[Dict], settings, *, persist: bool = True) -> Op
     raw = providers.get(provider_id) or {}
     preset: Optional[ProviderPreset] = None
     if provider_id == NEW_CHANNEL:
-        picked = _choose_preset(theme)
+        picked = _choose_preset(theme, first_setup=True) if first_setup else _choose_preset(theme)
         if picked is None:
             return None
-        if isinstance(picked, ProviderPreset):
+        env_name = None
+        if isinstance(picked, tuple):
+            preset, env_name = picked
+        elif isinstance(picked, ProviderPreset):
             preset = picked
-        provider_id = _ask_channel_id(
+        simple = first_setup and preset is not None and not preset.local
+        provider_id = preset.id if simple else _ask_channel_id(
             providers, default=preset.id if preset is not None else None, theme=theme,
         )
         if not provider_id:
             return None
         raw = {}
-        channel = _edit_channel(provider_id, raw, settings, preset=preset, theme=theme)
+        channel = _edit_channel(
+            provider_id, raw, settings, preset=preset, theme=theme,
+            simple=simple, env_name=env_name,
+        )
         if channel is None:
             return None
         providers[provider_id] = channel
@@ -100,7 +117,7 @@ def configure(existing: Optional[Dict], settings, *, persist: bool = True) -> Op
                 return None
             providers[provider_id] = channel
 
-    default = _default_choice(providers, base.get("default"), theme)
+    default = _default_choice(providers, base.get("default"), theme, first=simple)
     if default is None:
         print("没有可用的 LLM 模型，配置未保存。")
         return None
@@ -195,19 +212,26 @@ def _choose_channel(providers: Dict[str, Dict], theme: str) -> Optional[str]:
     return None if _picked(picked) else picked
 
 
-def _choose_preset(theme: str):
+def _choose_preset(theme: str, *, first_setup: bool = False):
     """「平台」菜单：按「厂商直连 / 聚合平台 / 本地服务」分组标题展示。
 
     返回 ProviderPreset、CUSTOM_PLATFORM；取消返回 None。
     """
     items: List[picker.Item] = []
+    if first_setup:
+        for preset in PRESETS:
+            for name in ENV_KEYS.get(preset.id, ()):
+                if os.environ.get(name, "").strip():
+                    items.append(picker.Item((preset, name), f"使用已检测到的密钥 · {preset.label}（{name}）"))
+        if items:
+            items.append(picker.Item(None, "手动配置其他平台", header=True))
     current = None
     for preset in PRESETS:
         if preset.group != current:
             current = preset.group
             items.append(picker.Item(None, current, header=True))
-        items.append(picker.Item(preset, f"{preset.label}  {preset.base_url}"))
-    items.append(picker.Item(CUSTOM_PLATFORM, "Custom（OpenAILike）"))
+        items.append(picker.Item(preset, preset.label if first_setup else f"{preset.label}  {preset.base_url}"))
+    items.append(picker.Item(CUSTOM_PLATFORM, "自定义平台（OpenAI 兼容）"))
     picked = picker.choose(
         "平台", items, subtitle="Enter 选择 · 输入筛选 · Esc 取消", theme=theme,
     )
@@ -235,6 +259,7 @@ def _ask_channel_id(providers: Dict[str, Dict], default: Optional[str] = None,
 def _edit_channel(
     provider_id: str, raw: Dict, settings,
     preset: Optional[ProviderPreset] = None, theme: str = "default",
+    *, simple: bool = False, env_name: Optional[str] = None,
 ) -> Optional[Dict]:
     if preset is not None:
         api = preset.api
@@ -265,57 +290,64 @@ def _edit_channel(
         return None
     base_url = base_url.strip()
 
-
     old_key = raw.get("api_key") or ""
+    hint = "平台密钥（已保存，留空沿用）" if old_key else "平台密钥"
     if preset is not None and preset.local:
-        api_key = picker.ask_text(
-            "API Key（留空使用 local；Unsloth 填其生成的密钥）",
-            theme=theme,
-            secret=True,
-            hint="Enter 确认 · Esc 取消",
-        )
-        if api_key is None or api_key in (picker.BACK, picker.ABORT):
-            return None
-        api_key = api_key.strip() or "local"
-    else:
-        hint = "API Key（已保存，留空沿用）" if old_key else "API Key"
-        api_key = picker.ask_text(
-            hint,
-            theme=theme,
-            secret=True,
-            hint="Enter 确认 · Esc 取消",
-        )
-        if api_key is None or api_key in (picker.BACK, picker.ABORT):
-            return None
-        api_key = api_key.strip() or old_key
-        if not api_key:
-            print("未提供 API Key，配置未保存。")
-            return None
+        hint = "平台密钥（留空使用 local；Unsloth 填其生成的密钥）"
+        old_key = "local"
+    api_key = os.environ.get(env_name, "").strip() if env_name else ""
 
     previous = {item["id"]: item for item in raw.get("models") or []}
-    discovered: List[str] = []
-    detected: Dict[str, int] = {}
-    print("正在探查可用模型 ...")
-    try:
-        discovered, detected = probe_models(base_url, api_key)
-    except Exception as exc:
-        print(f"探查失败：{exc}")
+    while True:
+        if not api_key:
+            key = picker.ask_text(hint, theme=theme, secret=True, hint="Enter 确认 · Esc 取消")
+            if _picked(key):
+                return None
+            api_key = key.strip() or old_key
+            if not api_key:
+                print("请填写平台密钥。")
+                continue
+        print("正在查找可用模型…")
+        try:
+            discovered, detected = probe_models(base_url, api_key, api=api)
+        except ModelProbeError as exc:
+            print(exc)
+            discovered, detected = [], {}
+        if simple:
+            discovered = [model for model in discovered if not _looks_like_embedding(model)]
+        if discovered:
+            chosen = picker.choose_many(
+                "选择模型",
+                [picker.Item(model, model) for model in discovered],
+                checked=[model for model in discovered if model in previous],
+                subtitle="空格勾选多项 · 直接回车选当前项",
+                theme=theme, select_current_if_empty=True,
+            )
+            if chosen in (picker.BACK, picker.ABORT):
+                return None
+            break
 
-    if discovered:
-        chosen = picker.choose_many(
-            "启用哪些模型",
-            [picker.Item(model, model) for model in discovered],
-            checked=[model for model in discovered if model in previous],
-            subtitle="可多选：上下移动，空格键勾选或取消，选好后按回车确认",
+        recovery = picker.choose(
+            "未找到可选模型",
+            [
+                picker.Item("retry", "用当前密钥重试"),
+                picker.Item("manual", "手动填写模型名称"),
+                picker.Item("back", "返回填写密钥"),
+            ],
             theme=theme,
         )
-        if chosen in (picker.BACK, picker.ABORT):
+        if recovery == "retry":
+            continue
+        if recovery in ("back", picker.BACK):
+            api_key = ""
+            continue
+        if recovery != "manual":
             return None
-    else:
-        manual = picker.ask_text("未探查到模型，请手动输入（逗号分隔）", theme=theme)
+        manual = picker.ask_text("输入模型名称（多个用逗号分隔）", theme=theme)
         if _picked(manual):
             return None
-        chosen = [item.strip() for item in (manual or "").split(",") if item.strip()]
+        chosen = list(dict.fromkeys(item.strip() for item in manual.split(",") if item.strip()))
+        break
     if not chosen:
         print("未选择模型，配置未保存。")
         return None
@@ -325,7 +357,9 @@ def _edit_channel(
         old = previous.get(model) or {}
         entry = dict(old)
         entry["id"] = model
-        is_embed = (old.get("kind") == MODEL_KIND_EMBEDDING) or _looks_like_embedding(model)
+        is_embed = not simple and (
+            old.get("kind") == MODEL_KIND_EMBEDDING or _looks_like_embedding(model)
+        )
         if is_embed:
             picked_kind = picker.choose(
                 f"{model} 的模型种类",
@@ -357,23 +391,26 @@ def _edit_channel(
                 continue
         entry.pop("kind", None)
         entry.pop("dimensions", None)
-        is_local_channel = (preset is not None and preset.local) or is_local_base_url(base_url)
         known_window = old.get("context_window") or detected.get(model)
-        default = str(known_window or settings.get("model.default_context_window"))
-        prompt_title = f"{model} 的上下文窗口（tokens）"
-        if is_local_channel and not known_window:
-            prompt_title = (
-                f"{model} 的上下文窗口（tokens；未探测到，建议填实际加载窗口如 32768，"
-                f"避免误按大窗口跳过压缩）"
-            )
-        answer = picker.ask_text(
-            prompt_title, default=default, theme=theme,
-        )
-        if _picked(answer):
-            return None
-        entry["context_window"] = (
-            int(answer) if answer and answer.isdigit() else int(default)
-        )
+        if simple:
+            if known_window:
+                entry["context_window"] = known_window
+        else:
+            default = str(known_window or "")
+            title = f"{model} 的上下文窗口（留空自动选择）"
+            if is_local_base_url(base_url) and not known_window:
+                title = f"{model} 的上下文窗口（可填本机实际加载窗口，如 32768）"
+            answer = picker.ask_text(title, default=default, theme=theme)
+            if _picked(answer):
+                return None
+            answer = answer.strip()
+            if answer:
+                if not answer.isdecimal() or int(answer) <= 0:
+                    print("上下文窗口须为正整数，配置未保存。")
+                    return None
+                entry["context_window"] = int(answer)
+            else:
+                entry.pop("context_window", None)
         models.append(entry)
 
     return {
@@ -385,7 +422,7 @@ def _edit_channel(
     }
 
 
-def _default_choice(providers: Dict[str, Dict], current, theme: str) -> Optional[Dict]:
+def _default_choice(providers: Dict[str, Dict], current, theme: str, *, first: bool = False) -> Optional[Dict]:
     references = [
         f"{pid}/{item['id']}"
         for pid, raw in providers.items()
@@ -398,6 +435,8 @@ def _default_choice(providers: Dict[str, Dict], current, theme: str) -> Optional
     if isinstance(current, dict):
         keep = f"{current.get('provider')}/{current.get('model')}"
     picked = keep if keep in references else None
+    if picked is None and (first or len(references) == 1):
+        picked = references[0]
     if picked is None:
         picked = picker.choose(
             "默认模型", [picker.Item(ref, ref) for ref in references], theme=theme,

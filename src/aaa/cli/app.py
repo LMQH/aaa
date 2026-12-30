@@ -52,7 +52,7 @@ from ..boundary.policy import (
     MODE_FULL,
 )
 from ..config import instances as instances_mod
-from ..config.loader import ConfigError, load_config
+from ..config.loader import SECRET_FILE, ConfigError, load_config, save_config
 from ..config.migration import (
     legacy_layout_present,
     migrate_legacy_layout,
@@ -1278,7 +1278,8 @@ def main(argv: Optional[List[str]] = None) -> None:
               file=sys.stderr)
         print("修好配置文件后再启动；程序不会覆盖它。", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
-    if config is None:
+    first_setup = config is None
+    if first_setup:
         if not options.interactive:
             message = "尚未配置渠道，先运行 aaa 进入配置向导。"
             logger.error("config error: error_type=ConfigError error_id=None message=%s", message)
@@ -1287,7 +1288,7 @@ def main(argv: Optional[List[str]] = None) -> None:
             raise SystemExit(EXIT_USAGE)
         print("首次启动，先完成渠道配置。")
         try:
-            config = configure(None, settings)
+            config = configure(None, settings, persist=False)
         except (EOFError, KeyboardInterrupt):
             print("\n已取消配置。")
             return
@@ -1315,8 +1316,17 @@ def main(argv: Optional[List[str]] = None) -> None:
                   file=sys.stderr)
             print("用 /memory（或 /memory engine <引擎>）重新选择记忆引擎后重启；也可以直接改 ~/.aaa/config.toml。", file=sys.stderr)
             raise SystemExit(EXIT_USAGE)
+        except Exception:
+            if not first_setup:
+                raise
+            plugins.close_mcp_sessions()
+            print("无法启用所选模型，请检查平台和模型后重新接入。", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE) from None
         restart_request: Optional[Dict[str, Optional[str]]] = None
         try:
+            if first_setup:
+                save_config(config)
+                print(f"已保存 {SECRET_FILE}")
             restart_request = _run_application(state, options, project=project, trusted=trusted)
         finally:
             state.close_memory()

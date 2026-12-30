@@ -11,8 +11,12 @@ import os
 import re
 import urllib.parse
 import urllib.request
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import monotonic
 from typing import Dict, List, Optional
 
+import httpx
 import yaml
 
 from ..model.provider import (
@@ -57,13 +61,18 @@ def load_config(settings: Settings) -> Optional[Dict]:
 def save_config(config: Dict) -> None:
     """原子写入 secret.yaml，权限固定 0600。"""
     HOME_DIR.mkdir(parents=True, exist_ok=True)
-    temp = SECRET_FILE.with_suffix(".tmp")
-    temp.write_text(
-        yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
+    payload = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
+    stream = NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=SECRET_FILE.parent, delete=False,
     )
-    os.chmod(temp, 0o600)
-    temp.replace(SECRET_FILE)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+        os.chmod(temp, 0o600)
+        temp.replace(SECRET_FILE)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def normalize_config(data: Dict, settings: Settings) -> Optional[Dict]:
@@ -75,7 +84,7 @@ def normalize_config(data: Dict, settings: Settings) -> Optional[Dict]:
             if not isinstance(item, dict):
                 continue
             provider_id = _legacy_id(item, index, channels)
-            channel = _channel(provider_id, item, settings)
+            channel = _channel(provider_id, item)
             if channel:
                 channels[provider_id] = channel
         default = None
@@ -84,7 +93,7 @@ def normalize_config(data: Dict, settings: Settings) -> Optional[Dict]:
         for provider_id, item in providers.items():
             if not isinstance(item, dict):
                 continue
-            channel = _channel(provider_id, item, settings)
+            channel = _channel(provider_id, item)
             if channel:
                 channels[provider_id] = channel
         default = data.get("default")
@@ -102,11 +111,11 @@ def normalize_config(data: Dict, settings: Settings) -> Optional[Dict]:
     }
 
 
-def _channel(provider_id: str, raw: Dict, settings: Settings) -> Optional[Dict]:
+def _channel(provider_id: str, raw: Dict) -> Optional[Dict]:
     """单个渠道：地址、密钥、模型三者缺一不可。"""
     base_url = (raw.get("base_url") or "").rstrip("/")
     api_key = raw.get("api_key") or ""
-    models = _models(provider_id, raw, settings)
+    models = _models(provider_id, raw)
     if not base_url or not api_key or not models:
         return None
     channel = {
@@ -119,20 +128,16 @@ def _channel(provider_id: str, raw: Dict, settings: Settings) -> Optional[Dict]:
     return channel
 
 
-def _models(provider_id: str, raw: Dict, settings: Settings) -> List[Dict]:
+def _models(provider_id: str, raw: Dict) -> List[Dict]:
     """模型条目：v1 是 id 列表 + context_windows 旁表，v2 是对象列表。
 
     `cost` 是可选的价目；形状不合法时丢弃该价目并告警，不让启动失败。
     """
-    fallback_window = settings.get("model.default_context_window")
     windows = raw.get("context_windows") or {}
     models: List[Dict] = []
     for item in raw.get("models") or []:
         if isinstance(item, str):
-            entry = {
-                "id": item,
-                "context_window": int(windows.get(item) or 0) or fallback_window,
-            }
+            entry = {"id": item, "context_window": windows.get(item)}
         elif isinstance(item, dict) and item.get("id"):
             entry = dict(item)
             raw_kind = entry.get("kind")
@@ -159,9 +164,14 @@ def _models(provider_id: str, raw: Dict, settings: Settings) -> List[Dict]:
             else:
                 entry.pop("kind", None)
                 entry.pop("dimensions", None)
-                entry["context_window"] = int(entry.get("context_window") or 0) or fallback_window
         else:
             continue
+        if entry.get("kind") != MODEL_KIND_EMBEDDING:
+            window = int(entry.get("context_window") or 0)
+            if window > 0:
+                entry["context_window"] = window
+            else:
+                entry.pop("context_window", None)
         if "cost" in entry:
             try:
                 parse_cost(entry["cost"])
@@ -236,7 +246,7 @@ def _origin_of(base_url: str) -> str:
     return base_url.rstrip("/")
 
 
-def _probe_lmstudio_windows(base_url: str, api_key: str) -> Dict[str, int]:
+def _probe_lmstudio_windows(base_url: str, api_key: str, deadline: float) -> Dict[str, int]:
     """LM Studio 补充探测 `/api/v0/models` 的已加载/最大上下文窗口；失败静默返回空。"""
     url = _origin_of(base_url) + "/api/v0/models"
     request = urllib.request.Request(
@@ -244,7 +254,7 @@ def _probe_lmstudio_windows(base_url: str, api_key: str) -> Dict[str, int]:
         headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=3) as response:
+        with urllib.request.urlopen(request, timeout=min(3, _remaining(deadline))) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:
         return {}
@@ -254,7 +264,7 @@ def _probe_lmstudio_windows(base_url: str, api_key: str) -> Dict[str, int]:
             continue
         for key in ("loaded_context_length", "max_context_length", "context_length"):
             value = item.get(key)
-            if isinstance(value, int) and value > 0:
+            if type(value) is int and value > 0:
                 out[item["id"]] = value
                 break
     return out
@@ -272,12 +282,12 @@ def _ollama_context_from_show(payload: Dict) -> int:
     info = payload.get("model_info")
     if isinstance(info, dict):
         for key, value in info.items():
-            if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
+            if str(key).endswith(".context_length") and type(value) is int and value > 0:
                 return value
     return 0
 
 
-def _probe_ollama_windows(base_url: str, missing: List[str]) -> Dict[str, int]:
+def _probe_ollama_windows(base_url: str, missing: List[str], deadline: float) -> Dict[str, int]:
     """Ollama `/v1/models` 不含上下文窗口；按需调同主机 `/api/show` 补全，最多查 20 个。"""
     if not missing:
         return {}
@@ -292,7 +302,7 @@ def _probe_ollama_windows(base_url: str, missing: List[str]) -> Dict[str, int]:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=3) as response:
+            with urllib.request.urlopen(request, timeout=min(3, _remaining(deadline))) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception:
             # 首个就失败说明不是 Ollama 服务，直接停止后续探测。
@@ -305,46 +315,97 @@ def _probe_ollama_windows(base_url: str, missing: List[str]) -> Dict[str, int]:
     return out
 
 
-def probe_models(base_url: str, api_key: str):
-    """调用 OpenAI 兼容的 GET /models，返回 (模型 id 列表, 上下文窗口)。
+class ModelProbeError(Exception):
+    """可直接呈现的探测错误，避免输出请求地址、响应原文或密钥。"""
 
-    不同服务商字段名不一；本地服务未在 `/models` 返回窗口时，顺带尝试
-    LM Studio `/api/v0/models` 与 Ollama `/api/show`；仍读不到返回 0，由用户手填。
-    """
-    url = base_url.rstrip("/") + "/models"
-    request = urllib.request.Request(
-        url,
-        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=15) as response:
-        payload = json.loads(response.read().decode("utf-8"))
 
-    models: List[str] = []
+def _remaining(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def probe_models(base_url: str, api_key: str, *, api: str = DEFAULT_API):
+    """返回模型 id 列表与已探测到的正数窗口，沿用兼容端点作为默认协议。"""
+    deadline = monotonic() + 15
+    base_url = base_url.rstrip("/")
+    headers = {"Accept": "application/json"}
+    if api == "anthropic":
+        url = base_url.removesuffix("/v1") + "/v1/models"
+        headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+        list_key, id_key, cursor_key = "data", "id", "after_id"
+    elif api == "gemini":
+        base_url = base_url.removesuffix("/v1beta").removesuffix("/v1")
+        url = base_url + "/v1beta/models"
+        headers["x-goog-api-key"] = api_key
+        list_key, id_key, cursor_key = "models", "name", "pageToken"
+    else:
+        url = base_url + "/models"
+        headers["Authorization"] = f"Bearer {api_key}"
+        list_key, id_key, cursor_key = "data", "id", ""
+
+    models: Dict[str, None] = {}
     windows: Dict[str, int] = {}
-    for item in payload.get("data", []):
-        if not item.get("id"):
-            continue
-        models.append(item["id"])
-        for key in (
-            "loaded_context_length",
-            "context_length",
-            "context_window",
-            "max_context_length",
-            "max_input_tokens",
-        ):
-            value = item.get(key)
-            if isinstance(value, int) and value > 0:
-                windows[item["id"]] = value
-                break
+    cursors: set[str] = set()
+    params = {}
+    try:
+        with httpx.Client(headers=headers, follow_redirects=not cursor_key) as client:
+            while True:
+                response = client.get(url, params=params, timeout=_remaining(deadline))
+                response.raise_for_status()
+                payload = response.json()
+                for item in payload.get(list_key, []):
+                    if not isinstance(item, dict):
+                        continue
+                    model_id = item.get(id_key)
+                    if not isinstance(model_id, str) or not model_id or not model_id.isprintable():
+                        continue
+                    if api == "gemini":
+                        if "generateContent" not in (item.get("supportedGenerationMethods") or []):
+                            continue
+                        model_id = model_id.removeprefix("models/")
+                    if not model_id:
+                        continue
+                    models[model_id] = None
+                    for key in (
+                        "loaded_context_length", "context_length", "context_window",
+                        "max_context_length", "max_input_tokens", "inputTokenLimit",
+                    ):
+                        value = item.get(key)
+                        if type(value) is int and value > 0:
+                            windows[model_id] = value
+                            break
+                if api == "anthropic":
+                    cursor = payload.get("last_id") if payload.get("has_more") else None
+                elif api == "gemini":
+                    cursor = payload.get("nextPageToken")
+                else:
+                    cursor = None
+                if not cursor:
+                    break
+                if not isinstance(cursor, str) or cursor in cursors:
+                    raise ModelProbeError("平台返回了无效的模型分页。")
+                cursors.add(cursor)
+                params = {cursor_key: cursor}
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403) or (api == "gemini" and status == 400 and not params):
+            raise ModelProbeError("平台未接受密钥，请检查密钥或访问权限。") from None
+        raise ModelProbeError(f"平台无法提供模型列表（HTTP {status}）。") from None
+    except (httpx.TimeoutException, TimeoutError):
+        raise ModelProbeError("连接平台超时，请检查网络后重试。") from None
+    except httpx.RequestError:
+        raise ModelProbeError("无法连接平台，请检查网络后重试。") from None
+    except (AttributeError, TypeError, ValueError):
+        raise ModelProbeError("平台返回的模型列表无法读取。") from None
 
-    if is_local_base_url(base_url):
+    if api not in ("anthropic", "gemini") and is_local_base_url(base_url):
         missing = [mid for mid in models if mid not in windows]
         if missing:
-            for mid, value in _probe_lmstudio_windows(base_url, api_key).items():
-                if mid not in windows:
-                    windows[mid] = value
-            missing = [mid for mid in models if mid not in windows]
-            if missing:
-                windows.update(_probe_ollama_windows(base_url, missing))
+            local_windows = _probe_lmstudio_windows(base_url, api_key, deadline)
+            windows.update({mid: local_windows[mid] for mid in missing if mid in local_windows})
+            missing = [mid for mid in missing if mid not in windows]
+            windows.update(_probe_ollama_windows(base_url, missing, deadline))
 
-    return models, windows
+    return list(models), windows

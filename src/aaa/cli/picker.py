@@ -377,6 +377,7 @@ def _run_chooser(
     theme: str,
     on_toggle: Optional[Callable[[Any], Optional[bool]]] = None,
     shortcuts: Optional[dict] = None,
+    select_current_if_empty: bool = False,
 ) -> Any:
     session = get_app_session()
     kb = KeyBindings()
@@ -416,7 +417,13 @@ def _run_chooser(
 
         @kb.add("enter")
         def _(event) -> None:
-            done(event, chooser.checked_values())
+            values = chooser.checked_values()
+            if select_current_if_empty and not values:
+                item = chooser.current()
+                if item is None or item.header:
+                    return
+                values = [item.value]
+            done(event, values)
     else:
         @kb.add("enter")
         def _(event) -> None:
@@ -521,6 +528,7 @@ def choose_many(
     theme: str = "default",
     on_toggle: Optional[Callable[[Any], Optional[bool]]] = None,
     hint: Optional[str] = None,
+    select_current_if_empty: bool = False,
 ) -> Any:
     """弹出多选选择器。
 
@@ -541,7 +549,10 @@ def choose_many(
         resident=on_toggle is not None,
         hint=hint,
     )
-    return _run_chooser(chooser, theme=theme, on_toggle=on_toggle)
+    return _run_chooser(
+        chooser, theme=theme, on_toggle=on_toggle,
+        select_current_if_empty=select_current_if_empty,
+    )
 
 
 def ask_text(
