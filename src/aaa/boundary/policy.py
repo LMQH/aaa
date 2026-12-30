@@ -405,6 +405,17 @@ def judge(
         return JUDGE_ALLOW, None
 
     if name in SHELL_TOOLS:
+        if effective.mode != MODE_FULL:
+            is_win = os.name == "nt"
+            if name == "run_shell_command":
+                argv = values.get("args")
+                is_git_init = isinstance(argv, (list, tuple)) and git_init_command(argv, windows=is_win)
+            else:
+                command = values.get("command")
+                is_git_init = isinstance(command, str) and bool(command) and git_init_powershell_script(command)
+            if is_git_init:
+                return JUDGE_DENY, GIT_INIT_DENY_REASON
+
         paths = dict(cwd=base, home=Path.home(), workspace=base, windows=os.name == "nt")
         if name == "run_shell_command":
             argv = values.get("args")
@@ -416,17 +427,6 @@ def judge(
             if values.get("background"):
                 return JUDGE_DENY, str(danger)
             return ask_or_deny(str(danger))
-
-        if effective.mode != MODE_FULL:
-            is_win = os.name == "nt"
-            if name == "run_shell_command":
-                argv = values.get("args")
-                is_git_init = isinstance(argv, (list, tuple)) and git_init_command(argv, windows=is_win)
-            else:
-                command = values.get("command")
-                is_git_init = isinstance(command, str) and bool(command) and git_init_powershell_script(command)
-            if is_git_init:
-                return JUDGE_DENY, GIT_INIT_DENY_REASON
 
         if bool(values.get("escalate")):
             justification = str(values.get("justification") or "").strip()

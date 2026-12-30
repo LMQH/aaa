@@ -44,6 +44,15 @@
 
 ## 当前验证证据
 
+### 增量安全加固：git init 硬拒绝优先级与 env 合并短参（2026-12-30）
+
+- 日期与环境：2026-12-30，北京时间，macOS arm64，独立 worktree `/Users/lmqhx/orca/workspaces/aaa/terminal-surface-impl`（分支 `LMQH/terminal-surface-impl`，基线 `e68f947`），`.venv`（Python 3.13），隔离临时 `AAA_BASE_HOME`、`AGNO_TELEMETRY=false`、`UV_OFFLINE=1`。
+- 命令或人工步骤：`uvx --offline ruff==0.17.6 check && TMP_HOME="$(mktemp -d)" && trap 'rm -rf "$TMP_HOME"' EXIT && AAA_BASE_HOME="$TMP_HOME" AGNO_TELEMETRY=false UV_OFFLINE=1 ./tests/run.sh`。
+- 预期依据：在 `src/aaa/boundary/policy.py` 将受限模式（`effective.mode != MODE_FULL`）下的 `git init` 硬拒绝判定提前至 `danger`（`confirm`）判定之前，确保混合命令（如 `sh -c 'git init && rm -rf .'`）在 `sandbox_available`/`escalate` 组合下均返回 `JUDGE_DENY`（`GIT_INIT_DENY_REASON`）；在 `src/aaa/boundary/dangerous_command.py` 的 `_after_env_prefix` 兼容 GNU `env` 合并短参（如 `-iS`、`-0vS`、内联 `-iS<cmd>`、`-iu`/`-iC` 并按 `-u` 消费参数语义正确处理 `-uS`），并在 `tests/test_critical_path.py` 与 `tests/test_sandbox.py` 补回归与负向用例。
+- 结果：`uvx --offline ruff==0.17.6 check` 为 `All checks passed!`；全量 `./tests/run.sh` 为 **Ran 1363 tests in 60.141s — OK (skipped=2)**（0 失败，退出码 0）。
+- 证据位置：`src/aaa/boundary/{policy,dangerous_command}.py`、`tests/test_{sandbox,critical_path}.py`。
+- 未覆盖风险：仅在 macOS arm64 离线环境下实测，未在 Windows 实机复跑 `git_init_powershell_script`；全量日志仍含既有 SQLite/锁文件 `ResourceWarning`（退出码为 0）。
+
 ### 安全门禁 BLOCK 缺陷修复与回归复验（2026-12-30）
 
 - 日期与环境：2026-12-30，北京时间，macOS arm64，独立 worktree `/Users/lmqhx/orca/workspaces/aaa/terminal-surface-impl`（分支 `LMQH/terminal-surface-impl`，基线 `faca398`），`.venv`（Python 3.13），隔离临时 `AAA_BASE_HOME`、`AGNO_TELEMETRY=false`、`UV_OFFLINE=1`。

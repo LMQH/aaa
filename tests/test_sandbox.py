@@ -417,6 +417,11 @@ class GitInitConsistencyTest(unittest.TestCase):
             ["sudo", "--", "git", "init"],
             ["env", "-u", "FOO", "git", "init"],
             ["env", "-S", "git init"],
+            ["env", "-iS", "git init"],
+            ["env", "-0vS", "git init"],
+            ["env", "-iSgit init"],
+            ["env", "-iu", "FOO", "git", "init"],
+            ["env", "-uS", "git", "init"],
             ["env", "-C", "/tmp", "git", "init"],
             ["sh", "-c", "exec git init"],
             ["sh", "-c", "command git init"],
@@ -440,6 +445,9 @@ class GitInitConsistencyTest(unittest.TestCase):
             ["git", "-c", "init.defaultBranch=main", "status"],
             ["sudo", "-u", "root", "git", "status"],
             ["env", "-u", "FOO", "git", "status"],
+            ["env", "-iS", "git status"],
+            ["env", "-uS", "git", "status"],
+            ["env", "-iS"],
             ["command", "-v", "git", "init"],
             ["sh", "-c", "command -v git"],
         ):
@@ -476,6 +484,14 @@ class GitInitConsistencyTest(unittest.TestCase):
                         )
                         self.assertEqual(verdict, JUDGE_DENY, (mode, approval, extra))
                         self.assertEqual(reason, GIT_INIT_DENY_REASON)
+            # 同一脚本中需要确认的删除不能抢先返回，遮蔽初始化的硬拒绝。
+            for available in (False, True):
+                for escalate in (False, True):
+                    args = {"args": ["sh", "-c", "git init && rm -rf ."], "escalate": escalate}
+                    self.assertEqual(
+                        judge("run_shell_command", args, ws, MODE_WRITE, sandbox_available=available),
+                        (JUDGE_DENY, GIT_INIT_DENY_REASON),
+                    )
             # 非 git init 的普通命令在 workspace-write + on-request 仍放行
             self.assertEqual(
                 judge("run_shell_command", {"args": ["git", "status"]}, ws, MODE_WRITE, approval=APPROVAL_ON_REQUEST)[0],

@@ -83,6 +83,13 @@ class CriticalPathTest(unittest.TestCase):
             ["env", "-u", "FOO", "rm", "-rf", "/"],
             ["env", "--unset=FOO", "--chdir=/tmp", "-0", "-v", "rm", "-rf", "/"],
             ["env", "-S", "rm -rf /"],
+            ["env", "-iS", "rm -rf /"],
+            ["env", "-0vS", "rm -rf /"],
+            ["env", "-iSrm -rf /"],
+            ["env", "-iu", "FOO", "rm", "-rf", "/"],
+            ["env", "-iuFOO", "rm", "-rf", "/"],
+            ["env", "-iC", "/tmp", "rm", "-rf", "/"],
+            ["env", "-uS", "rm", "-rf", "/"],
             ["env", "--split-string=-u FOO rm -rf /"],
             ["command", "rm", "-rf", "/"],
             ["command", "-p", "--", "rm", "-rf", "/"],
@@ -102,6 +109,9 @@ class CriticalPathTest(unittest.TestCase):
             ["sh", "-c", 'rm -rf "${HOME:-/tmp}"'],
             ["command", "-v", "rm"],
             ["sh", "-c", "command -v rm"],
+            ["env", "-iS", "echo ok"],
+            ["env", "-uS", "echo ok"],
+            ["env", "-iS"],
         ):
             self.assertIsNone(dangerous_command(safe_cmd, **self.posix), safe_cmd)
 

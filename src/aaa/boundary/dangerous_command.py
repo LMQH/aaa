@@ -152,9 +152,6 @@ def _after_env_prefix(command: Sequence[str]) -> List[str]:
         if argument.startswith(("--unset=", "--chdir=")):
             index += 1
             continue
-        if argument.startswith(("-u", "-C")) and len(argument) > 2:
-            index += 1
-            continue
         split_arg: Optional[str] = None
         consume = 1
         if argument in _ENV_SPLIT_OPTIONS:
@@ -164,8 +161,35 @@ def _after_env_prefix(command: Sequence[str]) -> List[str]:
             consume = 2
         elif argument.startswith("--split-string="):
             split_arg = argument.split("=", 1)[1]
-        elif argument.startswith("-S") and len(argument) > 2:
-            split_arg = argument[2:]
+        elif argument.startswith("-") and not argument.startswith("--") and len(argument) > 1:
+            flags = argument[1:]
+            pos = 0
+            while pos < len(flags):
+                ch = flags[pos]
+                if ch in ("i", "0", "v"):
+                    pos += 1
+                    continue
+                if ch == "S":
+                    rest = flags[pos + 1:]
+                    if rest:
+                        split_arg = rest
+                        consume = 1
+                    else:
+                        if index + 1 >= len(pending):
+                            return []
+                        split_arg = pending[index + 1]
+                        consume = 2
+                    break
+                if ch in ("u", "C"):
+                    index += 1 if pos + 1 < len(flags) else 2
+                    flags = ""
+                    break
+                break
+            else:
+                index += 1
+                continue
+            if not flags:
+                continue
         if split_arg is not None:
             split_count += 1
             if split_count > MAX_WRAPPER_DEPTH:
@@ -177,10 +201,6 @@ def _after_env_prefix(command: Sequence[str]) -> List[str]:
             pending = parts + pending[index + consume:]
             index = 0
             continue
-        if argument.startswith("-") and not argument.startswith("--") and len(argument) > 1:
-            if set(argument[1:]) <= {"i", "0", "v"}:
-                index += 1
-                continue
         if argument.startswith("--") and "=" in argument:
             index += 1
             continue
