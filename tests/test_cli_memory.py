@@ -156,6 +156,7 @@ class EngineSelectorTest(MemoryFixture):
         handled, out = self.run_command(state, "/memory", action_choice="engine", engine_choice="off")
         self.assertTrue(handled)
         self.assertIn("重启后生效", out)
+        self.assertIn("输入 /restart 即可原地重启并保留当前对话", out)
         self.assertIn('source = "off"', self.config.read_text(encoding="utf-8"))
 
     def test_direct_engine_pass_saves_without_menu(self) -> None:
@@ -203,6 +204,7 @@ class EngineSelectorTest(MemoryFixture):
             handled, out = self.run_command(state, "/memory", action_choice="engine", engine_choice="builtin")
         self.assertTrue(handled)
         self.assertIn("保存失败", out)
+        self.assertNotIn("/restart", out)
         self.assertEqual(state.settings.get("memory.source"), "off")
         self.assertFalse(self.config.exists())
 
@@ -252,7 +254,7 @@ class EngineConfigTest(MemoryFixture):
         handled, out = self.run_command(state, "/memory config limits.search_limit 80")
         self.assertTrue(handled)
         self.assertIn("已保存：limits.search_limit = 80", out)
-        self.assertIn("重启", out)
+        self.assertIn("输入 /restart 即可原地重启并保留当前对话", out)
         apply_mock.assert_called_once_with({"limits.search_limit": 80})
 
     def test_direct_view_shows_current_and_range(self) -> None:
@@ -278,6 +280,7 @@ class EngineConfigTest(MemoryFixture):
         handled, out = self.run_command(state, "/memory config limits.search_limit 500")
         self.assertTrue(handled)
         self.assertIn("不能大于 200", out)
+        self.assertNotIn("/restart", out)
         apply_mock.assert_not_called()
 
     def test_unknown_key_reported(self) -> None:

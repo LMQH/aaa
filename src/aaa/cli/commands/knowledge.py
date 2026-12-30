@@ -72,7 +72,7 @@ def _knowledge_engine(state: AppState, source: str) -> bool:
         state.settings.set("knowledge.source", previous)
         print(f"{GLYPH['fail']} 保存失败：{sanitize(str(exc))}")
         return False
-    print(f"{GLYPH['ok']} 已保存：{choices[source]}。重启后生效。")
+    print(f"{GLYPH['ok']} 已保存：{choices[source]}。重启后生效；输入 /restart 即可原地重启并保留当前对话。")
     if source == "builtin":
         try:
             ModelBinder(state.catalog, state.settings.governance).role(ROLE_KNOWLEDGE_EMBED)

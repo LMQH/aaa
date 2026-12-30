@@ -52,6 +52,7 @@ class McpAddTest(unittest.TestCase):
         self.assertIn('[mcp]', manifest.read_text(encoding="utf-8"))
         self.assertIn('"uvx mcp-server-weather --port 9"', manifest.read_text(encoding="utf-8"))
         self.assertIn("重启生效", out)
+        self.assertIn("输入 /restart 即可原地重启并保留当前对话", out)
         self.assertIn("/mcp test weather", out)
 
     def test_add_url_mode(self) -> None:
@@ -64,8 +65,10 @@ class McpAddTest(unittest.TestCase):
         _ext(self.tmp, "weather")
         _, out = self._run(_state(), "/mcp add weather anything")
         self.assertIn("已存在", out)
+        self.assertNotIn("/restart", out)
         _, out = self._run(_state(), "/mcp add ../escape anything")
         self.assertIn("未创建", out)
+        self.assertNotIn("/restart", out)
         self.assertFalse((self.tmp / ".." / "escape").exists())
 
     def test_add_interactive_via_ask_value(self) -> None:
@@ -97,18 +100,21 @@ class McpRemoveTest(unittest.TestCase):
         self.assertTrue(handled)
         self.assertFalse(ext.path.exists())
         self.assertIn("已删除", out)
+        self.assertIn("输入 /restart 即可原地重启并保留当前对话", out)
 
     def test_remove_cancel_keeps_directory(self) -> None:
         ext = _ext(self.tmp, "weather")
         _, out = self._run(_state([ext]), "/mcp remove weather", confirm=False)
         self.assertTrue(ext.path.exists())
         self.assertIn("已取消", out)
+        self.assertNotIn("/restart", out)
 
     def test_remove_refuses_project_plugin(self) -> None:
         ext = _ext(self.tmp, "weather", source="project")
         _, out = self._run(_state([ext]), "/mcp remove weather")
         self.assertTrue(ext.path.exists())
         self.assertIn("项目级", out)
+        self.assertNotIn("/restart", out)
 
     def test_remove_unknown_name(self) -> None:
         _, out = self._run(_state([_ext(self.tmp, "other")]), "/mcp remove nope")
@@ -166,6 +172,7 @@ class McpTestTest(unittest.TestCase):
         probe.assert_called_once()
         self.assertIs(probe.call_args[0][0], ext)
         self.assertIn("连接成功，发现 2 个工具", out)
+        self.assertNotIn("/restart", out)
 
     def test_probe_failure_shows_reason(self) -> None:
         ext = _ext(self.tmp, "weather")

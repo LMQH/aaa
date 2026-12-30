@@ -1,5 +1,6 @@
 """知识库：引擎发现、检索适配与预算、降级、内置构造与 Agent 装配。"""
 
+import contextlib
 import io
 import shutil
 import tempfile
@@ -444,6 +445,43 @@ class AddCommandTest(unittest.TestCase):
         self.assertFalse(knowledge_cmd._knowledge_add(self._state(K()), str(self.doc)))
         self.assertFalse(knowledge_cmd._knowledge_add(self._state(K()), str(self.tmp / "nope.md")))
         self.assertFalse(knowledge_cmd._knowledge_add(self._state(None), str(self.doc)))
+
+
+class EngineSwitchHintTest(unittest.TestCase):
+    def test_engine_switch_prints_restart_hint_only_on_success(self) -> None:
+        from aaa.cli.commands import knowledge as knowledge_cmd
+
+        state = SimpleNamespace(
+            settings=Settings(),
+            catalog=SimpleNamespace(),
+        )
+        buf = io.StringIO()
+        with mock.patch.object(knowledge_cmd, "save_settings"), \
+                mock.patch.object(knowledge_cmd, "knowledge_choices", return_value={"off": "关闭"}), \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(knowledge_cmd._knowledge_engine(state, "off"))
+        self.assertIn("输入 /restart 即可原地重启并保留当前对话", buf.getvalue())
+
+        fail_buf = io.StringIO()
+        with mock.patch.object(knowledge_cmd, "save_settings", side_effect=OSError("disk full")), \
+                mock.patch.object(knowledge_cmd, "knowledge_choices", return_value={"off": "关闭"}), \
+                contextlib.redirect_stdout(fail_buf):
+            self.assertFalse(knowledge_cmd._knowledge_engine(state, "off"))
+        self.assertNotIn("/restart", fail_buf.getvalue())
+
+    def test_add_does_not_print_restart_hint(self) -> None:
+        from aaa.cli.commands import knowledge as knowledge_cmd
+
+        tmp = Path(tempfile.mkdtemp(prefix="aaa-kb-hint-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        doc = tmp / "a.md"
+        doc.write_text("hi", encoding="utf-8")
+        knowledge = SimpleNamespace(insert=lambda path: None)
+        buf = io.StringIO()
+        with mock.patch.object(knowledge_cmd, "_confirm", return_value=True), \
+                contextlib.redirect_stdout(buf):
+            self.assertTrue(knowledge_cmd._knowledge_add(SimpleNamespace(knowledge=knowledge), str(doc)))
+        self.assertNotIn("/restart", buf.getvalue())
 
 
 class AgentWiringTest(unittest.TestCase):

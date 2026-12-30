@@ -137,7 +137,7 @@ def _memory_engine(state: AppState, source: str) -> bool:
         state.settings.set("memory.source", previous)
         print(f"{GLYPH['fail']} 保存失败：{sanitize(str(exc))}")
         return False
-    print(f"{GLYPH['ok']} 已保存：{choices[source]}。重启后生效。")
+    print(f"{GLYPH['ok']} 已保存：{choices[source]}。重启后生效；输入 /restart 即可原地重启并保留当前对话。")
     if source.startswith("external:miniviking") and not _embedding_installed():
         answer = _confirm(
             state,
@@ -581,7 +581,7 @@ def _apply_config_value(state: AppState, spec: dict, raw: str) -> bool:
         print(f"{GLYPH['fail']} {sanitize(result)}")
         return False
     shown = "******" if spec.get("secret") and value else sanitize(str(value))
-    print(f"{GLYPH['ok']} 已保存：{spec['key']} = {shown}。重启 aaa 后生效。")
+    print(f"{GLYPH['ok']} 已保存：{spec['key']} = {shown}。重启后生效；输入 /restart 即可原地重启并保留当前对话。")
     return True
 
 
@@ -703,7 +703,7 @@ def _memory_embedding(state: AppState, argument: str) -> None:
     installed = _embedding_installed()
     if argument == "install":
         if installed:
-            print(f"{GLYPH['ok']} 嵌入增强已安装。重启 aaa 后生效。")
+            print(f"{GLYPH['ok']} 嵌入增强已安装。重启后生效；输入 /restart 即可原地重启并保留当前对话。")
             return
         if _EMBEDDING_INSTALL["running"]:
             print(f"{GLYPH['dot']} 安装已在后台进行，用 /memory embedding 查看进度。")
@@ -727,7 +727,7 @@ def _memory_embedding(state: AppState, argument: str) -> None:
         thread.start()
         print(f"{GLYPH['dot']} 已开始后台安装（约 50MB，需要网络）。")
         print("继续聊天不受影响；用 /memory embedding 查看进度。")
-        print("完成后重启 aaa 生效，模型权重将在下次启动自动下载。")
+        print("完成后输入 /restart 即可原地重启并保留当前对话，模型权重将在下次启动自动下载。")
         return
     # status
     if installed:

@@ -20,7 +20,7 @@ def _set_pack_enabled(pack: SkillPack) -> None:
     except OSError as exc:
         print(f"技能包 {pack.name} 未改动：{sanitize(str(exc))}")
         return
-    print(f"{GLYPH['ok']} 技能包 {pack.name} 已{'启用' if enabled else '停用'}（重启生效）")
+    print(f"{GLYPH['ok']} 技能包 {pack.name} 已{'启用' if enabled else '停用'}（重启生效，输入 /restart 即可原地重启并保留当前对话）")
 
 
 def _file_modes(state: AppState) -> list:
@@ -46,7 +46,7 @@ def _set_mode_enabled(path: Path) -> None:
     except OSError as exc:
         print(f"工作模式 {path.stem} 未改动：{sanitize(str(exc))}")
         return
-    print(f"{GLYPH['ok']} 工作模式 {path.stem} 已{'启用' if enabled else '停用'}（重启生效）")
+    print(f"{GLYPH['ok']} 工作模式 {path.stem} 已{'启用' if enabled else '停用'}（重启生效，输入 /restart 即可原地重启并保留当前对话）")
 
 
 def _plugin_command(state: AppState, argument: str) -> None:
@@ -61,7 +61,7 @@ def _plugin_command(state: AppState, argument: str) -> None:
         target = next((e for e in exts if e.name == argument), None)
         if target is not None:
             enabled = toggle_extension(target.path)
-            print(f"{GLYPH['ok']} 插件 {target.name} 已{'启用' if enabled else '停用'}（重启生效）")
+            print(f"{GLYPH['ok']} 插件 {target.name} 已{'启用' if enabled else '停用'}（重启生效，输入 /restart 即可原地重启并保留当前对话）")
             return
         pack = next((p for p in packs if p.name == argument), None)
         if pack is not None:
@@ -146,7 +146,7 @@ def _plugin_command(state: AppState, argument: str) -> None:
             parts.append(f"启用：{'、'.join(enabled_names)}")
         if disabled_names:
             parts.append(f"停用：{'、'.join(disabled_names)}")
-        print(f"{GLYPH['ok']} 已调整 {total} 项（{'；'.join(parts)}），重启后生效")
+        print(f"{GLYPH['ok']} 已调整 {total} 项（{'；'.join(parts)}），重启后生效；输入 /restart 即可原地重启并保留当前对话。")
 
 
 _SOURCE_LABELS = {"project": "项目", "user": "用户", "builtin": "内置", "extension": "扩展"}
@@ -280,7 +280,7 @@ def _mcp_add(state: AppState, rest: str) -> None:
     except ValueError as exc:
         print(f"未创建：{sanitize(str(exc))}")
         return
-    print(f"{GLYPH['ok']} 已写入 {manifest}（重启生效）。可用 /mcp test {name} 先试连通性。")
+    print(f"{GLYPH['ok']} 已写入 {manifest}（重启生效，输入 /restart 即可原地重启并保留当前对话）。可用 /mcp test {name} 先试连通性。")
 
 
 def _mcp_remove(state: AppState, rest: str) -> None:
@@ -308,7 +308,7 @@ def _mcp_remove(state: AppState, rest: str) -> None:
     except OSError as exc:
         print(f"删除失败：{sanitize(str(exc))}")
         return
-    print(f"{GLYPH['ok']} 已删除 {ext.name}（重启生效）")
+    print(f"{GLYPH['ok']} 已删除 {ext.name}（重启生效，输入 /restart 即可原地重启并保留当前对话）")
 
 
 def _mcp_test(state: AppState, rest: str) -> None:
