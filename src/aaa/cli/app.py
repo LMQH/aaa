@@ -90,6 +90,7 @@ from . import renderers as renderers_mod
 from . import report as report_panel
 from .args import Options, parse_args
 from .commands import configure, handle_command
+from .commands.memory import memory_distill_notice
 from .commands.passthrough import neutralize_tag
 from .commands.work import work_command
 from .compaction import (
@@ -1452,6 +1453,9 @@ def _run_application(
     degraded = state.degraded_notice() if hasattr(state, "degraded_notice") else ""
     if options.interactive and degraded:
         print(f"{GLYPH['dot']} {degraded}")
+    distill_notice = memory_distill_notice(state) if options.interactive else ""
+    if options.interactive and distill_notice:
+        print(f"{GLYPH['dot']} {distill_notice}")
 
     if not options.interactive:
         message = read_message(options)

@@ -32,7 +32,7 @@ from .distill import (
 )
 from .embed import Embedder, build_embedder
 from .index import SCOPE_KINDS, Hit, Index
-from .llm import ChatClient, build_client
+from .llm import ChatClient, build_client, build_client_with_status, resolve_with_status
 from .policy import Policy
 from .safety import BlockList, has_forget_directive, redact_payload, redact_secrets
 from .store import KINDS, Namespace, Node, Store, parse_uri, slug
@@ -40,6 +40,7 @@ from .tasks import Tasks
 from .tools import TOOLS, dispatch
 
 logger = logging.getLogger("aaa.memory.miniviking")
+_DEFAULT_BUILD_CLIENT = build_client
 
 TEXT_EXT = frozenset({
     ".md", ".markdown", ".txt", ".rst", ".py", ".js", ".ts", ".tsx", ".jsx",
@@ -104,12 +105,31 @@ class Engine:
             self.index.reindex(self._tagged_nodes())
         host_chat = host_models.chat if host_models is not None else None
         host_embed = host_models.embed if host_models is not None else None
-        self.client = client if client is not None else build_client(self.config.llm, host_chat=host_chat)
+        if client is not None:
+            self.client = client
+            self._distill_status = "enabled"
+            self._distill_reason = ""
+        elif build_client is _DEFAULT_BUILD_CLIENT:
+            self.client, resolved = build_client_with_status(self.config.llm, host_chat=host_chat)
+            self._distill_status = resolved.status if self.client is not None else "mechanical"
+            self._distill_reason = "" if self.client is not None else resolved.reason
+        else:
+            # 兼容直接 patch miniviking.engine.build_client 的测试替身
+            self.client = build_client(self.config.llm, host_chat=host_chat)
+            if self.client is not None:
+                self._distill_status = "enabled"
+                self._distill_reason = ""
+            else:
+                resolved = resolve_with_status(self.config.llm, host_chat=host_chat)
+                self._distill_status = "mechanical"
+                self._distill_reason = resolved.reason or "未配置可用模型，蒸馏退化为机械摘要"
         if self.client is None:
-            logger.warning("miniviking 未配置可用模型，蒸馏退化为机械摘要")
+            logger.warning("miniviking 未配置可用模型，蒸馏退化为机械摘要：%s", self._distill_reason)
         self._host_embed = host_embed
         self._embedder: Optional[Embedder] = None
         self._embedder_loaded = False
+        self._embed_error = ""
+        self._embed_error_stage = ""
         self._embedder_lock = threading.Lock()
         self._mutation_lock = threading.RLock()
         explicit_embedder = None if embedder is _AUTO_EMBEDDER else embedder
@@ -134,6 +154,35 @@ class Engine:
         """已加载的嵌入器；未加载或不可用时为 None（不阻塞请求线程）。"""
         return self._embedder if self._embedder_loaded else None
 
+    def status(self) -> dict:
+        """上报实际蒸馏与嵌入状态（只读、脱敏、不触发网络）。"""
+        reason = redact_secrets(self._distill_reason) if self._distill_reason else ""
+        if self.embedder is not None:
+            embed_state = "enabled"
+        elif not self._embedding_enabled:
+            embed_state = "disabled"
+        elif self._embed_error_stage:
+            embed_state = self._embed_error_stage
+        else:
+            embed_state = "pending"
+        return {
+            "distill": {
+                "status": self._distill_status,
+                "reason": reason,
+            },
+            "distill_status": self._distill_status,
+            "distill_reason": reason,
+            "embedding": {
+                "enabled": bool(self._embedding_enabled),
+                "loaded": bool(self._embedder_loaded),
+                "active": self.embedder is not None,
+                "state": embed_state,
+                "name": self.embedder.name() if self.embedder is not None else "",
+                "error_stage": self._embed_error_stage,
+                "error": redact_secrets(self._embed_error) if self._embed_error else "",
+            },
+        }
+
     def _set_embedder(self, candidate: Optional[Embedder]) -> None:
         self._embedder = candidate
         if candidate is not None:
@@ -146,8 +195,12 @@ class Engine:
                     type(exc).__name__, exc,
                 )
                 self._embedder = None
+                self._embed_error_stage = "vector_db"
+                self._embed_error = "sqlite-vec 向量索引不可用"
         self._embedder_loaded = True
         if self._embedder is not None:
+            self._embed_error_stage = ""
+            self._embed_error = ""
             logger.info("miniviking 语义检索已启用（%s）", self._embedder.name())
 
     def _load_embedder(self) -> Optional[Embedder]:
@@ -166,6 +219,22 @@ class Engine:
             except Exception as exc:
                 logger.warning("miniviking 词嵌入初始化失败（%s）", type(exc).__name__)
                 candidate = None
+                self._embed_error_stage = "init"
+                self._embed_error = f"词嵌入初始化失败（{type(exc).__name__}）"
+            else:
+                if candidate is None and self.config.embedding.enable:
+                    if self.config.embedding.provider == "local":
+                        from .embed_install import extra_installed
+
+                        if not extra_installed():
+                            self._embed_error_stage = "dependency"
+                            self._embed_error = "未安装向量检索依赖（embedding extra）"
+                        else:
+                            self._embed_error_stage = "weights"
+                            self._embed_error = "依赖已安装，但模型权重缺失或下载失败"
+                    else:
+                        self._embed_error_stage = "init"
+                        self._embed_error = "词嵌入端点不可用或配置不完整"
             self._set_embedder(candidate)
             return self._embedder
 

@@ -9,6 +9,7 @@ from ... import trust as trust_mod
 from ...config.settings import save as save_settings
 from ...memory import engine_ids, service_config
 from ...memory.agno import read_builtin
+from ...memory.service_client import parse_distill_status
 from ...memory.service_external import ThirdPartyServiceClient
 from .. import picker
 from ..render import sanitize
@@ -94,12 +95,49 @@ def _memory_action_menu(state: AppState) -> None:
             continue
 
 
+def _memory_engine_status(state: AppState):
+    """安全查询外置记忆引擎的 status()；旧服务或异常返回 None。"""
+    memory = getattr(state, "memory", None)
+    if memory is None or memory == "builtin":
+        return None
+    engine = getattr(memory, "engine", None)
+    status_fn = getattr(engine, "status", None)
+    if not callable(status_fn):
+        return None
+    try:
+        raw = status_fn()
+    except Exception:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def memory_distill_notice(state: AppState) -> str:
+    """返回 miniviking 实际蒸馏状态提示；非 miniviking 或未开启返回空字符串。"""
+    memory = getattr(state, "memory", None)
+    if memory is None or memory == "builtin":
+        return ""
+    engine_id = str(getattr(memory, "engine_id", "") or "")
+    raw = _memory_engine_status(state)
+    if engine_id != "miniviking":
+        if not isinstance(raw, dict) or ("distill" not in raw and "distill_status" not in raw):
+            return ""
+    label, reason = parse_distill_status(raw)
+    if reason:
+        return f"记忆蒸馏：{label}（{sanitize(reason)}）"
+    if label == "未知":
+        return "记忆蒸馏：未知（当前服务未上报蒸馏状态）"
+    return f"记忆蒸馏：{label}"
+
+
 def _memory_status(state: AppState) -> None:
     if state.memory is None:
         print("记忆已关闭。")
         return
     label = "内置" if state.memory == "builtin" else f"外置：{sanitize(state.memory.engine_id)}"
     print(f"记忆引擎：{label}")
+    notice = memory_distill_notice(state)
+    if notice:
+        print(notice)
     result = _memory_page(state, limit=1, page=1)
     if result is None:
         print("当前引擎不提供条目查看。")
@@ -717,32 +755,53 @@ def _memory_embedding(state: AppState, argument: str) -> None:
             return
 
         def job():
-            ok = install(_embedding_install_log)
-            _EMBEDDING_INSTALL["ok"] = bool(ok)
-            _EMBEDDING_INSTALL["running"] = False
+            ok = False
+            try:
+                ok = bool(install(_embedding_install_log))
+            except Exception as exc:
+                _embedding_install_log(
+                    f"依赖安装异常中止（{type(exc).__name__}），可重试 /memory embedding install。"
+                )
+                ok = False
+            finally:
+                _EMBEDDING_INSTALL["ok"] = ok
+                _EMBEDDING_INSTALL["running"] = False
 
         thread = threading.Thread(target=job, name="miniviking-embed-install", daemon=True)
         _EMBEDDING_INSTALL["thread"] = thread
         _EMBEDDING_INSTALL["running"] = True
         thread.start()
-        print(f"{GLYPH['dot']} 已开始后台安装（约 50MB，需要网络）。")
+        print(f"{GLYPH['dot']} 已开始后台安装 embedding extra 依赖（约 50MB，需要网络）。")
         print("继续聊天不受影响；用 /memory embedding 查看进度。")
         print("完成后输入 /restart 即可原地重启并保留当前对话，模型权重将在下次启动自动下载。")
         return
     # status
     if installed:
-        print(f"{GLYPH['ok']} 嵌入增强：已安装。")
+        print(f"{GLYPH['ok']} 嵌入增强依赖：已安装（embedding extra）。")
         if state.memory is not None and getattr(state.memory, "engine_id", "") == "miniviking":
-            print("重启 aaa 后语义检索将自动启用（模型权重在下次启动自动下载）。")
+            raw = _memory_engine_status(state)
+            emb = raw.get("embedding") if isinstance(raw, dict) and isinstance(raw.get("embedding"), dict) else None
+            if emb and emb.get("active"):
+                print(f"语义检索：已启用（{sanitize(str(emb.get('name') or ''))}）。")
+            elif emb and emb.get("error_stage") == "weights":
+                print(
+                    f"{GLYPH['fail']} 依赖已安装，但模型权重下载失败（非依赖安装问题）："
+                    f"{sanitize(str(emb.get('error') or '请检查网络或镜像'))}"
+                )
+                print("可在 /memory config 调整 embedding.endpoint 或 embedding.model_path。")
+            elif emb and emb.get("error_stage") == "vector_db":
+                print(f"{GLYPH['fail']} 依赖已安装，但向量索引不可用：{sanitize(str(emb.get('error') or ''))}")
+            else:
+                print("输入 /restart 即可原地重启并保留当前对话，语义检索将自动启用（模型权重在下次启动自动下载）。")
         return
     if _EMBEDDING_INSTALL["running"]:
         thread = _EMBEDDING_INSTALL["thread"]
         alive = bool(thread and thread.is_alive())
-        print(f"{GLYPH['dot']} 安装进行中（{'执行中' if alive else '收尾中'}）。")
+        print(f"{GLYPH['dot']} 依赖安装进行中（{'执行中' if alive else '收尾中'}）。")
     elif _EMBEDDING_INSTALL["ok"] is False:
-        print(f"{GLYPH['fail']} 上次安装失败，可重试 /memory embedding install。")
+        print(f"{GLYPH['fail']} 上次依赖安装失败（未进入模型权重下载阶段），可重试 /memory embedding install。")
     else:
-        print("嵌入增强：未安装。用 /memory embedding install 开启完整能力（约 50MB，需要网络）。")
+        print("嵌入增强依赖：未安装。用 /memory embedding install 开启完整能力（约 50MB，需要网络）。")
     lines = _EMBEDDING_INSTALL["lines"]
     if lines:
         print("最近日志：")

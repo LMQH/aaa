@@ -33,6 +33,15 @@ class ChatConfig:
     timeout: float = 90.0
 
 
+@dataclass(frozen=True)
+class ResolveResult:
+    """蒸馏模型解析结果；status 为 enabled 或 mechanical，reason 不含密钥。"""
+
+    config: Optional[ChatConfig]
+    status: str
+    reason: str = ""
+
+
 def openai_client(config: ChatConfig):
     from openai import OpenAI
 
@@ -90,32 +99,62 @@ OPENAI_COMPAT_APIS = frozenset({
 })
 
 
-def build_client(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatClient]:
-    config = resolve(settings, host_chat=host_chat)
-    if config is None:
-        return None
+def _clean_reason(text: str) -> str:
+    """清理控制字符与常见凭据形态，确保原因可安全展示。"""
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or "")).strip()
+    cleaned = re.sub(r"(?i)bearer\s+[A-Za-z0-9._\-]+", "Bearer [REDACTED]", cleaned)
+    cleaned = re.sub(r"\bsk-[A-Za-z0-9_\-]{8,}\b", "[REDACTED]", cleaned)
+    return cleaned
+
+
+def build_client_with_status(
+    settings: LLMSettings, host_chat: Any = None,
+) -> tuple[Optional[ChatClient], ResolveResult]:
+    result = resolve_with_status(settings, host_chat=host_chat)
+    if result.config is None:
+        return None, result
     try:
-        return OpenAIChat(config)
+        return OpenAIChat(result.config), result
     except Exception as exc:
-        logger.warning("miniviking 模型客户端初始化失败：%s", type(exc).__name__)
-        return None
+        reason = _clean_reason(f"蒸馏模型客户端初始化失败（{type(exc).__name__}）")
+        logger.warning("miniviking %s", reason)
+        return None, ResolveResult(None, "mechanical", reason)
 
 
-def resolve(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatConfig]:
+def build_client(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatClient]:
+    client, _result = build_client_with_status(settings, host_chat=host_chat)
+    return client
+
+
+def resolve_with_status(settings: LLMSettings, host_chat: Any = None) -> ResolveResult:
     """显式配置优先；否则 inherit=true 时优先消费宿主 `memory` 角色，最后回落默认渠道。"""
     explicit_key = settings.api_key or os.environ.get(settings.api_key_env, "")
     if settings.base_url and settings.model and explicit_key:
-        return ChatConfig(
-            base_url=settings.base_url,
-            api_key=explicit_key,
-            model=settings.model,
-            provider=settings.provider,
-            temperature=settings.temperature,
-            max_tokens=settings.max_tokens,
-            timeout=settings.timeout,
+        return ResolveResult(
+            ChatConfig(
+                base_url=settings.base_url,
+                api_key=explicit_key,
+                model=settings.model,
+                provider=settings.provider,
+                temperature=settings.temperature,
+                max_tokens=settings.max_tokens,
+                timeout=settings.timeout,
+            ),
+            "enabled",
+            "",
         )
     if not settings.inherit:
-        return None
+        if settings.base_url or settings.model or explicit_key:
+            return ResolveResult(
+                None,
+                "mechanical",
+                "独立蒸馏模型配置不完整（需同时设置 base_url、model 与密钥）",
+            )
+        return ResolveResult(
+            None,
+            "mechanical",
+            "已关闭默认渠道继承且未配置独立蒸馏模型",
+        )
     if host_chat is not None:
         api = str(getattr(host_chat, "api", "") or "")
         provider = str(getattr(host_chat, "provider", "") or "")
@@ -123,22 +162,30 @@ def resolve(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatConfig
         base_url = str(getattr(host_chat, "base_url", "") or "")
         api_key = str(getattr(host_chat, "api_key", "") or "")
         if api and api not in OPENAI_COMPAT_APIS:
-            logger.warning(
-                "miniviking 蒸馏暂不支持 %s 原生协议（%s/%s），已退化为机械摘要；"
-                "请将 memory 角色改绑 OpenAI 兼容渠道或在 /memory config 配置独立模型",
-                api, provider, model,
+            reason = _clean_reason(
+                f"暂不支持 {api} 原生协议（{provider}/{model}）；"
+                "请将 memory 角色改绑 OpenAI 兼容渠道或在 /memory config 配置独立模型"
             )
-            return None
+            logger.warning("miniviking 蒸馏%s，已退化为机械摘要", reason)
+            return ResolveResult(None, "mechanical", reason)
         if not (base_url and api_key and model):
-            return None
-        return ChatConfig(
-            base_url=base_url,
-            api_key=api_key,
-            model=model,
-            provider=provider,
-            temperature=settings.temperature,
-            max_tokens=settings.max_tokens,
-            timeout=settings.timeout,
+            return ResolveResult(
+                None,
+                "mechanical",
+                "宿主 memory 模型配置不完整（缺少端点、模型或密钥）",
+            )
+        return ResolveResult(
+            ChatConfig(
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                provider=provider,
+                temperature=settings.temperature,
+                max_tokens=settings.max_tokens,
+                timeout=settings.timeout,
+            ),
+            "enabled",
+            "",
         )
     try:
         from aaa.config.loader import load_config
@@ -146,10 +193,11 @@ def resolve(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatConfig
 
         config = load_config(Settings())
     except Exception as exc:
-        logger.warning("miniviking 无法读取 aaa 默认模型：%s", type(exc).__name__)
-        return None
+        reason = _clean_reason(f"无法读取 aaa 默认模型（{type(exc).__name__}）")
+        logger.warning("miniviking %s", reason)
+        return ResolveResult(None, "mechanical", reason)
     if not config:
-        return None
+        return ResolveResult(None, "mechanical", "未找到 aaa 默认模型配置")
     try:
         provider = str(config["default"]["provider"])
         model = str(config["default"]["model"])
@@ -158,24 +206,38 @@ def resolve(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatConfig
         api_key = str(channel["api_key"])
         api = str(channel.get("api") or "")
     except (KeyError, TypeError):
-        return None
+        return ResolveResult(None, "mechanical", "aaa 默认模型配置不完整")
     if api and api not in OPENAI_COMPAT_APIS:
-        logger.warning(
-            "miniviking 蒸馏暂不支持 %s 原生协议（%s/%s），已退化为机械摘要",
-            api, provider, model,
+        reason = _clean_reason(
+            f"默认渠道暂不支持 {api} 原生协议（{provider}/{model}）；"
+            "请在 /memory config 配置独立 OpenAI 兼容模型"
         )
-        return None
+        logger.warning("miniviking 蒸馏%s，已退化为机械摘要", reason)
+        return ResolveResult(None, "mechanical", reason)
     if not (base_url and api_key and model):
-        return None
-    return ChatConfig(
-        base_url=base_url,
-        api_key=api_key,
-        model=model,
-        provider=provider,
-        temperature=settings.temperature,
-        max_tokens=settings.max_tokens,
-        timeout=settings.timeout,
+        return ResolveResult(
+            None,
+            "mechanical",
+            "默认模型配置不完整（缺少端点、模型或密钥）",
+        )
+    return ResolveResult(
+        ChatConfig(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            provider=provider,
+            temperature=settings.temperature,
+            max_tokens=settings.max_tokens,
+            timeout=settings.timeout,
+        ),
+        "enabled",
+        "",
     )
+
+
+def resolve(settings: LLMSettings, host_chat: Any = None) -> Optional[ChatConfig]:
+    """显式配置优先；否则 inherit=true 时优先消费宿主 `memory` 角色，最后回落默认渠道。"""
+    return resolve_with_status(settings, host_chat=host_chat).config
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)

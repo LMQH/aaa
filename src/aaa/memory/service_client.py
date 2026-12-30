@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -29,6 +30,35 @@ def _identity_dict(identity: MemoryIdentity) -> dict:
         "run_id": identity.run_id,
         "account_id": getattr(identity, "account_id", "default"),
     }
+
+
+def _sanitize_reason(text: str) -> str:
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or "")).strip()
+    cleaned = re.sub(r"(?i)bearer\s+[A-Za-z0-9._\-]+", "Bearer [REDACTED]", cleaned)
+    cleaned = re.sub(r"\bsk-[A-Za-z0-9_\-]{8,}\b", "[REDACTED]", cleaned)
+    return cleaned
+
+
+def parse_distill_status(raw: Any) -> tuple[str, str]:
+    """解析引擎 status 返回的实际蒸馏状态：('已启用'|'机械摘要'|'未知', 脱敏原因)。"""
+    if not isinstance(raw, dict):
+        return "未知", ""
+    code = ""
+    reason = ""
+    distill = raw.get("distill")
+    if isinstance(distill, dict):
+        code = str(distill.get("status") or "").strip().lower()
+        reason = str(distill.get("reason") or "").strip()
+    if not code:
+        code = str(raw.get("distill_status") or "").strip().lower()
+    if not reason:
+        reason = str(raw.get("distill_reason") or "").strip()
+    reason = _sanitize_reason(reason)
+    if code in ("enabled", "llm", "active", "已启用"):
+        return "已启用", reason
+    if code in ("mechanical", "degraded", "fallback", "机械摘要"):
+        return "机械摘要", reason
+    return "未知", reason
 
 
 def _entry_dict(entry: MemoryEntry) -> dict:

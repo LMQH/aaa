@@ -420,5 +420,77 @@ class CompletionTest(unittest.TestCase):
         self.assertIn("/memory", expanded.getvalue())
 
 
+class MinivikingStatusAndEmbedTest(MemoryFixture):
+    def _miniviking_state(self, status_payload):
+        engine = SimpleNamespace(
+            read=lambda identity, *, limit, page: ([], 0),
+            status=lambda: status_payload,
+        )
+        state = self.state()
+        state.session_id = "s1"
+        state.memory = MemoryHost(engine, "miniviking", state.settings)
+        self.addCleanup(state.memory.close)
+        return state
+
+    def test_status_distinguishes_enabled_mechanical_and_unknown(self) -> None:
+        _, out_ok = self.run_command(
+            self._miniviking_state({"distill": {"status": "enabled", "reason": ""}}), "/memory",
+        )
+        self.assertIn("记忆蒸馏：已启用", out_ok)
+
+        _, out_mech = self.run_command(
+            self._miniviking_state({"distill": {"status": "mechanical", "reason": "不支持 anthropic"}}), "/memory",
+        )
+        self.assertIn("记忆蒸馏：机械摘要", out_mech)
+        self.assertIn("不支持 anthropic", out_mech)
+
+        _, out_old = self.run_command(
+            self._miniviking_state({"protocol": "miniviking-jsonrpc-v1", "pid": 1}), "/memory",
+        )
+        self.assertIn("记忆蒸馏：未知", out_old)
+
+    def test_embedding_status_distinguishes_weights_failure_from_dependency(self) -> None:
+        state = self._miniviking_state({
+            "distill": {"status": "enabled", "reason": ""},
+            "embedding": {
+                "active": False,
+                "error_stage": "weights",
+                "error": "权重下载超时",
+            },
+        })
+        with mock.patch.object(memory_mod, "_embedding_installed", return_value=True):
+            _, out = self.run_command(state, "/memory embedding status")
+        self.assertIn("依赖已安装，但模型权重下载失败", out)
+        self.assertIn("非依赖安装问题", out)
+        self.assertNotIn("/restart", out)
+
+        active_state = self._miniviking_state({
+            "distill": {"status": "enabled", "reason": ""},
+            "embedding": {"active": True, "name": "local-gguf:bge-small-zh-v1.5"},
+        })
+        with mock.patch.object(memory_mod, "_embedding_installed", return_value=True):
+            _, out_active = self.run_command(active_state, "/memory embedding status")
+        self.assertIn("语义检索：已启用", out_active)
+        self.assertNotIn("/restart", out_active)
+
+    def test_embedding_install_resets_running_on_exception_for_retry(self) -> None:
+        state = self.state()
+        saved = dict(memory_mod._EMBEDDING_INSTALL)
+        self.addCleanup(memory_mod._EMBEDDING_INSTALL.update, saved)
+        memory_mod._EMBEDDING_INSTALL.update({"thread": None, "running": False, "lines": [], "ok": None})
+        with mock.patch.object(memory_mod, "_embedding_installed", return_value=False), \
+                mock.patch("miniviking.embed_install.install", side_effect=RuntimeError("boom")):
+            self.run_command(state, "/memory embedding install")
+            thread = memory_mod._EMBEDDING_INSTALL["thread"]
+            if thread is not None:
+                thread.join(timeout=2)
+        self.assertFalse(memory_mod._EMBEDDING_INSTALL["running"])
+        self.assertIs(memory_mod._EMBEDDING_INSTALL["ok"], False)
+        with mock.patch.object(memory_mod, "_embedding_installed", return_value=False):
+            _, out = self.run_command(state, "/memory embedding status")
+        self.assertIn("上次依赖安装失败", out)
+        self.assertIn("可重试", out)
+
+
 if __name__ == "__main__":
     unittest.main()

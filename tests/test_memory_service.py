@@ -123,6 +123,21 @@ class ServiceProtocolTest(ServiceCase):
         client_cls.assert_called_once_with(self.root)
         self.assertIs(engine, self.client)
 
+    def test_status_reports_distill_and_old_service_is_unknown(self) -> None:
+        from aaa.memory.service_client import parse_distill_status
+
+        info = self.client.status()
+        self.assertIn("distill", info)
+        self.assertIn(info["distill"]["status"], ("enabled", "mechanical"))
+        self.assertEqual(parse_distill_status({"protocol": "v1", "pid": 1}), ("未知", ""))
+        self.assertEqual(parse_distill_status({"distill": {"status": "enabled", "reason": ""}}), ("已启用", ""))
+        label, reason = parse_distill_status({
+            "distill": {"status": "mechanical", "reason": "bad Bearer abc123 sk-1234567890"}
+        })
+        self.assertEqual(label, "机械摘要")
+        self.assertNotIn("abc123", reason)
+        self.assertNotIn("sk-1234567890", reason)
+
 
 class PolicyTest(ServiceCase):
     def test_disable_read_hides_user_cognition_and_contribute_blocks_write(self) -> None:

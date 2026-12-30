@@ -164,12 +164,18 @@ class EngineService:
                     "engine_root": str(self.root),
                 }
             if method == "status":
-                return {
+                info = {
                     "protocol": PROTOCOL,
                     "version": PROTOCOL_VERSION,
                     "engine_root": str(self.root),
                     "pid": __import__("os").getpid(),
                 }
+                status_fn = getattr(self.engine, "status", None)
+                if callable(status_fn):
+                    detail = status_fn()
+                    if isinstance(detail, dict):
+                        info.update(detail)
+                return info
             if method == "recall":
                 raw = params.get("query") or {}
                 query = RecallQuery(

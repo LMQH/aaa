@@ -573,6 +573,87 @@ class EmbedInstallTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertTrue(any("手动执行" in line for line in lines))
 
+    def test_dist_name_and_embedding_extra_from_pyproject(self) -> None:
+        from miniviking.embed_install import (
+            _detect_pipx_target,
+            distribution_name,
+            embedding_packages,
+        )
+
+        self.assertEqual(distribution_name(), "amaterasu-agno-agent")
+        pkgs = embedding_packages()
+        self.assertTrue(any(p.startswith("llama-cpp-python") for p in pkgs))
+        self.assertTrue(any(p.startswith("sqlite-vec") for p in pkgs))
+        fake_exe = "/home/u/.local/share/pipx/venvs/amaterasu-agno-agent/bin/python"
+        with mock.patch("miniviking.embed_install.sys.executable", fake_exe):
+            self.assertEqual(_detect_pipx_target("amaterasu-agno-agent"), "amaterasu-agno-agent")
+        with mock.patch("miniviking.embed_install.sys.executable", "/usr/bin/python3"):
+            self.assertIsNone(_detect_pipx_target("amaterasu-agno-agent"))
+
+    def test_timeout_is_caught_and_distinguishes_dependency_failure(self) -> None:
+        import subprocess
+
+        from miniviking.embed_install import PACKAGES, install
+
+        def timeout_runner(argv, **_kwargs):
+            raise subprocess.TimeoutExpired(argv, 1800)
+
+        with mock.patch("miniviking.embed_install._strategies") as strategies, \
+                mock.patch("miniviking.embed_install._has_pip", return_value=False):
+            strategies.return_value = [("uv", ["/usr/bin/uv", "pip", "install", *PACKAGES])]
+            lines: list[str] = []
+            self.assertFalse(install(lines.append, runner=timeout_runner))
+        joined = "\n".join(lines)
+        self.assertIn("超时", joined)
+        self.assertIn("可重试", joined)
+        self.assertIn("未进入模型权重下载阶段", joined)
+
+
+class DistillStatusTest(unittest.TestCase):
+    def test_independent_model_beats_non_compat_main_channel(self) -> None:
+        from miniviking.llm import resolve_with_status
+
+        host_chat = SimpleNamespace(
+            api="anthropic", provider="anthropic", model_id="claude-sonnet-4",
+            base_url="https://api.anthropic.com", api_key="placeholder-ant-key-123456",
+        )
+        independent = LLMSettings(
+            inherit=True,
+            base_url="https://compat.example/v1",
+            model="gpt-4o-mini",
+            api_key="placeholder-compat-key-123456",
+        )
+        ok = resolve_with_status(independent, host_chat=host_chat)
+        self.assertEqual(ok.status, "enabled")
+        self.assertEqual(ok.reason, "")
+        self.assertIsNotNone(ok.config)
+        self.assertEqual(ok.config.model, "gpt-4o-mini")
+
+    def test_anthropic_host_without_override_reports_mechanical_without_secret(self) -> None:
+        from miniviking.llm import resolve_with_status
+
+        host_chat = SimpleNamespace(
+            api="anthropic", provider="anthropic", model_id="claude-sonnet-4",
+            base_url="https://api.anthropic.com", api_key="placeholder-ant-key-123456",
+        )
+        res = resolve_with_status(LLMSettings(inherit=True), host_chat=host_chat)
+        self.assertEqual(res.status, "mechanical")
+        self.assertIsNone(res.config)
+        self.assertIn("anthropic", res.reason)
+        self.assertNotIn("placeholder-ant-key-123456", res.reason)
+
+    def test_engine_status_exposes_distill_and_embedding_stage(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="miniviking-status-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        with mock.patch("miniviking.engine.build_client", return_value=None):
+            engine = Engine(tmp / "data", config=Config(llm=LLMSettings(inherit=False)))
+        self.addCleanup(engine.close)
+        status = engine.status()
+        self.assertEqual(status["distill"]["status"], "mechanical")
+        self.assertTrue(status["distill"]["reason"])
+        self.assertEqual(status["distill_status"], "mechanical")
+        self.assertIn("embedding", status)
+
 
 class CloseTest(unittest.TestCase):
     def test_close_stops_worker(self) -> None:
